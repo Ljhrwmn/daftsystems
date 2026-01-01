@@ -143,7 +143,30 @@ def _brand_thumb_url(inter_or_guild: Any) -> str:
     url = str(cfg.get("marca", {}).get("url", "") or "").strip()
     if url:
         return url
-    return _guild_thumb_url(inter_or_guild)
+    url = _guild_thumb_url(inter_or_guild)
+    if url:
+        return url
+    bot = getattr(inter_or_guild, "bot", None) or getattr(inter_or_guild, "client", None)
+    if bot and getattr(bot, "user", None):
+        return bot.user.display_avatar.url
+    user = getattr(inter_or_guild, "user", None)
+    if user and getattr(user, "display_avatar", None):
+        return user.display_avatar.url
+    return "https://cdn.discordapp.com/embed/avatars/0.png"
+
+
+def _section_with_optional_thumb(
+    text: str,
+    inter_or_guild: Any,
+    *,
+    thumb_url: str = "",
+) -> ui.UIComponent:
+    url = str(thumb_url or "").strip()
+    if not url:
+        url = _brand_thumb_url(inter_or_guild)
+    if url:
+        return ui.Section(ui.TextDisplay(text), accessory=ui.Thumbnail(url))
+    return ui.TextDisplay(text)
 
 
 def _product_colour(produto: Dict[str, Any], fallback: disnake.Colour) -> disnake.Colour:
@@ -163,9 +186,9 @@ def _product_colour(produto: Dict[str, Any], fallback: disnake.Colour) -> disnak
 def _loading_components(inter_or_guild: Any, text: str) -> List[ui.UIComponent]:
     return [
         ui.Container(
-            ui.Section(
-                ui.TextDisplay(f"{carregarAnimado} **{text}**"),  # noqa: F403
-                accessory=ui.Thumbnail(_brand_thumb_url(inter_or_guild)),
+            _section_with_optional_thumb(
+                f"{carregarAnimado} **{text}**",  # noqa: F403
+                inter_or_guild,
             ),
             accent_colour=_brand_accent(inter_or_guild),
         )
@@ -175,9 +198,9 @@ def _loading_components(inter_or_guild: Any, text: str) -> List[ui.UIComponent]:
 def _error_components(inter_or_guild: Any, text: str) -> List[ui.UIComponent]:
     return [
         ui.Container(
-            ui.Section(
-                ui.TextDisplay(f"{negativo} **{text}**"),  # noqa: F403
-                accessory=ui.Thumbnail(_brand_thumb_url(inter_or_guild)),
+            _section_with_optional_thumb(
+                f"{negativo} **{text}**",  # noqa: F403
+                inter_or_guild,
             ),
             accent_colour=disnake.Colour(0xED4245),
         )
@@ -187,9 +210,9 @@ def _error_components(inter_or_guild: Any, text: str) -> List[ui.UIComponent]:
 def _success_components(inter_or_guild: Any, text: str) -> List[ui.UIComponent]:
     return [
         ui.Container(
-            ui.Section(
-                ui.TextDisplay(f"{positivo} **{text}**"),  # noqa: F403
-                accessory=ui.Thumbnail(_brand_thumb_url(inter_or_guild)),
+            _section_with_optional_thumb(
+                f"{positivo} **{text}**",  # noqa: F403
+                inter_or_guild,
             ),
             accent_colour=disnake.Colour(0x57F287),
         )
@@ -204,10 +227,7 @@ def _info_components(
 ) -> List[ui.UIComponent]:
     return [
         ui.Container(
-            ui.Section(
-                ui.TextDisplay(text),
-                accessory=ui.Thumbnail(_brand_thumb_url(inter_or_guild)),
-            ),
+            _section_with_optional_thumb(text, inter_or_guild),
             accent_colour=accent or _brand_accent(inter_or_guild),
         )
     ]
@@ -225,9 +245,9 @@ def _confirm_components(
 ) -> List[ui.UIComponent]:
     return [
         ui.Container(
-            ui.Section(
-                ui.TextDisplay(f"**{title}**\n-# {body}"),
-                accessory=ui.Thumbnail(_brand_thumb_url(inter_or_guild)),
+            _section_with_optional_thumb(
+                f"**{title}**\n-# {body}",
+                inter_or_guild,
             ),
             ui.Separator(),
             ui.ActionRow(
@@ -266,10 +286,7 @@ def ObterPainelPrincipal(inter: disnake.MessageInteraction) -> List[ui.UICompone
 
     return [
         ui.Container(
-            ui.Section(
-                ui.TextDisplay(header),
-                accessory=ui.Thumbnail(_brand_thumb_url(inter)),
-            ),
+            _section_with_optional_thumb(header, inter),
             ui.Separator(),
             ui.TextDisplay(stats),
             ui.Separator(),
@@ -370,10 +387,7 @@ def _build_produto_painel_components(
     )
 
     container_children: List[ui.UIComponent] = [
-        ui.Section(
-            ui.TextDisplay(header),
-            accessory=ui.Thumbnail(icon_url or _brand_thumb_url(inter_or_guild)),
-        )
+        _section_with_optional_thumb(header, inter_or_guild, thumb_url=icon_url)
     ]
 
     if banner_url:
@@ -513,7 +527,7 @@ def ObterPainelGerenciarProdutos(inter: disnake.MessageInteraction) -> List[ui.U
 
     return [
         ui.Container(
-            ui.Section(ui.TextDisplay(header), accessory=ui.Thumbnail(_brand_thumb_url(inter))),
+            _section_with_optional_thumb(header, inter),
             ui.Separator(),
             ui.TextDisplay(footer),
             ui.Separator(),
@@ -587,7 +601,7 @@ def ObterPainelGerenciarCampos(inter: disnake.MessageInteraction, produtoID: str
 
     return [
         ui.Container(
-            ui.Section(ui.TextDisplay(header), accessory=ui.Thumbnail(_brand_thumb_url(inter))),
+            _section_with_optional_thumb(header, inter),
             ui.Separator(),
             ui.ActionRow(select),
             ui.ActionRow(
@@ -657,7 +671,7 @@ def ObterPainelGerenciarCampo(inter: disnake.MessageInteraction, produtoID: str,
 
     return [
         ui.Container(
-            ui.Section(ui.TextDisplay(f"**Gerenciar Campo**\n-# ID: `{campoID}`"), accessory=ui.Thumbnail(_brand_thumb_url(inter))),
+            _section_with_optional_thumb(f"**Gerenciar Campo**\n-# ID: `{campoID}`", inter),
             ui.Separator(),
             ui.TextDisplay(body),
             ui.Separator(),
@@ -743,7 +757,7 @@ def ObterPainelGerenciarEstoque(inter: disnake.MessageInteraction, produtoID: st
 
     return [
         ui.Container(
-            ui.Section(ui.TextDisplay(body), accessory=ui.Thumbnail(_brand_thumb_url(inter))),
+            _section_with_optional_thumb(body, inter),
             ui.Separator(),
             ui.ActionRow(
                 ui.Button(
@@ -841,7 +855,7 @@ def ObterPainelGerenciarCupons(inter: disnake.MessageInteraction, produtoID: str
 
     return [
         ui.Container(
-            ui.Section(ui.TextDisplay(header), accessory=ui.Thumbnail(_brand_thumb_url(inter))),
+            _section_with_optional_thumb(header, inter),
             ui.Separator(),
             ui.ActionRow(select),
             ui.ActionRow(
@@ -897,7 +911,10 @@ def ObterPainelCupom(inter: disnake.MessageInteraction, produtoID: str, nome: st
 
     return [
         ui.Container(
-            ui.Section(ui.TextDisplay(f"**Gerenciando Cupom**\n-# Produto: **{produto.get('nome','Produto')}**"), accessory=ui.Thumbnail(_brand_thumb_url(inter))),
+            _section_with_optional_thumb(
+                f"**Gerenciando Cupom**\n-# Produto: **{produto.get('nome','Produto')}**",
+                inter,
+            ),
             ui.Separator(),
             ui.TextDisplay(body),
             ui.Separator(),
@@ -2129,10 +2146,7 @@ def ObterPainelLojaProduto(inter: disnake.MessageInteraction, produtoID: str) ->
     icon_url = str(produto.get("assets", {}).get("icon", "") or "").strip()
 
     children: List[ui.UIComponent] = [
-        ui.Section(
-            ui.TextDisplay(header),
-            accessory=ui.Thumbnail(icon_url or _brand_thumb_url(inter)),
-        ),
+        _section_with_optional_thumb(header, inter, thumb_url=icon_url),
         ui.Separator(),
         ui.TextDisplay(info),
         ui.Separator(),
@@ -2408,7 +2422,7 @@ class VendasCommand(commands.Cog):
                 embeds=[],
                 components=[
                     ui.Container(
-                        ui.Section(ui.TextDisplay(text), accessory=ui.Thumbnail(_brand_thumb_url(inter))),
+                        _section_with_optional_thumb(text, inter),
                         ui.Separator(),
                         ui.TextDisplay("-# Cargos para **ADICIONAR**"),
                         ui.ActionRow(add_select),
@@ -2515,9 +2529,9 @@ class VendasCommand(commands.Cog):
             await inter.response.send_message(
                 components=[
                     ui.Container(
-                        ui.Section(
-                            ui.TextDisplay(f"**Publicar produto**\n-# Selecione o canal de destino."),
-                            accessory=ui.Thumbnail(_brand_thumb_url(inter)),
+                        _section_with_optional_thumb(
+                            "**Publicar produto**\n-# Selecione o canal de destino.",
+                            inter,
                         ),
                         ui.Separator(),
                         ui.ActionRow(select),
@@ -2735,7 +2749,7 @@ class VendasCommand(commands.Cog):
             await inter.response.send_message(
                 components=[
                     ui.Container(
-                        ui.Section(ui.TextDisplay(body), accessory=ui.Thumbnail(_brand_thumb_url(inter))),
+                        _section_with_optional_thumb(body, inter),
                         ui.Separator(),
                         ui.ActionRow(*actions),
                         accent_colour=_product_colour(produto, _brand_accent(inter)),
