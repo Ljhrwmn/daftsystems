@@ -1,27 +1,31 @@
-import disnake
+import asyncio
 import json
-import re
-from datetime import datetime
+import os
 import random
+import re
 import string
-import time
-from typing import Any, Dict, List, Optional
+import time as time_mod
+from typing import Any, Dict, List, Optional, Tuple, Union
 
-from disnake.ext import commands
-from disnake import *
+import disnake
 from disnake import ui
+from disnake.ext import commands, tasks
 
 from Functions.CarregarEmojis import *  # noqa: F403
-from Functions.VerificarPerms import *  # noqa: F403
-from Functions.Config.Repostagem.Ticket import *  # noqa: F403
 
 
-_CUSTOM_EMOJI_RE = re.compile(r"^<a?:\\w+:\\d+>$")
+_CUSTOM_EMOJI_RE = re.compile(r"^<a?:\w+:\d+>$")
+
 _TICKET_DB_PATH = "Database/Tickets/ticket.json"
-_TICKETS_OPEN_PATH = "Database/Tickets/ticketsAbertos.json"
+_OPEN_DB_PATH = "Database/Tickets/ticketsAbertos.json"
+
 _OPEN_TICKET_LOCKS: Dict[int, float] = {}
 _OPEN_TICKET_LOCK_TTL = 12.0
 
+_COLOR_DEFAULT = disnake.Colour(0x00FFFF)
+_COLOR_SUCCESS = disnake.Colour(0x57F287)
+_COLOR_ERROR = disnake.Colour(0xED4245)
+_COLOR_WARN = disnake.Colour(0xFEE75C)
 
 _DEFAULT_PUBLIC_MESSAGE = {
     "titulo": "Central de Atendimento",
@@ -33,22 +37,61 @@ _DEFAULT_OPEN_MESSAGE = {
     "descricao": "Olá {usuario}, descreva sua necessidade para que nossa equipe possa ajudar.",
     "rodape": "",
 }
-_DEFAULT_LOG_MESSAGE = {
+_DEFAULT_LOG_OPEN_MESSAGE = {
     "titulo": "Ticket Aberto",
     "descricao": "Um usuário abriu um ticket. Veja os detalhes abaixo.",
 }
+_DEFAULT_REMINDER_MESSAGE = {
+    "titulo": "Lembrete de ticket",
+    "descricao": "{usuario}, você ainda possui um ticket pendente. Caso precise de mais ajuda, responda no ticket.",
+    "rodape": "",
+}
+_DEFAULT_CLOSE_MESSAGE = {
+    "titulo": "Ticket Fechado",
+    "descricao": "Seu ticket ({ticket} • {categoria}) foi fechado.",
+    "rodape": "Motivo: {motivo}",
+}
+_DEFAULT_CLOSE_LOG_MESSAGE = {
+    "titulo": "Ticket Fechado",
+    "descricao": "Um ticket foi encerrado.",
+}
+_DEFAULT_AUTOCLOSE_WARNING_MESSAGE = {
+    "titulo": "Auto-close por inatividade",
+    "descricao": "{usuario}, seu ticket será fechado em breve por inatividade. Envie uma mensagem no ticket para mantê-lo aberto.",
+    "rodape": "",
+}
+
+_DEFAULT_AUTOCLOSE_CONFIG = {
+    "ativado": False,
+    "inatividade_minutos": 1440,
+    "aviso_minutos": 60,
+    "acao": "arquivar",
+}
+
+_DEFAULT_PERMISSIONS = {
+    "staff_roles": [],
+    "permitir_usuario_fechar": True,
+}
 
 
-def _pick_custom_emoji(raw: Optional[str], fallback: str) -> str:
-    if raw and _CUSTOM_EMOJI_RE.fullmatch(str(raw).strip()):
-        return str(raw).strip()
-    return fallback
+def _ensure_dirs() -> None:
+    for path in (_TICKET_DB_PATH, _OPEN_DB_PATH):
+        folder = os.path.dirname(path)
+        if folder:
+            os.makedirs(folder, exist_ok=True)
 
 
-def _format_optional_text(value: Optional[str], empty_label: str) -> str:
-    if not value or not str(value).strip():
-        return f"{negativo} `{empty_label}`"  # noqa: F403
-    return str(value).strip()
+def _acquire_open_lock(user_id: int) -> bool:
+    now = time_mod.time()
+    last = _OPEN_TICKET_LOCKS.get(user_id)
+    if last and now - last < _OPEN_TICKET_LOCK_TTL:
+        return False
+    _OPEN_TICKET_LOCKS[user_id] = now
+    return True
+
+
+def _release_open_lock(user_id: int) -> None:
+    _OPEN_TICKET_LOCKS.pop(user_id, None)
 
 
 def _panel_accent(hex_color: Optional[str] = None) -> disnake.Colour:
@@ -56,7 +99,7 @@ def _panel_accent(hex_color: Optional[str] = None) -> disnake.Colour:
         hx = hex_color.strip().lstrip("#")
         if re.fullmatch(r"[0-9a-fA-F]{6}", hx):
             return disnake.Colour(int(hx, 16))
-    return disnake.Colour(0x00FFFF)
+    return _COLOR_DEFAULT
 
 
 def _thumb_url(inter_or_guild: Any) -> str:
@@ -77,12 +120,7 @@ def _thumb_url(inter_or_guild: Any) -> str:
     return "https://cdn.discordapp.com/embed/avatars/0.png"
 
 
-def _section_with_thumb(
-    text: str,
-    inter_or_guild: Any,
-    *,
-    thumb_url: str = "",
-) -> ui.UIComponent:
+def _section_with_thumb(text: str, inter_or_guild: Any, *, thumb_url: str = "") -> ui.UIComponent:
     url = str(thumb_url or "").strip()
     if not url:
         url = _thumb_url(inter_or_guild)
@@ -95,7 +133,7 @@ def _loading_components(inter_or_guild: Any, text: str) -> List[ui.UIComponent]:
     return [
         ui.Container(
             _section_with_thumb(f"{carregarAnimado} **{text}**", inter_or_guild),  # noqa: F403
-            accent_colour=_panel_accent(),
+            accent_colour=_COLOR_DEFAULT,
         )
     ]
 
@@ -104,7 +142,17 @@ def _success_components(inter_or_guild: Any, text: str) -> List[ui.UIComponent]:
     return [
         ui.Container(
             _section_with_thumb(f"{positivo} **{text}**", inter_or_guild),  # noqa: F403
-            accent_colour=disnake.Colour(0x57F287),
+            accent_colour=_COLOR_SUCCESS,
+        )
+    ]
+
+
+def _warn_components(inter_or_guild: Any, text: str) -> List[ui.UIComponent]:
+    emoji_warn = globals().get("alerta", "⚠️")
+    return [
+        ui.Container(
+            _section_with_thumb(f"{emoji_warn} **{text}**", inter_or_guild),
+            accent_colour=_COLOR_WARN,
         )
     ]
 
@@ -113,100 +161,77 @@ def _error_components(inter_or_guild: Any, text: str) -> List[ui.UIComponent]:
     return [
         ui.Container(
             _section_with_thumb(f"{negativo} **{text}**", inter_or_guild),  # noqa: F403
-            accent_colour=disnake.Colour(0xED4245),
+            accent_colour=_COLOR_ERROR,
         )
     ]
 
 
-def _success_link_components(
-    inter_or_guild: Any, text: str, *, url: str, label: str
-) -> List[ui.UIComponent]:
+def _success_link_components(inter_or_guild: Any, text: str, *, url: str, label: str) -> List[ui.UIComponent]:
     return [
         ui.Container(
             _section_with_thumb(f"{positivo} **{text}**", inter_or_guild),  # noqa: F403
             ui.Separator(),
-            ui.ActionRow(
-                ui.Button(
-                    label=label,
-                    url=url,
-                    emoji=arrow,  # noqa: F403
-                )
-            ),
-            accent_colour=disnake.Colour(0x57F287),
+            ui.ActionRow(ui.Button(label=label, url=url, emoji=arrow)),  # noqa: F403
+            accent_colour=_COLOR_SUCCESS,
         )
     ]
 
 
-def _load_open_tickets() -> Dict[str, Any]:
+def _read_json(path: str, default: Any) -> Any:
     try:
-        with open(_TICKETS_OPEN_PATH, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
     except Exception:
-        return {}
-    return data if isinstance(data, dict) else {}
+        return default
 
 
-def _save_open_tickets(data: Dict[str, Any]) -> None:
+def _write_json(path: str, data: Any) -> None:
     try:
-        with open(_TICKETS_OPEN_PATH, "w", encoding="utf-8") as f:
+        with open(path, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=4, ensure_ascii=False)
     except Exception:
         pass
 
 
-def _acquire_open_lock(user_id: int) -> bool:
-    now = time.time()
-    last = _OPEN_TICKET_LOCKS.get(user_id)
-    if last and now - last < _OPEN_TICKET_LOCK_TTL:
-        return False
-    _OPEN_TICKET_LOCKS[user_id] = now
-    return True
-
-
-def _release_open_lock(user_id: int) -> None:
-    _OPEN_TICKET_LOCKS.pop(user_id, None)
-
-
-def _normalize_ticket_config(ticket: Dict[str, Any]) -> Dict[str, Any]:
-    cfg = ticket.get("config")
-    if not isinstance(cfg, dict):
-        cfg = {}
-    cfg.setdefault("max_abertos_por_usuario", 1)
-    cfg.setdefault("mention_suporte", True)
-    cfg.setdefault("modo_selecao", "dropdown")
-    cfg.setdefault("thread_template", "{categoria}・{usuario}・{id}")
-
-    msg_publica = cfg.get("mensagem_publica")
-    if not isinstance(msg_publica, dict):
-        msg_publica = {}
-    for key, value in _DEFAULT_PUBLIC_MESSAGE.items():
-        msg_publica.setdefault(key, value)
-    cfg["mensagem_publica"] = msg_publica
-
-    msg_abertura = cfg.get("mensagem_abertura")
-    if not isinstance(msg_abertura, dict):
-        msg_abertura = {}
-    for key, value in _DEFAULT_OPEN_MESSAGE.items():
-        msg_abertura.setdefault(key, value)
-    cfg["mensagem_abertura"] = msg_abertura
-
-    msg_logs = cfg.get("mensagem_logs")
-    if not isinstance(msg_logs, dict):
-        msg_logs = {}
-    for key, value in _DEFAULT_LOG_MESSAGE.items():
-        msg_logs.setdefault(key, value)
-    cfg["mensagem_logs"] = msg_logs
-
+def _as_int(value: Any) -> Optional[int]:
     try:
-        cfg["max_abertos_por_usuario"] = max(1, int(cfg.get("max_abertos_por_usuario", 1)))
+        iv = int(str(value))
+        return iv
     except Exception:
-        cfg["max_abertos_por_usuario"] = 1
-    cfg["mention_suporte"] = bool(cfg.get("mention_suporte", True))
-    if cfg.get("modo_selecao") not in ("dropdown", "botoes"):
-        cfg["modo_selecao"] = "dropdown"
+        return None
 
-    ticket["config"] = cfg
-    return cfg
+
+def _gen_id() -> str:
+    return "".join(random.choices(string.ascii_letters + string.digits, k=13))
+
+
+def _safe_url(url: Optional[str]) -> Optional[str]:
+    if not url:
+        return None
+    s = str(url).strip()
+    if not s:
+        return None
+    if not re.match(r"^https?://", s, re.IGNORECASE):
+        return None
+    if len(s) > 400:
+        return None
+    return s
+
+
+def _pick_custom_emoji(raw: Optional[str], fallback: str) -> str:
+    if raw:
+        s = str(raw).strip()
+        if _CUSTOM_EMOJI_RE.fullmatch(s):
+            return s
+        if 0 < len(s) <= 32 and not s.startswith("<") and not s.endswith(">"):
+            return s
+    return fallback
+
+
+def _format_optional_text(value: Optional[str], empty_label: str) -> str:
+    if not value or not str(value).strip():
+        return f"{negativo} `{empty_label}`"  # noqa: F403
+    return str(value).strip()
 
 
 def _render_template(text: Optional[str], **values: Any) -> str:
@@ -217,954 +242,1553 @@ def _render_template(text: Optional[str], **values: Any) -> str:
         rendered = rendered.replace(f"{{{key}}}", str(value))
     return rendered.strip()
 
-def ObterDatabase() -> Dict[str, Any]:
+
+def _normalize_ticket(ticket: Dict[str, Any]) -> Dict[str, Any]:
+    cfg = ticket.get("config")
+    if not isinstance(cfg, dict):
+        cfg = {}
+    cfg.setdefault("max_abertos_por_usuario", 1)
+    cfg.setdefault("mention_suporte", True)
+    cfg.setdefault("modo_selecao", "dropdown")
+    cfg.setdefault("modo_criacao", "thread_privada")
+    cfg.setdefault("categoria_canais_id", None)
+    cfg.setdefault("thread_template", "{categoria}・{usuario}・{id}")
+    cfg.setdefault("permissoes", dict(_DEFAULT_PERMISSIONS))
+    cfg.setdefault("autoclose", dict(_DEFAULT_AUTOCLOSE_CONFIG))
+
+    msg_publica = cfg.get("mensagem_publica")
+    if not isinstance(msg_publica, dict):
+        msg_publica = {}
+    for k, v in _DEFAULT_PUBLIC_MESSAGE.items():
+        msg_publica.setdefault(k, v)
+    cfg["mensagem_publica"] = msg_publica
+
+    msg_abertura = cfg.get("mensagem_abertura")
+    if not isinstance(msg_abertura, dict):
+        msg_abertura = {}
+    for k, v in _DEFAULT_OPEN_MESSAGE.items():
+        msg_abertura.setdefault(k, v)
+    cfg["mensagem_abertura"] = msg_abertura
+
+    msg_logs = cfg.get("mensagem_logs")
+    if not isinstance(msg_logs, dict):
+        msg_logs = {}
+    for k, v in _DEFAULT_LOG_OPEN_MESSAGE.items():
+        msg_logs.setdefault(k, v)
+    cfg["mensagem_logs"] = msg_logs
+
+    msg_reminder = cfg.get("mensagem_lembrete")
+    if not isinstance(msg_reminder, dict):
+        msg_reminder = {}
+    for k, v in _DEFAULT_REMINDER_MESSAGE.items():
+        msg_reminder.setdefault(k, v)
+    cfg["mensagem_lembrete"] = msg_reminder
+
+    msg_close = cfg.get("mensagem_fechamento")
+    if not isinstance(msg_close, dict):
+        msg_close = {}
+    for k, v in _DEFAULT_CLOSE_MESSAGE.items():
+        msg_close.setdefault(k, v)
+    cfg["mensagem_fechamento"] = msg_close
+
+    msg_close_logs = cfg.get("mensagem_fechamento_logs")
+    if not isinstance(msg_close_logs, dict):
+        msg_close_logs = {}
+    for k, v in _DEFAULT_CLOSE_LOG_MESSAGE.items():
+        msg_close_logs.setdefault(k, v)
+    cfg["mensagem_fechamento_logs"] = msg_close_logs
+
+    msg_autoclose_warn = cfg.get("mensagem_autoclose_aviso")
+    if not isinstance(msg_autoclose_warn, dict):
+        msg_autoclose_warn = {}
+    for k, v in _DEFAULT_AUTOCLOSE_WARNING_MESSAGE.items():
+        msg_autoclose_warn.setdefault(k, v)
+    cfg["mensagem_autoclose_aviso"] = msg_autoclose_warn
+
+    perm = cfg.get("permissoes")
+    if not isinstance(perm, dict):
+        perm = {}
+    base_perm = dict(_DEFAULT_PERMISSIONS)
+    base_perm.update(perm)
+    if not isinstance(base_perm.get("staff_roles"), list):
+        base_perm["staff_roles"] = []
+    base_perm["permitir_usuario_fechar"] = bool(base_perm.get("permitir_usuario_fechar", True))
+    cfg["permissoes"] = base_perm
+
+    ac = cfg.get("autoclose")
+    if not isinstance(ac, dict):
+        ac = {}
+    base_ac = dict(_DEFAULT_AUTOCLOSE_CONFIG)
+    base_ac.update(ac)
+    base_ac["ativado"] = bool(base_ac.get("ativado", False))
     try:
-        with open(_TICKET_DB_PATH, "r", encoding="utf-8") as f:
-            db = json.load(f)
+        base_ac["inatividade_minutos"] = max(1, int(base_ac.get("inatividade_minutos", 1440)))
     except Exception:
-        db = {}
-    return db if isinstance(db, dict) else {}
-
-def ObterTicket(ticketID: str) -> Optional[Dict[str, Any]]:
-    db = ObterDatabase()
-    ticket = db.get(ticketID)
-    if not isinstance(ticket, dict):
-        return None
-
-    cfg = _normalize_ticket_config(ticket)
-    db[ticketID] = ticket
+        base_ac["inatividade_minutos"] = 1440
     try:
-        with open(_TICKET_DB_PATH, "w", encoding="utf-8") as f:
-            json.dump(db, f, indent=4, ensure_ascii=False)
+        base_ac["aviso_minutos"] = max(0, int(base_ac.get("aviso_minutos", 60)))
     except Exception:
-        pass
+        base_ac["aviso_minutos"] = 60
+    if str(base_ac.get("acao", "arquivar")) not in ("arquivar", "deletar"):
+        base_ac["acao"] = "arquivar"
+    cfg["autoclose"] = base_ac
 
+    try:
+        cfg["max_abertos_por_usuario"] = max(1, int(cfg.get("max_abertos_por_usuario", 1)))
+    except Exception:
+        cfg["max_abertos_por_usuario"] = 1
+
+    if cfg.get("modo_selecao") not in ("dropdown", "botoes"):
+        cfg["modo_selecao"] = "dropdown"
+    if cfg.get("modo_criacao") not in ("thread_privada", "canal_privado"):
+        cfg["modo_criacao"] = "thread_privada"
+
+    ticket["config"] = cfg
+    cats = ticket.get("categorias")
+    if not isinstance(cats, dict):
+        ticket["categorias"] = {}
+    for cid, cdata in ticket["categorias"].items():
+        if isinstance(cdata, dict):
+            cdata.setdefault("roles_permitidos", [])
+            cdata.setdefault("roles_mencionar", [])
+            if not isinstance(cdata.get("roles_permitidos"), list):
+                cdata["roles_permitidos"] = []
+            if not isinstance(cdata.get("roles_mencionar"), list):
+                cdata["roles_mencionar"] = []
     return ticket
 
-def ObterCategoria(ticketID: str, categoriaID: str):
-    ticket = ObterTicket(ticketID)
-    if not ticket: return None
 
-    try:
-        return ticket["categorias"][categoriaID]
-    except: return None
-
-def ObterTicketAberto(ticketID: str):
-    tickets = _load_open_tickets()
-    ticket = tickets.get(ticketID)
-    return ticket if isinstance(ticket, dict) else None
-
-def GerarString():
-    return ''.join(random.choices(string.ascii_letters + string.digits, k=13))
-
-def ObterPainelTicket(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
-    db = ObterDatabase()
-
-    header = (
-        "**Gerenciar Tickets**\n"
-        "-# Utilize este painel para gerenciar o sistema de ticket no seu servidor."
-    )
-    stats = f"{ticket} **Tickets cadastrados:** `{len(db)}`"  # noqa: F403
-
-    options: List[disnake.SelectOption] = []
-    for ticketID, ticketData in db.items():
-        nome = str(ticketData.get("nome", "Ticket"))
-        categorias = ticketData.get("categorias", {}) if isinstance(ticketData.get("categorias", {}), dict) else {}
-        options.append(
-            disnake.SelectOption(
-                value=ticketID,
-                label=nome[:100],
-                description=f"Categorias: {len(categorias)}",
-                emoji=config2,  # noqa: F403
-            )
-        )
-
-    if not options:
-        options.append(
-            disnake.SelectOption(
-                label="Nenhum ticket disponível",
-                value="__none__",
-                emoji=negativo,  # noqa: F403
-            )
-        )
-
-    select = ui.StringSelect(
-        custom_id="GerenciarTicket",
-        placeholder="Selecione um ticket para gerenciar",
-        options=options,
-        disabled=len(db) == 0,
-        min_values=1,
-        max_values=1,
-    )
-
-    return [
-        ui.Container(
-            _section_with_thumb(header, inter),
-            ui.Separator(),
-            ui.TextDisplay(stats),
-            ui.Separator(),
-            ui.ActionRow(select),
-            ui.ActionRow(
-                ui.Button(
-                    label="Criar Ticket",
-                    emoji=mais2,  # noqa: F403
-                    custom_id="CriarTicket",
-                    style=disnake.ButtonStyle.success,
-                ),
-                ui.Button(
-                    label="Voltar",
-                    emoji=voltar,  # noqa: F403
-                    custom_id="PainelInicial",
-                    style=disnake.ButtonStyle.secondary,
-                ),
+class CreateTicketModal(disnake.ui.Modal):
+    def __init__(self, system: "TicketSystem"):
+        self.system = system
+        components = [
+            ui.TextInput(label="Título", custom_id="name", style=disnake.TextInputStyle.short, max_length=80),
+            ui.TextInput(
+                label="Descrição",
+                custom_id="description",
+                style=disnake.TextInputStyle.paragraph,
+                required=False,
+                max_length=500,
             ),
-            accent_colour=_panel_accent(),
-        )
-    ]
+            ui.TextInput(
+                label="Banner (URL)",
+                custom_id="banner",
+                style=disnake.TextInputStyle.short,
+                required=False,
+                max_length=400,
+            ),
+            ui.TextInput(
+                label="Ícone (URL)",
+                custom_id="icon",
+                style=disnake.TextInputStyle.short,
+                required=False,
+                max_length=400,
+            ),
+            ui.TextInput(
+                label="Cor Hex (#RRGGBB)",
+                custom_id="hex",
+                style=disnake.TextInputStyle.short,
+                required=False,
+                max_length=7,
+            ),
+        ]
+        super().__init__(title="Criar Ticket", components=components)
 
-class Ticket():
-    class CriarTicket(disnake.ui.Modal):
-        def __init__(self):
-            components = [
-                disnake.ui.TextInput(
-                    label="Título",
-                    custom_id="name",
-                    style=TextInputStyle.short,
-                ),
-                disnake.ui.TextInput(
-                    label="Descrição",
-                    custom_id="description",
-                    required=False,
-                    style=TextInputStyle.paragraph,
-                ),
-                disnake.ui.TextInput(
-                    label="Banner",
-                    custom_id="banner",
-                    placeholder="Coloque o URL do banner",
-                    required=False,
-                    style=TextInputStyle.long,
-                ),
-                disnake.ui.TextInput(
-                    label="Ícone",
-                    custom_id="icon",
-                    placeholder="Coloque o URL do ícone",
-                    required=False,
-                    style=TextInputStyle.long,
-                ),
-                disnake.ui.TextInput(
-                    label="Hex",
-                    custom_id="hex",
-                    placeholder="#FFFFFF",
-                    min_length=7,
-                    max_length=7,
-                    required=False,
-                    style=TextInputStyle.short,
-                ),
-            ]
-            super().__init__(title="Criar Ticket", components=components)
+    async def callback(self, inter: disnake.ModalInteraction) -> None:
+        name = (inter.text_values.get("name") or "").strip()
+        if not name:
+            return await inter.response.send_message(components=_error_components(inter, "Título inválido."), ephemeral=True)
 
-        async def callback(self, inter: disnake.ModalInteraction):
-            name = inter.text_values["name"]
-            desc = inter.text_values["description"] or None
-            banner = inter.text_values["banner"] or None
-            icon = inter.text_values["icon"] or None
-            hex = inter.text_values["hex"] or None
+        description = (inter.text_values.get("description") or "").strip() or None
+        banner = _safe_url(inter.text_values.get("banner"))
+        icon = _safe_url(inter.text_values.get("icon"))
+        hex_raw = (inter.text_values.get("hex") or "").strip() or None
+        hex_color: Optional[str] = None
 
-            def verificar_hex(cor: str) -> str | None:
-                """Valida e formata um código hexadecimal para o formato 0xHEX."""
-                if not re.fullmatch(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$", cor):
-                    return None
-                return "#" + cor[1:].upper()
-
-            if hex:
-                hex_formatado = verificar_hex(hex)
-                if not hex_formatado:
-                    await inter.response.send_message(
-                        f"{negativo} O código hexadecimal fornecido é inválido. Use um formato como `#RRGGBB` ou `#RGB`.",
-                        ephemeral=True
-                    )
-                    return
-                hex = hex_formatado
-
-            db = ObterDatabase()
-
-            if len(db) >= 25:
-                await inter.response.send_message(
-                    components=_error_components(inter, "Você não pode ter mais que 25 tickets."),
+        if hex_raw:
+            if not re.fullmatch(r"^#(?:[0-9a-fA-F]{6})$", hex_raw):
+                return await inter.response.send_message(
+                    components=_error_components(inter, "Hex inválido. Use `#RRGGBB`."),
                     ephemeral=True,
                 )
-                return
+            hex_color = hex_raw.upper()
 
-            ticket_id = GerarString()
-            ticket_data = {
+        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Criando ticket..."))
+
+        created = await self.system.create_ticket(
+            name=name,
+            description=description,
+            banner=banner,
+            icon=icon,
+            hex_color=hex_color,
+        )
+        if not created:
+            return await inter.edit_original_message(
+                content=None,
+                embeds=None,
+                components=_error_components(inter, "Não foi possível criar o ticket."),
+            )
+
+        panel = await self.system.build_ticket_overview(inter, created)
+        await inter.edit_original_message(content=None, embeds=None, components=panel)
+
+
+class EditTicketModal(disnake.ui.Modal):
+    def __init__(self, system: "TicketSystem", ticket_id: str, ticket_data: Dict[str, Any]):
+        self.system = system
+        self.ticket_id = ticket_id
+        embed = ticket_data.get("embed", {}) if isinstance(ticket_data.get("embed"), dict) else {}
+
+        components = [
+            ui.TextInput(
+                label="Título",
+                custom_id="name",
+                style=disnake.TextInputStyle.short,
+                max_length=80,
+                value=str(ticket_data.get("nome", ""))[:80],
+            ),
+            ui.TextInput(
+                label="Descrição",
+                custom_id="description",
+                style=disnake.TextInputStyle.paragraph,
+                required=False,
+                max_length=500,
+                value=str(ticket_data.get("description") or "")[:500],
+            ),
+            ui.TextInput(
+                label="Banner (URL)",
+                custom_id="banner",
+                style=disnake.TextInputStyle.short,
+                required=False,
+                max_length=400,
+                value=str(embed.get("banner") or "")[:400],
+            ),
+            ui.TextInput(
+                label="Ícone (URL)",
+                custom_id="icon",
+                style=disnake.TextInputStyle.short,
+                required=False,
+                max_length=400,
+                value=str(embed.get("icon") or "")[:400],
+            ),
+            ui.TextInput(
+                label="Cor Hex (#RRGGBB)",
+                custom_id="hex",
+                style=disnake.TextInputStyle.short,
+                required=False,
+                max_length=7,
+                value=str(embed.get("hex") or ""),
+            ),
+        ]
+        super().__init__(title="Editar Ticket", components=components)
+
+    async def callback(self, inter: disnake.ModalInteraction) -> None:
+        name = (inter.text_values.get("name") or "").strip()
+        if not name:
+            return await inter.response.send_message(components=_error_components(inter, "Título inválido."), ephemeral=True)
+
+        description = (inter.text_values.get("description") or "").strip() or None
+        banner = _safe_url(inter.text_values.get("banner"))
+        icon = _safe_url(inter.text_values.get("icon"))
+        hex_raw = (inter.text_values.get("hex") or "").strip() or None
+
+        hex_color: Optional[str] = None
+        if hex_raw:
+            if not re.fullmatch(r"^#(?:[0-9a-fA-F]{6})$", hex_raw):
+                return await inter.response.send_message(
+                    components=_error_components(inter, "Hex inválido. Use `#RRGGBB`."),
+                    ephemeral=True,
+                )
+            hex_color = hex_raw.upper()
+
+        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Salvando..."))
+
+        ok = await self.system.update_ticket_meta(
+            ticket_id=self.ticket_id,
+            name=name,
+            description=description,
+            banner=banner,
+            icon=icon,
+            hex_color=hex_color,
+        )
+        if not ok:
+            return await inter.edit_original_message(
+                content=None,
+                embeds=None,
+                components=_error_components(inter, "Não foi possível salvar as alterações."),
+            )
+
+        panel = await self.system.build_ticket_overview(inter, self.ticket_id)
+        await inter.edit_original_message(content=None, embeds=None, components=panel)
+
+
+class GeneralConfigModal(disnake.ui.Modal):
+    def __init__(self, system: "TicketSystem", ticket_id: str, cfg: Dict[str, Any]):
+        self.system = system
+        self.ticket_id = ticket_id
+
+        components = [
+            ui.TextInput(
+                label="Limite por usuário",
+                custom_id="limit",
+                style=disnake.TextInputStyle.short,
+                max_length=4,
+                value=str(cfg.get("max_abertos_por_usuario", 1)),
+            ),
+            ui.TextInput(
+                label="Mencionar suporte (sim/nao)",
+                custom_id="mention",
+                style=disnake.TextInputStyle.short,
+                max_length=5,
+                value="sim" if cfg.get("mention_suporte", True) else "nao",
+            ),
+            ui.TextInput(
+                label="Seleção (dropdown/botoes)",
+                custom_id="modo",
+                style=disnake.TextInputStyle.short,
+                max_length=10,
+                value=str(cfg.get("modo_selecao", "dropdown")),
+            ),
+            ui.TextInput(
+                label="Criação (thread_privada/canal_privado)",
+                custom_id="criar",
+                style=disnake.TextInputStyle.short,
+                max_length=20,
+                value=str(cfg.get("modo_criacao", "thread_privada")),
+            ),
+            ui.TextInput(
+                label="Categoria de canais (ID) - opcional",
+                custom_id="catid",
+                style=disnake.TextInputStyle.short,
+                max_length=30,
+                required=False,
+                value=str(cfg.get("categoria_canais_id") or ""),
+            ),
+            ui.TextInput(
+                label="Template do canal/thread",
+                custom_id="template",
+                style=disnake.TextInputStyle.short,
+                max_length=80,
+                value=str(cfg.get("thread_template", "{categoria}・{usuario}・{id}"))[:80],
+            ),
+        ]
+        super().__init__(title="Configurações Gerais", components=components)
+
+    async def callback(self, inter: disnake.ModalInteraction) -> None:
+        limit_raw = (inter.text_values.get("limit") or "").strip()
+        mention_raw = (inter.text_values.get("mention") or "").strip().lower()
+        modo_raw = (inter.text_values.get("modo") or "").strip().lower()
+        criar_raw = (inter.text_values.get("criar") or "").strip().lower()
+        catid_raw = (inter.text_values.get("catid") or "").strip()
+        template_raw = (inter.text_values.get("template") or "").strip()
+
+        try:
+            limit_val = max(1, int(limit_raw))
+        except Exception:
+            return await inter.response.send_message(
+                components=_error_components(inter, "Limite inválido."),
+                ephemeral=True,
+            )
+
+        if mention_raw not in ("sim", "nao", "true", "false", "1", "0"):
+            return await inter.response.send_message(
+                components=_error_components(inter, "Use sim/nao em mencionar suporte."),
+                ephemeral=True,
+            )
+
+        if modo_raw not in ("dropdown", "botoes"):
+            return await inter.response.send_message(
+                components=_error_components(inter, "Seleção inválida."),
+                ephemeral=True,
+            )
+
+        if criar_raw not in ("thread_privada", "canal_privado"):
+            return await inter.response.send_message(
+                components=_error_components(inter, "Criação inválida."),
+                ephemeral=True,
+            )
+
+        cat_id: Optional[int] = None
+        if catid_raw:
+            cat_id = _as_int(catid_raw)
+            if not cat_id:
+                return await inter.response.send_message(
+                    components=_error_components(inter, "ID de categoria inválido."),
+                    ephemeral=True,
+                )
+
+        if not template_raw:
+            template_raw = "{categoria}・{usuario}・{id}"
+
+        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Salvando..."))
+
+        ok = await self.system.update_ticket_general_config(
+            ticket_id=self.ticket_id,
+            max_abertos=limit_val,
+            mention_suporte=(mention_raw in ("sim", "true", "1")),
+            modo_selecao=modo_raw,
+            modo_criacao=criar_raw,
+            categoria_canais_id=cat_id,
+            thread_template=template_raw,
+        )
+        if not ok:
+            return await inter.edit_original_message(
+                content=None,
+                embeds=None,
+                components=_error_components(inter, "Não foi possível salvar."),
+            )
+        panel = await self.system.build_ticket_config_panel(inter, self.ticket_id)
+        await inter.edit_original_message(content=None, embeds=None, components=panel)
+
+
+class AutoCloseConfigModal(disnake.ui.Modal):
+    def __init__(self, system: "TicketSystem", ticket_id: str, cfg: Dict[str, Any]):
+        self.system = system
+        self.ticket_id = ticket_id
+        ac = cfg.get("autoclose", {}) if isinstance(cfg.get("autoclose"), dict) else dict(_DEFAULT_AUTOCLOSE_CONFIG)
+
+        components = [
+            ui.TextInput(
+                label="Ativar auto-close (sim/nao)",
+                custom_id="on",
+                style=disnake.TextInputStyle.short,
+                max_length=5,
+                value="sim" if ac.get("ativado", False) else "nao",
+            ),
+            ui.TextInput(
+                label="Inatividade (minutos)",
+                custom_id="mins",
+                style=disnake.TextInputStyle.short,
+                max_length=6,
+                value=str(ac.get("inatividade_minutos", 1440)),
+            ),
+            ui.TextInput(
+                label="Aviso antes (minutos)",
+                custom_id="warn",
+                style=disnake.TextInputStyle.short,
+                max_length=6,
+                value=str(ac.get("aviso_minutos", 60)),
+            ),
+            ui.TextInput(
+                label="Ação (arquivar/deletar)",
+                custom_id="action",
+                style=disnake.TextInputStyle.short,
+                max_length=10,
+                value=str(ac.get("acao", "arquivar")),
+            ),
+        ]
+        super().__init__(title="Auto-close por Inatividade", components=components)
+
+    async def callback(self, inter: disnake.ModalInteraction) -> None:
+        on_raw = (inter.text_values.get("on") or "").strip().lower()
+        mins_raw = (inter.text_values.get("mins") or "").strip()
+        warn_raw = (inter.text_values.get("warn") or "").strip()
+        action_raw = (inter.text_values.get("action") or "").strip().lower()
+
+        if on_raw not in ("sim", "nao", "true", "false", "1", "0"):
+            return await inter.response.send_message(components=_error_components(inter, "Use sim/nao."), ephemeral=True)
+
+        try:
+            mins_val = max(1, int(mins_raw))
+        except Exception:
+            return await inter.response.send_message(components=_error_components(inter, "Minutos inválidos."), ephemeral=True)
+
+        try:
+            warn_val = max(0, int(warn_raw))
+        except Exception:
+            return await inter.response.send_message(components=_error_components(inter, "Aviso inválido."), ephemeral=True)
+
+        if action_raw not in ("arquivar", "deletar"):
+            return await inter.response.send_message(components=_error_components(inter, "Ação inválida."), ephemeral=True)
+
+        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Salvando..."))
+        ok = await self.system.update_ticket_autoclose_config(
+            ticket_id=self.ticket_id,
+            enabled=(on_raw in ("sim", "true", "1")),
+            inactivity_minutes=mins_val,
+            warn_minutes=warn_val,
+            action=action_raw,
+        )
+        if not ok:
+            return await inter.edit_original_message(
+                content=None,
+                embeds=None,
+                components=_error_components(inter, "Não foi possível salvar."),
+            )
+        panel = await self.system.build_ticket_config_panel(inter, self.ticket_id)
+        await inter.edit_original_message(content=None, embeds=None, components=panel)
+
+
+class PublicMessageModal(disnake.ui.Modal):
+    def __init__(self, system: "TicketSystem", ticket_id: str, cfg: Dict[str, Any]):
+        self.system = system
+        self.ticket_id = ticket_id
+        msg = cfg.get("mensagem_publica", {}) if isinstance(cfg.get("mensagem_publica"), dict) else dict(_DEFAULT_PUBLIC_MESSAGE)
+
+        components = [
+            ui.TextInput(
+                label="Título",
+                custom_id="title",
+                style=disnake.TextInputStyle.short,
+                max_length=120,
+                value=str(msg.get("titulo", ""))[:120],
+            ),
+            ui.TextInput(
+                label="Subtítulo",
+                custom_id="subtitle",
+                style=disnake.TextInputStyle.paragraph,
+                max_length=500,
+                value=str(msg.get("subtitulo", ""))[:500],
+            ),
+            ui.TextInput(
+                label="Rodapé (opcional)",
+                custom_id="footer",
+                style=disnake.TextInputStyle.short,
+                max_length=120,
+                required=False,
+                value=str(msg.get("rodape", ""))[:120],
+            ),
+        ]
+        super().__init__(title="Mensagem Pública", components=components)
+
+    async def callback(self, inter: disnake.ModalInteraction) -> None:
+        title = (inter.text_values.get("title") or "").strip() or _DEFAULT_PUBLIC_MESSAGE["titulo"]
+        subtitle = (inter.text_values.get("subtitle") or "").strip() or _DEFAULT_PUBLIC_MESSAGE["subtitulo"]
+        footer = (inter.text_values.get("footer") or "").strip()
+
+        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Salvando..."))
+        ok = await self.system.update_ticket_message(
+            ticket_id=self.ticket_id,
+            key="mensagem_publica",
+            value={"titulo": title, "subtitulo": subtitle, "rodape": footer},
+        )
+        if not ok:
+            return await inter.edit_original_message(
+                content=None,
+                embeds=None,
+                components=_error_components(inter, "Não foi possível salvar."),
+            )
+        panel = await self.system.build_ticket_messages_panel(inter, self.ticket_id)
+        await inter.edit_original_message(content=None, embeds=None, components=panel)
+
+
+class OpenMessageModal(disnake.ui.Modal):
+    def __init__(self, system: "TicketSystem", ticket_id: str, cfg: Dict[str, Any]):
+        self.system = system
+        self.ticket_id = ticket_id
+        msg = cfg.get("mensagem_abertura", {}) if isinstance(cfg.get("mensagem_abertura"), dict) else dict(_DEFAULT_OPEN_MESSAGE)
+
+        components = [
+            ui.TextInput(
+                label="Título",
+                custom_id="title",
+                style=disnake.TextInputStyle.short,
+                max_length=120,
+                value=str(msg.get("titulo", ""))[:120],
+            ),
+            ui.TextInput(
+                label="Descrição",
+                custom_id="desc",
+                style=disnake.TextInputStyle.paragraph,
+                max_length=1000,
+                value=str(msg.get("descricao", ""))[:1000],
+            ),
+            ui.TextInput(
+                label="Rodapé (opcional)",
+                custom_id="footer",
+                style=disnake.TextInputStyle.short,
+                max_length=120,
+                required=False,
+                value=str(msg.get("rodape", ""))[:120],
+            ),
+        ]
+        super().__init__(title="Mensagem de Abertura", components=components)
+
+    async def callback(self, inter: disnake.ModalInteraction) -> None:
+        title = (inter.text_values.get("title") or "").strip() or _DEFAULT_OPEN_MESSAGE["titulo"]
+        desc = (inter.text_values.get("desc") or "").strip() or _DEFAULT_OPEN_MESSAGE["descricao"]
+        footer = (inter.text_values.get("footer") or "").strip()
+
+        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Salvando..."))
+        ok = await self.system.update_ticket_message(
+            ticket_id=self.ticket_id,
+            key="mensagem_abertura",
+            value={"titulo": title, "descricao": desc, "rodape": footer},
+        )
+        if not ok:
+            return await inter.edit_original_message(
+                content=None,
+                embeds=None,
+                components=_error_components(inter, "Não foi possível salvar."),
+            )
+        panel = await self.system.build_ticket_messages_panel(inter, self.ticket_id)
+        await inter.edit_original_message(content=None, embeds=None, components=panel)
+
+
+class OpenLogMessageModal(disnake.ui.Modal):
+    def __init__(self, system: "TicketSystem", ticket_id: str, cfg: Dict[str, Any]):
+        self.system = system
+        self.ticket_id = ticket_id
+        msg = cfg.get("mensagem_logs", {}) if isinstance(cfg.get("mensagem_logs"), dict) else dict(_DEFAULT_LOG_OPEN_MESSAGE)
+
+        components = [
+            ui.TextInput(
+                label="Título",
+                custom_id="title",
+                style=disnake.TextInputStyle.short,
+                max_length=120,
+                value=str(msg.get("titulo", ""))[:120],
+            ),
+            ui.TextInput(
+                label="Descrição",
+                custom_id="desc",
+                style=disnake.TextInputStyle.paragraph,
+                max_length=600,
+                value=str(msg.get("descricao", ""))[:600],
+            ),
+        ]
+        super().__init__(title="Mensagem de Logs (Abertura)", components=components)
+
+    async def callback(self, inter: disnake.ModalInteraction) -> None:
+        title = (inter.text_values.get("title") or "").strip() or _DEFAULT_LOG_OPEN_MESSAGE["titulo"]
+        desc = (inter.text_values.get("desc") or "").strip() or _DEFAULT_LOG_OPEN_MESSAGE["descricao"]
+
+        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Salvando..."))
+        ok = await self.system.update_ticket_message(
+            ticket_id=self.ticket_id,
+            key="mensagem_logs",
+            value={"titulo": title, "descricao": desc},
+        )
+        if not ok:
+            return await inter.edit_original_message(
+                content=None,
+                embeds=None,
+                components=_error_components(inter, "Não foi possível salvar."),
+            )
+        panel = await self.system.build_ticket_messages_panel(inter, self.ticket_id)
+        await inter.edit_original_message(content=None, embeds=None, components=panel)
+
+
+class ReminderMessageModal(disnake.ui.Modal):
+    def __init__(self, system: "TicketSystem", ticket_id: str, cfg: Dict[str, Any]):
+        self.system = system
+        self.ticket_id = ticket_id
+        msg = cfg.get("mensagem_lembrete", {}) if isinstance(cfg.get("mensagem_lembrete"), dict) else dict(_DEFAULT_REMINDER_MESSAGE)
+
+        components = [
+            ui.TextInput(
+                label="Título",
+                custom_id="title",
+                style=disnake.TextInputStyle.short,
+                max_length=120,
+                value=str(msg.get("titulo", ""))[:120],
+            ),
+            ui.TextInput(
+                label="Descrição",
+                custom_id="desc",
+                style=disnake.TextInputStyle.paragraph,
+                max_length=800,
+                value=str(msg.get("descricao", ""))[:800],
+            ),
+            ui.TextInput(
+                label="Rodapé (opcional)",
+                custom_id="footer",
+                style=disnake.TextInputStyle.short,
+                max_length=120,
+                required=False,
+                value=str(msg.get("rodape", ""))[:120],
+            ),
+        ]
+        super().__init__(title="Mensagem de Lembrete (DM)", components=components)
+
+    async def callback(self, inter: disnake.ModalInteraction) -> None:
+        title = (inter.text_values.get("title") or "").strip() or _DEFAULT_REMINDER_MESSAGE["titulo"]
+        desc = (inter.text_values.get("desc") or "").strip() or _DEFAULT_REMINDER_MESSAGE["descricao"]
+        footer = (inter.text_values.get("footer") or "").strip()
+
+        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Salvando..."))
+        ok = await self.system.update_ticket_message(
+            ticket_id=self.ticket_id,
+            key="mensagem_lembrete",
+            value={"titulo": title, "descricao": desc, "rodape": footer},
+        )
+        if not ok:
+            return await inter.edit_original_message(
+                content=None,
+                embeds=None,
+                components=_error_components(inter, "Não foi possível salvar."),
+            )
+        panel = await self.system.build_ticket_messages_panel(inter, self.ticket_id)
+        await inter.edit_original_message(content=None, embeds=None, components=panel)
+
+
+class CloseMessageModal(disnake.ui.Modal):
+    def __init__(self, system: "TicketSystem", ticket_id: str, cfg: Dict[str, Any]):
+        self.system = system
+        self.ticket_id = ticket_id
+        msg = cfg.get("mensagem_fechamento", {}) if isinstance(cfg.get("mensagem_fechamento"), dict) else dict(_DEFAULT_CLOSE_MESSAGE)
+
+        components = [
+            ui.TextInput(
+                label="Título",
+                custom_id="title",
+                style=disnake.TextInputStyle.short,
+                max_length=120,
+                value=str(msg.get("titulo", ""))[:120],
+            ),
+            ui.TextInput(
+                label="Descrição",
+                custom_id="desc",
+                style=disnake.TextInputStyle.paragraph,
+                max_length=800,
+                value=str(msg.get("descricao", ""))[:800],
+            ),
+            ui.TextInput(
+                label="Rodapé",
+                custom_id="footer",
+                style=disnake.TextInputStyle.paragraph,
+                max_length=400,
+                value=str(msg.get("rodape", ""))[:400],
+            ),
+        ]
+        super().__init__(title="Mensagem de Fechamento (DM)", components=components)
+
+    async def callback(self, inter: disnake.ModalInteraction) -> None:
+        title = (inter.text_values.get("title") or "").strip() or _DEFAULT_CLOSE_MESSAGE["titulo"]
+        desc = (inter.text_values.get("desc") or "").strip() or _DEFAULT_CLOSE_MESSAGE["descricao"]
+        footer = (inter.text_values.get("footer") or "").strip() or _DEFAULT_CLOSE_MESSAGE["rodape"]
+
+        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Salvando..."))
+        ok = await self.system.update_ticket_message(
+            ticket_id=self.ticket_id,
+            key="mensagem_fechamento",
+            value={"titulo": title, "descricao": desc, "rodape": footer},
+        )
+        if not ok:
+            return await inter.edit_original_message(
+                content=None,
+                embeds=None,
+                components=_error_components(inter, "Não foi possível salvar."),
+            )
+        panel = await self.system.build_ticket_messages_panel(inter, self.ticket_id)
+        await inter.edit_original_message(content=None, embeds=None, components=panel)
+
+
+class CloseLogMessageModal(disnake.ui.Modal):
+    def __init__(self, system: "TicketSystem", ticket_id: str, cfg: Dict[str, Any]):
+        self.system = system
+        self.ticket_id = ticket_id
+        msg = cfg.get("mensagem_fechamento_logs", {}) if isinstance(cfg.get("mensagem_fechamento_logs"), dict) else dict(
+            _DEFAULT_CLOSE_LOG_MESSAGE
+        )
+
+        components = [
+            ui.TextInput(
+                label="Título",
+                custom_id="title",
+                style=disnake.TextInputStyle.short,
+                max_length=120,
+                value=str(msg.get("titulo", ""))[:120],
+            ),
+            ui.TextInput(
+                label="Descrição",
+                custom_id="desc",
+                style=disnake.TextInputStyle.paragraph,
+                max_length=600,
+                value=str(msg.get("descricao", ""))[:600],
+            ),
+        ]
+        super().__init__(title="Mensagem de Logs (Fechamento)", components=components)
+
+    async def callback(self, inter: disnake.ModalInteraction) -> None:
+        title = (inter.text_values.get("title") or "").strip() or _DEFAULT_CLOSE_LOG_MESSAGE["titulo"]
+        desc = (inter.text_values.get("desc") or "").strip() or _DEFAULT_CLOSE_LOG_MESSAGE["descricao"]
+
+        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Salvando..."))
+        ok = await self.system.update_ticket_message(
+            ticket_id=self.ticket_id,
+            key="mensagem_fechamento_logs",
+            value={"titulo": title, "descricao": desc},
+        )
+        if not ok:
+            return await inter.edit_original_message(
+                content=None,
+                embeds=None,
+                components=_error_components(inter, "Não foi possível salvar."),
+            )
+        panel = await self.system.build_ticket_messages_panel(inter, self.ticket_id)
+        await inter.edit_original_message(content=None, embeds=None, components=panel)
+
+
+class AutoCloseWarningMessageModal(disnake.ui.Modal):
+    def __init__(self, system: "TicketSystem", ticket_id: str, cfg: Dict[str, Any]):
+        self.system = system
+        self.ticket_id = ticket_id
+        msg = cfg.get("mensagem_autoclose_aviso", {}) if isinstance(cfg.get("mensagem_autoclose_aviso"), dict) else dict(
+            _DEFAULT_AUTOCLOSE_WARNING_MESSAGE
+        )
+
+        components = [
+            ui.TextInput(
+                label="Título",
+                custom_id="title",
+                style=disnake.TextInputStyle.short,
+                max_length=120,
+                value=str(msg.get("titulo", ""))[:120],
+            ),
+            ui.TextInput(
+                label="Descrição",
+                custom_id="desc",
+                style=disnake.TextInputStyle.paragraph,
+                max_length=800,
+                value=str(msg.get("descricao", ""))[:800],
+            ),
+            ui.TextInput(
+                label="Rodapé (opcional)",
+                custom_id="footer",
+                style=disnake.TextInputStyle.short,
+                max_length=120,
+                required=False,
+                value=str(msg.get("rodape", ""))[:120],
+            ),
+        ]
+        super().__init__(title="Mensagem de Auto-close (Aviso)", components=components)
+
+    async def callback(self, inter: disnake.ModalInteraction) -> None:
+        title = (inter.text_values.get("title") or "").strip() or _DEFAULT_AUTOCLOSE_WARNING_MESSAGE["titulo"]
+        desc = (inter.text_values.get("desc") or "").strip() or _DEFAULT_AUTOCLOSE_WARNING_MESSAGE["descricao"]
+        footer = (inter.text_values.get("footer") or "").strip()
+
+        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Salvando..."))
+        ok = await self.system.update_ticket_message(
+            ticket_id=self.ticket_id,
+            key="mensagem_autoclose_aviso",
+            value={"titulo": title, "descricao": desc, "rodape": footer},
+        )
+        if not ok:
+            return await inter.edit_original_message(
+                content=None,
+                embeds=None,
+                components=_error_components(inter, "Não foi possível salvar."),
+            )
+        panel = await self.system.build_ticket_messages_panel(inter, self.ticket_id)
+        await inter.edit_original_message(content=None, embeds=None, components=panel)
+
+
+class CreateCategoryModal(disnake.ui.Modal):
+    def __init__(self, system: "TicketSystem", ticket_id: str):
+        self.system = system
+        self.ticket_id = ticket_id
+        components = [
+            ui.TextInput(label="Nome", custom_id="name", style=disnake.TextInputStyle.short, max_length=50),
+            ui.TextInput(
+                label="Pré-descrição (menu)",
+                custom_id="pre",
+                style=disnake.TextInputStyle.short,
+                max_length=100,
+                required=False,
+            ),
+            ui.TextInput(
+                label="Descrição (no ticket)",
+                custom_id="desc",
+                style=disnake.TextInputStyle.paragraph,
+                max_length=800,
+                required=False,
+            ),
+            ui.TextInput(
+                label="Emoji (opcional)",
+                custom_id="emoji",
+                style=disnake.TextInputStyle.short,
+                max_length=32,
+                required=False,
+            ),
+        ]
+        super().__init__(title="Criar Categoria", components=components)
+
+    async def callback(self, inter: disnake.ModalInteraction) -> None:
+        name = (inter.text_values.get("name") or "").strip()
+        if not name:
+            return await inter.response.send_message(components=_error_components(inter, "Nome inválido."), ephemeral=True)
+
+        pre = (inter.text_values.get("pre") or "").strip() or None
+        desc = (inter.text_values.get("desc") or "").strip() or None
+        emoji = (inter.text_values.get("emoji") or "").strip()
+        if emoji and not _CUSTOM_EMOJI_RE.fullmatch(emoji) and len(emoji) > 32:
+            emoji = ""
+
+        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Criando..."))
+        cat_id = await self.system.create_category(ticket_id=self.ticket_id, name=name, pre_desc=pre, desc=desc, emoji=emoji or None)
+        if not cat_id:
+            return await inter.edit_original_message(
+                content=None,
+                embeds=None,
+                components=_error_components(inter, "Não foi possível criar a categoria."),
+            )
+
+        panel = await self.system.build_category_overview(inter, self.ticket_id, cat_id)
+        await inter.edit_original_message(content=None, embeds=None, components=panel)
+
+
+class EditCategoryModal(disnake.ui.Modal):
+    def __init__(self, system: "TicketSystem", ticket_id: str, category_id: str, category_data: Dict[str, Any]):
+        self.system = system
+        self.ticket_id = ticket_id
+        self.category_id = category_id
+
+        components = [
+            ui.TextInput(
+                label="Nome",
+                custom_id="name",
+                style=disnake.TextInputStyle.short,
+                max_length=50,
+                value=str(category_data.get("nome", ""))[:50],
+            ),
+            ui.TextInput(
+                label="Pré-descrição (menu)",
+                custom_id="pre",
+                style=disnake.TextInputStyle.short,
+                max_length=100,
+                required=False,
+                value=str(category_data.get("pre_descricao") or "")[:100],
+            ),
+            ui.TextInput(
+                label="Descrição (no ticket)",
+                custom_id="desc",
+                style=disnake.TextInputStyle.paragraph,
+                max_length=800,
+                required=False,
+                value=str(category_data.get("descricao") or "")[:800],
+            ),
+            ui.TextInput(
+                label="Emoji (opcional)",
+                custom_id="emoji",
+                style=disnake.TextInputStyle.short,
+                max_length=32,
+                required=False,
+                value=str(category_data.get("emoji") or "")[:32],
+            ),
+        ]
+        super().__init__(title="Editar Categoria", components=components)
+
+    async def callback(self, inter: disnake.ModalInteraction) -> None:
+        name = (inter.text_values.get("name") or "").strip()
+        if not name:
+            return await inter.response.send_message(components=_error_components(inter, "Nome inválido."), ephemeral=True)
+
+        pre = (inter.text_values.get("pre") or "").strip() or None
+        desc = (inter.text_values.get("desc") or "").strip() or None
+        emoji = (inter.text_values.get("emoji") or "").strip()
+        if emoji and not _CUSTOM_EMOJI_RE.fullmatch(emoji) and len(emoji) > 32:
+            emoji = ""
+
+        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Salvando..."))
+        ok = await self.system.update_category(
+            ticket_id=self.ticket_id,
+            category_id=self.category_id,
+            name=name,
+            pre_desc=pre,
+            desc=desc,
+            emoji=emoji or None,
+        )
+        if not ok:
+            return await inter.edit_original_message(
+                content=None,
+                embeds=None,
+                components=_error_components(inter, "Não foi possível salvar."),
+            )
+
+        panel = await self.system.build_category_overview(inter, self.ticket_id, self.category_id)
+        await inter.edit_original_message(content=None, embeds=None, components=panel)
+
+
+class CloseTicketModal(disnake.ui.Modal):
+    def __init__(self, system: "TicketSystem", open_id: str):
+        self.system = system
+        self.open_id = open_id
+        components = [
+            ui.TextInput(
+                label="Motivo do fechamento",
+                custom_id="reason",
+                style=disnake.TextInputStyle.paragraph,
+                required=False,
+                max_length=400,
+            )
+        ]
+        super().__init__(title="Fechar Ticket", components=components)
+
+    async def callback(self, inter: disnake.ModalInteraction) -> None:
+        reason = (inter.text_values.get("reason") or "").strip()
+        await self.system.close_ticket_modal(inter, self.open_id, reason)
+
+
+class TicketSystem(commands.Cog):
+    def __init__(self, bot: commands.Bot):
+        self.bot = bot
+        _ensure_dirs()
+        self._db_lock = asyncio.Lock()
+        self._open_lock = asyncio.Lock()
+        self._open_tickets: Dict[str, Dict[str, Any]] = {}
+        self._channel_to_open: Dict[int, str] = {}
+        self._open_dirty = False
+
+        self.bot.loop.create_task(self._load_open_tickets_file())
+        self.flush_open_loop.start()
+        self.autoclose_loop.start()
+
+    def cog_unload(self) -> None:
+        try:
+            self.flush_open_loop.cancel()
+        except Exception:
+            pass
+        try:
+            self.autoclose_loop.cancel()
+        except Exception:
+            pass
+        asyncio.create_task(self._save_open_tickets_file())
+
+    def _support_role_id(self) -> Optional[int]:
+        cargos = _read_json("Database/Server/cargos.json", {})
+        role_id = cargos.get("suporte") if isinstance(cargos, dict) else None
+        return _as_int(role_id)
+
+    def _logs_channel_id(self) -> Optional[int]:
+        canais = _read_json("Database/Server/canais.json", {})
+        chan_id = canais.get("tickets") if isinstance(canais, dict) else None
+        return _as_int(chan_id)
+
+    def _is_admin(self, member: disnake.Member) -> bool:
+        try:
+            return bool(member.guild_permissions.administrator)
+        except Exception:
+            return False
+
+    def _has_any_role(self, member: disnake.Member, role_ids: List[str]) -> bool:
+        ids = set(str(rid) for rid in role_ids if rid)
+        for role in getattr(member, "roles", []):
+            if str(role.id) in ids:
+                return True
+        return False
+
+    def _is_staff(self, member: disnake.Member, cfg: Dict[str, Any]) -> bool:
+        if self._is_admin(member):
+            return True
+        perm = cfg.get("permissoes", {}) if isinstance(cfg.get("permissoes"), dict) else {}
+        staff_roles = perm.get("staff_roles", []) if isinstance(perm.get("staff_roles"), list) else []
+        if staff_roles and self._has_any_role(member, [str(r) for r in staff_roles]):
+            return True
+        support_id = self._support_role_id()
+        if support_id and self._has_any_role(member, [str(support_id)]):
+            return True
+        return False
+
+    async def _load_ticket_db(self) -> Dict[str, Any]:
+        async with self._db_lock:
+            data = _read_json(_TICKET_DB_PATH, {})
+            if not isinstance(data, dict):
+                data = {}
+            normalized: Dict[str, Any] = {}
+            for tid, tdata in data.items():
+                if isinstance(tdata, dict):
+                    normalized[tid] = _normalize_ticket(tdata)
+            if normalized != data:
+                _write_json(_TICKET_DB_PATH, normalized)
+            return normalized
+
+    async def _save_ticket_db(self, data: Dict[str, Any]) -> None:
+        async with self._db_lock:
+            _write_json(_TICKET_DB_PATH, data)
+
+    async def _load_open_tickets_file(self) -> None:
+        async with self._open_lock:
+            data = _read_json(_OPEN_DB_PATH, {})
+            if not isinstance(data, dict):
+                data = {}
+            self._open_tickets = {}
+            self._channel_to_open = {}
+
+            now = time_mod.time()
+            for open_id, record in data.items():
+                if not isinstance(record, dict):
+                    continue
+                if "server" in record and isinstance(record.get("server"), dict):
+                    server = record.get("server", {})
+                    legacy = {
+                        "ticketID": record.get("ticketID"),
+                        "categoriaID": record.get("categoriaID"),
+                        "guild_id": None,
+                        "channel_id": _as_int(server.get("topicID")),
+                        "message_id": None,
+                        "user_id": _as_int(server.get("userID")),
+                        "created_at": now,
+                        "last_activity": now,
+                        "warn_sent": False,
+                        "claimed_by": None,
+                        "closed_at": None,
+                        "modo_criacao": "thread_privada",
+                    }
+                    record = legacy
+
+                if not isinstance(record.get("ticketID"), str) or not isinstance(record.get("categoriaID"), str):
+                    record["ticketID"] = str(record.get("ticketID") or "")
+                    record["categoriaID"] = str(record.get("categoriaID") or "")
+                cid = _as_int(record.get("channel_id"))
+                uid = _as_int(record.get("user_id"))
+                if not cid or not uid:
+                    continue
+                record.setdefault("guild_id", None)
+                record.setdefault("message_id", None)
+                record.setdefault("created_at", now)
+                record.setdefault("last_activity", now)
+                record.setdefault("warn_sent", False)
+                record.setdefault("claimed_by", None)
+                record.setdefault("closed_at", None)
+                record.setdefault("modo_criacao", "thread_privada")
+
+                self._open_tickets[str(open_id)] = record
+                self._channel_to_open[int(cid)] = str(open_id)
+
+            self._open_dirty = False
+
+    async def _save_open_tickets_file(self) -> None:
+        async with self._open_lock:
+            data = dict(self._open_tickets)
+            self._open_dirty = False
+        _write_json(_OPEN_DB_PATH, data)
+
+    def _mark_open_dirty(self) -> None:
+        self._open_dirty = True
+
+    async def _reload_open_cache(self) -> None:
+        await self._load_open_tickets_file()
+
+    @tasks.loop(seconds=5)
+    async def flush_open_loop(self) -> None:
+        async with self._open_lock:
+            if not self._open_dirty:
+                return
+            self._open_dirty = False
+        await self._save_open_tickets_file()
+
+    async def _get_ticket(self, ticket_id: str) -> Optional[Dict[str, Any]]:
+        db = await self._load_ticket_db()
+        ticket_data = db.get(ticket_id)
+        if not isinstance(ticket_data, dict):
+            return None
+        return ticket_data
+
+    async def _get_category(self, ticket_id: str, category_id: str) -> Optional[Dict[str, Any]]:
+        ticket_data = await self._get_ticket(ticket_id)
+        if not ticket_data:
+            return None
+        cats = ticket_data.get("categorias", {})
+        if not isinstance(cats, dict):
+            return None
+        cat = cats.get(category_id)
+        if not isinstance(cat, dict):
+            return None
+        cat.setdefault("roles_permitidos", [])
+        cat.setdefault("roles_mencionar", [])
+        if not isinstance(cat.get("roles_permitidos"), list):
+            cat["roles_permitidos"] = []
+        if not isinstance(cat.get("roles_mencionar"), list):
+            cat["roles_mencionar"] = []
+        return cat
+
+    async def create_ticket(
+        self,
+        *,
+        name: str,
+        description: Optional[str],
+        banner: Optional[str],
+        icon: Optional[str],
+        hex_color: Optional[str],
+    ) -> Optional[str]:
+        db = await self._load_ticket_db()
+        if len(db) >= 25:
+            return None
+
+        ticket_id = _gen_id()
+        db[ticket_id] = _normalize_ticket(
+            {
                 "nome": name,
-                "description": desc,
+                "description": description,
                 "categorias": {},
-                "embed": {
-                    "hex": hex,
-                    "banner": banner,
-                    "icon": icon,
-                },
+                "embed": {"hex": hex_color, "banner": banner, "icon": icon},
                 "ids": [],
                 "config": {},
             }
-            _normalize_ticket_config(ticket_data)
-            db[ticket_id] = ticket_data
+        )
+        await self._save_ticket_db(db)
+        return ticket_id
 
-            with open("Database/Tickets/ticket.json", "w") as f:
-                json.dump(db, f, indent=4)
+    async def update_ticket_meta(
+        self,
+        *,
+        ticket_id: str,
+        name: str,
+        description: Optional[str],
+        banner: Optional[str],
+        icon: Optional[str],
+        hex_color: Optional[str],
+    ) -> bool:
+        db = await self._load_ticket_db()
+        ticket_data = db.get(ticket_id)
+        if not isinstance(ticket_data, dict):
+            return False
 
-            components = await Ticket.ObterPainel(inter, ticket_id)
-            await inter.response.edit_message(content="", embeds=[], components=components)
+        ticket_data["nome"] = name
+        ticket_data["description"] = description
+        embed = ticket_data.get("embed")
+        if not isinstance(embed, dict):
+            embed = {}
+        embed["banner"] = banner
+        embed["icon"] = icon
+        embed["hex"] = hex_color
+        ticket_data["embed"] = embed
+        db[ticket_id] = _normalize_ticket(ticket_data)
+        await self._save_ticket_db(db)
+        return True
 
-    class EditarTicket(disnake.ui.Modal):
-        def __init__(self, ticket_id: str):
-            self.ticket_id = ticket_id
+    async def update_ticket_general_config(
+        self,
+        *,
+        ticket_id: str,
+        max_abertos: int,
+        mention_suporte: bool,
+        modo_selecao: str,
+        modo_criacao: str,
+        categoria_canais_id: Optional[int],
+        thread_template: str,
+    ) -> bool:
+        db = await self._load_ticket_db()
+        ticket_data = db.get(ticket_id)
+        if not isinstance(ticket_data, dict):
+            return False
+        ticket_data = _normalize_ticket(ticket_data)
+        cfg = ticket_data.get("config", {})
+        cfg["max_abertos_por_usuario"] = max_abertos
+        cfg["mention_suporte"] = bool(mention_suporte)
+        cfg["modo_selecao"] = modo_selecao
+        cfg["modo_criacao"] = modo_criacao
+        cfg["categoria_canais_id"] = categoria_canais_id
+        cfg["thread_template"] = thread_template
+        ticket_data["config"] = cfg
+        db[ticket_id] = ticket_data
+        await self._save_ticket_db(db)
+        return True
 
-            db = ObterDatabase()
-            ticket = db.get(ticket_id, {})
+    async def update_ticket_autoclose_config(
+        self,
+        *,
+        ticket_id: str,
+        enabled: bool,
+        inactivity_minutes: int,
+        warn_minutes: int,
+        action: str,
+    ) -> bool:
+        db = await self._load_ticket_db()
+        ticket_data = db.get(ticket_id)
+        if not isinstance(ticket_data, dict):
+            return False
+        ticket_data = _normalize_ticket(ticket_data)
+        cfg = ticket_data.get("config", {})
+        ac = cfg.get("autoclose", {}) if isinstance(cfg.get("autoclose"), dict) else {}
+        ac["ativado"] = bool(enabled)
+        ac["inatividade_minutos"] = int(inactivity_minutes)
+        ac["aviso_minutos"] = int(warn_minutes)
+        ac["acao"] = action
+        cfg["autoclose"] = ac
+        ticket_data["config"] = cfg
+        db[ticket_id] = _normalize_ticket(ticket_data)
+        await self._save_ticket_db(db)
+        return True
 
-            nome = ticket.get("nome", "Sem título")
-            descricao = ticket.get("description", "")
-            banner = ticket.get("embed", {}).get("banner", "")
-            icon = ticket.get("embed", {}).get("icon", "")
-            hex = ticket.get("embed", {}).get("hex", "#FFFFFF")
+    async def update_ticket_message(self, *, ticket_id: str, key: str, value: Dict[str, Any]) -> bool:
+        db = await self._load_ticket_db()
+        ticket_data = db.get(ticket_id)
+        if not isinstance(ticket_data, dict):
+            return False
+        ticket_data = _normalize_ticket(ticket_data)
+        cfg = ticket_data.get("config", {})
+        cfg[key] = value
+        ticket_data["config"] = cfg
+        db[ticket_id] = ticket_data
+        await self._save_ticket_db(db)
+        return True
 
-            components = [
-                disnake.ui.TextInput(
-                    label="Título",
-                    custom_id="name",
-                    value=nome,
-                    style=TextInputStyle.short,
-                ),
-                disnake.ui.TextInput(
-                    label="Descrição",
-                    custom_id="description",
-                    value=descricao,
-                    required=False,
-                    style=TextInputStyle.paragraph,
-                ),
-                disnake.ui.TextInput(
-                    label="Banner",
-                    custom_id="banner",
-                    placeholder="Coloque o URL do banner",
-                    value=banner,
-                    required=False,
-                    style=TextInputStyle.long,
-                ),
-                disnake.ui.TextInput(
-                    label="Ícone",
-                    custom_id="icon",
-                    placeholder="Coloque o URL do ícone",
-                    value=icon,
-                    required=False,
-                    style=TextInputStyle.long,
-                ),
-                disnake.ui.TextInput(
-                    label="Hex",
-                    custom_id="hex",
-                    placeholder="#FFFFFF",
-                    value=hex,
-                    min_length=7,
-                    max_length=7,
-                    required=False,
-                    style=TextInputStyle.short,
-                ),
-            ]
-            super().__init__(title="Editar Ticket", components=components)
+    async def create_category(self, *, ticket_id: str, name: str, pre_desc: Optional[str], desc: Optional[str], emoji: Optional[str]) -> Optional[str]:
+        db = await self._load_ticket_db()
+        ticket_data = db.get(ticket_id)
+        if not isinstance(ticket_data, dict):
+            return None
+        ticket_data = _normalize_ticket(ticket_data)
+        cats = ticket_data.get("categorias", {})
+        if not isinstance(cats, dict):
+            cats = {}
+        if len(cats) >= 25:
+            return None
+        category_id = _gen_id()
+        cats[category_id] = {
+            "nome": name,
+            "pre_descricao": pre_desc,
+            "descricao": desc,
+            "emoji": emoji,
+            "roles_permitidos": [],
+            "roles_mencionar": [],
+        }
+        ticket_data["categorias"] = cats
+        db[ticket_id] = ticket_data
+        await self._save_ticket_db(db)
+        return category_id
 
-        async def callback(self, inter: disnake.ModalInteraction):
-            name = inter.text_values["name"]
-            desc = inter.text_values["description"] or None
-            banner = inter.text_values["banner"] or None
-            icon = inter.text_values["icon"] or None
-            hex = inter.text_values["hex"] or None
+    async def update_category(
+        self,
+        *,
+        ticket_id: str,
+        category_id: str,
+        name: str,
+        pre_desc: Optional[str],
+        desc: Optional[str],
+        emoji: Optional[str],
+    ) -> bool:
+        db = await self._load_ticket_db()
+        ticket_data = db.get(ticket_id)
+        if not isinstance(ticket_data, dict):
+            return False
+        ticket_data = _normalize_ticket(ticket_data)
+        cats = ticket_data.get("categorias", {})
+        if not isinstance(cats, dict) or category_id not in cats:
+            return False
+        old = cats.get(category_id)
+        if not isinstance(old, dict):
+            old = {}
+        cats[category_id] = {
+            "nome": name,
+            "pre_descricao": pre_desc,
+            "descricao": desc,
+            "emoji": emoji,
+            "roles_permitidos": old.get("roles_permitidos", []) if isinstance(old.get("roles_permitidos"), list) else [],
+            "roles_mencionar": old.get("roles_mencionar", []) if isinstance(old.get("roles_mencionar"), list) else [],
+        }
+        ticket_data["categorias"] = cats
+        db[ticket_id] = ticket_data
+        await self._save_ticket_db(db)
+        return True
 
-            def verificar_hex(cor: str) -> str | None:
-                """Valida e formata um código hexadecimal para o formato 0xHEX."""
-                if not re.fullmatch(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$", cor):
-                    return None
-                return "#" + cor[1:].upper()
+    async def delete_category(self, inter: disnake.MessageInteraction, ticket_id: str, category_id: str) -> None:
+        if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+            return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
 
-            if hex:
-                hex_formatado = verificar_hex(hex)
-                if not hex_formatado:
-                    await inter.response.send_message(
-                        f"{negativo} O código hexadecimal fornecido é inválido. Use um formato como `#RRGGBB` ou `#RGB`.",
-                        ephemeral=True
-                    )
-                    return
-                hex = hex_formatado
+        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Apagando..."))
+        db = await self._load_ticket_db()
+        ticket_data = db.get(ticket_id)
+        if not isinstance(ticket_data, dict):
+            return await inter.edit_original_message(content=None, embeds=None, components=_error_components(inter, "Ticket não encontrado."))
+        ticket_data = _normalize_ticket(ticket_data)
+        cats = ticket_data.get("categorias", {})
+        if not isinstance(cats, dict) or category_id not in cats:
+            return await inter.edit_original_message(content=None, embeds=None, components=_error_components(inter, "Categoria não encontrada."))
 
-            db = ObterDatabase()
+        del cats[category_id]
+        ticket_data["categorias"] = cats
+        db[ticket_id] = ticket_data
+        await self._save_ticket_db(db)
 
-            if self.ticket_id not in db:
-                await inter.response.send_message(
-                    components=_error_components(inter, "O ticket não foi encontrado!"),
-                    ephemeral=True,
-                )
-                return
+        panel = await self.build_categories_panel(inter, ticket_id)
+        await inter.edit_original_message(content=None, embeds=None, components=panel)
 
-            db[self.ticket_id]["nome"] = name
-            db[self.ticket_id]["description"] = desc
-            db[self.ticket_id]["embed"]["hex"] = hex
-            db[self.ticket_id]["embed"]["banner"] = banner
-            db[self.ticket_id]["embed"]["icon"] = icon
+    async def request_delete_ticket(self, inter: disnake.MessageInteraction, ticket_id: str) -> None:
+        if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+            return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
 
-            with open("Database/Tickets/ticket.json", "w") as f:
-                json.dump(db, f, indent=4)
+        ticket_data = await self._get_ticket(ticket_id)
+        if not ticket_data:
+            return await inter.response.send_message(components=_error_components(inter, "Ticket não encontrado."), ephemeral=True)
 
-            components = await Ticket.ObterPainel(inter, self.ticket_id)
-            await inter.response.edit_message(content="", embeds=[], components=components)
-
-    class ConfigGeral(disnake.ui.Modal):
-        def __init__(self, ticket_id: str):
-            self.ticket_id = ticket_id
-            ticket = ObterTicket(ticket_id) or {}
-            cfg = _normalize_ticket_config(ticket) if isinstance(ticket, dict) else {}
-
-            components = [
-                disnake.ui.TextInput(
-                    label="Limite por usuário",
-                    custom_id="limit",
-                    placeholder="1",
-                    value=str(cfg.get("max_abertos_por_usuario", 1)),
-                    style=TextInputStyle.short,
-                    max_length=4,
-                ),
-                disnake.ui.TextInput(
-                    label="Mencionar suporte (sim/nao)",
-                    custom_id="mention",
-                    placeholder="sim",
-                    value="sim" if cfg.get("mention_suporte", True) else "nao",
-                    style=TextInputStyle.short,
-                    max_length=5,
-                ),
-                disnake.ui.TextInput(
-                    label="Modo seleção (dropdown/botoes)",
-                    custom_id="modo",
-                    placeholder="dropdown",
-                    value=str(cfg.get("modo_selecao", "dropdown")),
-                    style=TextInputStyle.short,
-                    max_length=10,
-                ),
-                disnake.ui.TextInput(
-                    label="Template do canal",
-                    custom_id="template",
-                    placeholder="{categoria}・{usuario}・{id}",
-                    value=str(cfg.get("thread_template", "{categoria}・{usuario}・{id}")),
-                    style=TextInputStyle.short,
-                    max_length=80,
-                ),
-            ]
-            super().__init__(title="Configurações Gerais", components=components)
-
-        async def callback(self, inter: disnake.ModalInteraction):
-            db = ObterDatabase()
-            ticket = db.get(self.ticket_id)
-            if not isinstance(ticket, dict):
-                return await inter.response.send_message(
-                    components=_error_components(inter, "Ticket não encontrado."),
-                    ephemeral=True,
-                )
-
-            cfg = _normalize_ticket_config(ticket)
-
-            limit_raw = (inter.text_values.get("limit") or "").strip()
-            mention_raw = (inter.text_values.get("mention") or "").strip().lower()
-            modo_raw = (inter.text_values.get("modo") or "").strip().lower()
-            template_raw = (inter.text_values.get("template") or "").strip()
-
-            try:
-                limit_val = max(1, int(limit_raw))
-            except Exception:
-                return await inter.response.send_message(
-                    components=_error_components(inter, "Limite inválido. Use um número inteiro."),
-                    ephemeral=True,
-                )
-
-            if mention_raw not in ("sim", "nao", "true", "false", "1", "0"):
-                return await inter.response.send_message(
-                    components=_error_components(inter, "Use sim/nao para mencionar suporte."),
-                    ephemeral=True,
-                )
-
-            if modo_raw not in ("dropdown", "botoes"):
-                return await inter.response.send_message(
-                    components=_error_components(inter, "Modo inválido. Use dropdown ou botoes."),
-                    ephemeral=True,
-                )
-
-            if not template_raw:
-                template_raw = "{categoria}・{usuario}・{id}"
-
-            cfg["max_abertos_por_usuario"] = limit_val
-            cfg["mention_suporte"] = mention_raw in ("sim", "true", "1")
-            cfg["modo_selecao"] = modo_raw
-            cfg["thread_template"] = template_raw
-            ticket["config"] = cfg
-
-            db[self.ticket_id] = ticket
-            with open(_TICKET_DB_PATH, "w", encoding="utf-8") as f:
-                json.dump(db, f, indent=4, ensure_ascii=False)
-
-            components = Ticket.ObterPainelConfig(inter, self.ticket_id)
-            await inter.response.edit_message(content="", embeds=[], components=components)
-
-    class ConfigMensagemPublica(disnake.ui.Modal):
-        def __init__(self, ticket_id: str):
-            self.ticket_id = ticket_id
-            ticket = ObterTicket(ticket_id) or {}
-            cfg = _normalize_ticket_config(ticket) if isinstance(ticket, dict) else {}
-            msg = cfg.get("mensagem_publica", {})
-
-            components = [
-                disnake.ui.TextInput(
-                    label="Título",
-                    custom_id="title",
-                    value=str(msg.get("titulo", "")),
-                    style=TextInputStyle.short,
-                    max_length=120,
-                ),
-                disnake.ui.TextInput(
-                    label="Subtítulo",
-                    custom_id="subtitle",
-                    value=str(msg.get("subtitulo", "")),
-                    style=TextInputStyle.paragraph,
-                    max_length=500,
-                ),
-                disnake.ui.TextInput(
-                    label="Rodapé",
-                    custom_id="footer",
-                    value=str(msg.get("rodape", "")),
-                    required=False,
-                    style=TextInputStyle.short,
-                    max_length=120,
-                ),
-            ]
-            super().__init__(title="Mensagem Pública", components=components)
-
-        async def callback(self, inter: disnake.ModalInteraction):
-            db = ObterDatabase()
-            ticket = db.get(self.ticket_id)
-            if not isinstance(ticket, dict):
-                return await inter.response.send_message(
-                    components=_error_components(inter, "Ticket não encontrado."),
-                    ephemeral=True,
-                )
-
-            cfg = _normalize_ticket_config(ticket)
-            cfg["mensagem_publica"] = {
-                "titulo": (inter.text_values.get("title") or "").strip() or _DEFAULT_PUBLIC_MESSAGE["titulo"],
-                "subtitulo": (inter.text_values.get("subtitle") or "").strip()
-                or _DEFAULT_PUBLIC_MESSAGE["subtitulo"],
-                "rodape": (inter.text_values.get("footer") or "").strip(),
-            }
-            ticket["config"] = cfg
-            db[self.ticket_id] = ticket
-            with open(_TICKET_DB_PATH, "w", encoding="utf-8") as f:
-                json.dump(db, f, indent=4, ensure_ascii=False)
-
-            components = Ticket.ObterPainelConfig(inter, self.ticket_id)
-            await inter.response.edit_message(content="", embeds=[], components=components)
-
-    class ConfigMensagemAbertura(disnake.ui.Modal):
-        def __init__(self, ticket_id: str):
-            self.ticket_id = ticket_id
-            ticket = ObterTicket(ticket_id) or {}
-            cfg = _normalize_ticket_config(ticket) if isinstance(ticket, dict) else {}
-            msg = cfg.get("mensagem_abertura", {})
-
-            components = [
-                disnake.ui.TextInput(
-                    label="Título",
-                    custom_id="title",
-                    value=str(msg.get("titulo", "")),
-                    style=TextInputStyle.short,
-                    max_length=120,
-                ),
-                disnake.ui.TextInput(
-                    label="Descrição",
-                    custom_id="desc",
-                    value=str(msg.get("descricao", "")),
-                    style=TextInputStyle.paragraph,
-                    max_length=1000,
-                ),
-                disnake.ui.TextInput(
-                    label="Rodapé",
-                    custom_id="footer",
-                    value=str(msg.get("rodape", "")),
-                    required=False,
-                    style=TextInputStyle.short,
-                    max_length=120,
-                ),
-            ]
-            super().__init__(title="Mensagem de Abertura", components=components)
-
-        async def callback(self, inter: disnake.ModalInteraction):
-            db = ObterDatabase()
-            ticket = db.get(self.ticket_id)
-            if not isinstance(ticket, dict):
-                return await inter.response.send_message(
-                    components=_error_components(inter, "Ticket não encontrado."),
-                    ephemeral=True,
-                )
-
-            cfg = _normalize_ticket_config(ticket)
-            cfg["mensagem_abertura"] = {
-                "titulo": (inter.text_values.get("title") or "").strip() or _DEFAULT_OPEN_MESSAGE["titulo"],
-                "descricao": (inter.text_values.get("desc") or "").strip()
-                or _DEFAULT_OPEN_MESSAGE["descricao"],
-                "rodape": (inter.text_values.get("footer") or "").strip(),
-            }
-            ticket["config"] = cfg
-            db[self.ticket_id] = ticket
-            with open(_TICKET_DB_PATH, "w", encoding="utf-8") as f:
-                json.dump(db, f, indent=4, ensure_ascii=False)
-
-            components = Ticket.ObterPainelConfig(inter, self.ticket_id)
-            await inter.response.edit_message(content="", embeds=[], components=components)
-
-    class ConfigMensagemLogs(disnake.ui.Modal):
-        def __init__(self, ticket_id: str):
-            self.ticket_id = ticket_id
-            ticket = ObterTicket(ticket_id) or {}
-            cfg = _normalize_ticket_config(ticket) if isinstance(ticket, dict) else {}
-            msg = cfg.get("mensagem_logs", {})
-
-            components = [
-                disnake.ui.TextInput(
-                    label="Título",
-                    custom_id="title",
-                    value=str(msg.get("titulo", "")),
-                    style=TextInputStyle.short,
-                    max_length=120,
-                ),
-                disnake.ui.TextInput(
-                    label="Descrição",
-                    custom_id="desc",
-                    value=str(msg.get("descricao", "")),
-                    style=TextInputStyle.paragraph,
-                    max_length=600,
-                ),
-            ]
-            super().__init__(title="Mensagem de Logs", components=components)
-
-        async def callback(self, inter: disnake.ModalInteraction):
-            db = ObterDatabase()
-            ticket = db.get(self.ticket_id)
-            if not isinstance(ticket, dict):
-                return await inter.response.send_message(
-                    components=_error_components(inter, "Ticket não encontrado."),
-                    ephemeral=True,
-                )
-
-            cfg = _normalize_ticket_config(ticket)
-            cfg["mensagem_logs"] = {
-                "titulo": (inter.text_values.get("title") or "").strip() or _DEFAULT_LOG_MESSAGE["titulo"],
-                "descricao": (inter.text_values.get("desc") or "").strip()
-                or _DEFAULT_LOG_MESSAGE["descricao"],
-            }
-            ticket["config"] = cfg
-            db[self.ticket_id] = ticket
-            with open(_TICKET_DB_PATH, "w", encoding="utf-8") as f:
-                json.dump(db, f, indent=4, ensure_ascii=False)
-
-            components = Ticket.ObterPainelConfig(inter, self.ticket_id)
-            await inter.response.edit_message(content="", embeds=[], components=components)
-
-    @staticmethod
-    def ObterPainelConfig(inter: disnake.MessageInteraction, ticketID: str) -> List[ui.UIComponent]:
-        ticket = ObterTicket(ticketID)
-        if not ticket:
-            return _error_components(inter, "Ticket não encontrado.")
-
-        cfg = _normalize_ticket_config(ticket)
-        pub = cfg.get("mensagem_publica", {})
-        abertura = cfg.get("mensagem_abertura", {})
-        logs = cfg.get("mensagem_logs", {})
-
-        placeholders = "`{usuario}` `{categoria}` `{ticket}` `{servidor}` `{id}`"
-        header = f"**Configurações avançadas**\n-# Ticket: **{ticket.get('nome','Ticket')}**"
-        summary = (
-            f"{config3} **Geral**\n"  # noqa: F403
-            f"-# Limite por usuário: `{cfg.get('max_abertos_por_usuario', 1)}`\n"
-            f"-# Seleção: `{cfg.get('modo_selecao', 'dropdown')}`\n"
-            f"-# Mencionar suporte: `{'Sim' if cfg.get('mention_suporte', True) else 'Não'}`\n"
-            f"-# Template do canal: `{cfg.get('thread_template', '')}`\n\n"
-            f"{mensagem} **Mensagem pública**\n"  # noqa: F403
-            f"-# Título: `{pub.get('titulo','')}`\n"
-            f"-# Subtítulo: `{pub.get('subtitulo','')}`\n"
-            f"-# Rodapé: `{pub.get('rodape','')}`\n\n"
-            f"{mensagem} **Mensagem de abertura**\n"  # noqa: F403
-            f"-# Título: `{abertura.get('titulo','')}`\n"
-            f"-# Descrição: `{abertura.get('descricao','')}`\n"
-            f"-# Rodapé: `{abertura.get('rodape','')}`\n\n"
-            f"{mensagem} **Mensagem de logs**\n"  # noqa: F403
-            f"-# Título: `{logs.get('titulo','')}`\n"
-            f"-# Descrição: `{logs.get('descricao','')}`\n\n"
-            f"{config2} **Placeholders:** {placeholders}"  # noqa: F403
+        name = str(ticket_data.get("nome", "Ticket"))
+        text = (
+            f"{apagar} **Confirmação**\n"  # noqa: F403
+            f"-# Você tem certeza que deseja apagar o ticket **{name}**?\n"
+            "-# Essa ação remove categorias e configurações desse ticket."
         )
 
-        return [
+        panel = [
             ui.Container(
-                _section_with_thumb(header, inter),
-                ui.Separator(),
-                ui.TextDisplay(summary),
+                _section_with_thumb(text, inter),
                 ui.Separator(),
                 ui.ActionRow(
                     ui.Button(
-                        label="Editar geral",
-                        emoji=config2,  # noqa: F403
-                        custom_id=f"EditarConfigTicket_{ticketID}",
-                        style=disnake.ButtonStyle.primary,
+                        label="Apagar",
+                        emoji=apagar,  # noqa: F403
+                        custom_id=f"ConfirmarApagarTicket_{ticket_id}",
+                        style=disnake.ButtonStyle.danger,
                     ),
                     ui.Button(
-                        label="Mensagem pública",
-                        emoji=mensagem,  # noqa: F403
-                        custom_id=f"EditarMsgPublica_{ticketID}",
-                        style=disnake.ButtonStyle.secondary,
-                    ),
-                    ui.Button(
-                        label="Mensagem abertura",
-                        emoji=mensagem,  # noqa: F403
-                        custom_id=f"EditarMsgAbertura_{ticketID}",
-                        style=disnake.ButtonStyle.secondary,
-                    ),
-                ),
-                ui.ActionRow(
-                    ui.Button(
-                        label="Mensagem logs",
-                        emoji=mensagem,  # noqa: F403
-                        custom_id=f"EditarMsgLogs_{ticketID}",
-                        style=disnake.ButtonStyle.secondary,
-                    ),
-                    ui.Button(
-                        label="Voltar",
+                        label="Cancelar",
                         emoji=voltar,  # noqa: F403
-                        custom_id=f"GerenciarTicket_{ticketID}",
+                        custom_id=f"GerenciarTicket_{ticket_id}",
                         style=disnake.ButtonStyle.secondary,
                     ),
                 ),
-                accent_colour=_panel_accent(ticket.get("embed", {}).get("hex")),
+                accent_colour=_COLOR_ERROR,
             )
         ]
+        await inter.response.edit_message(content=None, embeds=None, components=panel)
 
-    @staticmethod
-    async def ObterPainel(inter: disnake.MessageInteraction, ticketID: str) -> List[ui.UIComponent]:
-        ticket = ObterTicket(ticketID)
+    async def confirm_delete_ticket(self, inter: disnake.MessageInteraction, ticket_id: str) -> None:
+        if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+            return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
 
-        with open("Database/Server/cargos.json") as f:
-            cargos = json.load(f)
-            cargo_suporte = cargos.get("suporte")
+        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Apagando..."))
+        db = await self._load_ticket_db()
+        if ticket_id in db:
+            del db[ticket_id]
+            await self._save_ticket_db(db)
+        panel = await self.build_admin_home(inter)
+        await inter.edit_original_message(content=None, embeds=None, components=panel)
 
-        if cargo_suporte:
-            cargo_suporte = f"<@&{cargo_suporte}>"
-        else:
-            cargo_suporte = f"{negativo} `Não definido`"  # noqa: F403
+    async def update_ticket_permissions(self, ticket_id: str, *, staff_roles: List[int], allow_user_close: bool) -> bool:
+        db = await self._load_ticket_db()
+        ticket_data = db.get(ticket_id)
+        if not isinstance(ticket_data, dict):
+            return False
+        ticket_data = _normalize_ticket(ticket_data)
+        cfg = ticket_data.get("config", {})
+        perm = cfg.get("permissoes", {}) if isinstance(cfg.get("permissoes"), dict) else {}
+        perm["staff_roles"] = [int(r) for r in staff_roles]
+        perm["permitir_usuario_fechar"] = bool(allow_user_close)
+        cfg["permissoes"] = perm
+        ticket_data["config"] = cfg
+        db[ticket_id] = ticket_data
+        await self._save_ticket_db(db)
+        return True
 
-        if not ticket:
-            return _error_components(inter, "Ticket não encontrado.")
+    async def update_category_roles(self, ticket_id: str, category_id: str, *, allowed_roles: Optional[List[int]] = None, mention_roles: Optional[List[int]] = None) -> bool:
+        db = await self._load_ticket_db()
+        ticket_data = db.get(ticket_id)
+        if not isinstance(ticket_data, dict):
+            return False
+        ticket_data = _normalize_ticket(ticket_data)
+        cats = ticket_data.get("categorias", {})
+        if not isinstance(cats, dict) or category_id not in cats:
+            return False
+        cat = cats.get(category_id)
+        if not isinstance(cat, dict):
+            return False
 
-        cfg = _normalize_ticket_config(ticket)
-        descricao = _format_optional_text(ticket.get("description"), "Não definida")
-        icon_url = ticket.get("embed", {}).get("icon")
-        banner_url = ticket.get("embed", {}).get("banner")
-        hex_color = ticket.get("embed", {}).get("hex")
+        if allowed_roles is not None:
+            cat["roles_permitidos"] = [int(r) for r in allowed_roles]
+        if mention_roles is not None:
+            cat["roles_mencionar"] = [int(r) for r in mention_roles]
+        cats[category_id] = cat
+        ticket_data["categorias"] = cats
+        db[ticket_id] = ticket_data
+        await self._save_ticket_db(db)
+        return True
 
-        icon_label = _format_optional_text(icon_url, "Não definido")
-        banner_label = _format_optional_text(banner_url, "Não definido")
-        hex_label = _format_optional_text(hex_color, "Não definido")
+    async def _template_values(
+        self,
+        *,
+        guild: disnake.Guild,
+        ticket: Dict[str, Any],
+        categoria: Dict[str, Any],
+        user_id: int,
+        motivo: str = "",
+        fechado_por: Optional[disnake.Member] = None,
+    ) -> Dict[str, Any]:
+        base = {
+            "usuario": f"<@{user_id}>",
+            "usuario_nome": "",
+            "categoria": categoria.get("nome", "Categoria"),
+            "ticket": ticket.get("nome", "Ticket"),
+            "servidor": guild.name,
+            "id": user_id,
+            "motivo": motivo,
+            "fechado_por": (fechado_por.mention if fechado_por else "Sistema"),
+        }
+        member = guild.get_member(user_id)
+        if member:
+            base["usuario_nome"] = member.name
+        return base
 
-        categorias = ticket.get("categorias", {}) if isinstance(ticket.get("categorias", {}), dict) else {}
+    def build_public_ticket_message(self, *, guild: disnake.Guild, ticket_id: str, ticket: Dict[str, Any]) -> List[ui.UIComponent]:
+        ticket = _normalize_ticket(ticket)
+        cfg = ticket.get("config", {})
+        msg = cfg.get("mensagem_publica", {})
+        embed = ticket.get("embed", {}) if isinstance(ticket.get("embed"), dict) else {}
+        hex_color = embed.get("hex")
+        icon_url = str(embed.get("icon") or "").strip()
+        banner_url = str(embed.get("banner") or "").strip()
 
-        header = f"**Gerenciar Ticket**\n-# Nome: **{ticket.get('nome','Ticket')}**"
-        body = (
-            f"{mensagem} **Descrição**\n{descricao}\n\n"  # noqa: F403
-            f"{embedE} **Aparência**\n"  # noqa: F403
-            f"-# Ícone: {icon_label}\n"
-            f"-# Banner: {banner_label}\n"
-            f"-# Hex: {hex_label}\n\n"
-            f"{diretorio} **Categorias:** `{len(categorias)}`\n"  # noqa: F403
-            f"{config2} **Cargo suporte:** {cargo_suporte}\n\n"  # noqa: F403
-            f"{config3} **Configurações**\n"  # noqa: F403
-            f"-# Limite por usuário: `{cfg.get('max_abertos_por_usuario', 1)}`\n"
-            f"-# Seleção: `{cfg.get('modo_selecao', 'dropdown')}`\n"
-            f"-# Mencionar suporte: `{'Sim' if cfg.get('mention_suporte', True) else 'Não'}`"
-        )
+        title = str(msg.get("titulo") or _DEFAULT_PUBLIC_MESSAGE["titulo"])
+        subtitle = str(msg.get("subtitulo") or _DEFAULT_PUBLIC_MESSAGE["subtitulo"])
+        footer = str(msg.get("rodape") or "").strip()
 
-        children: List[ui.UIComponent] = [
-            _section_with_thumb(header, inter, thumb_url=str(icon_url or "")),
-            ui.Separator(),
-            ui.TextDisplay(body),
-            ui.Separator(),
-            ui.ActionRow(
-                ui.Button(
-                    label="Editar",
-                    emoji=editar,  # noqa: F403
-                    custom_id=f"EditarTicket_{ticketID}",
-                    style=disnake.ButtonStyle.primary,
-                ),
-                ui.Button(
-                    label="Categorias",
-                    emoji=diretorio,  # noqa: F403
-                    custom_id=f"GerenciarCategoriasTicket_{ticketID}",
-                    style=disnake.ButtonStyle.success,
-                ),
-                ui.Button(
-                    label="Configurar",
-                    emoji=config2,  # noqa: F403
-                    custom_id=f"ConfigTicket_{ticketID}",
-                    style=disnake.ButtonStyle.secondary,
-                ),
-                ui.Button(
-                    label="Apagar",
-                    custom_id=f"ApagarTicket_{ticketID}",
-                    emoji=apagar,  # noqa: F403
-                    style=disnake.ButtonStyle.danger,
-                ),
-            ),
-            ui.ActionRow(
-                ui.Button(
-                    label="Enviar",
-                    custom_id=f"EnviarTicket_{ticketID}",
-                    emoji=arrow,  # noqa: F403
-                    style=disnake.ButtonStyle.primary,
-                ),
-                ui.Button(
-                    label="Sincronizar",
-                    custom_id=f"SincronizarTicket_{ticketID}",
-                    emoji=reload,  # noqa: F403
-                    style=disnake.ButtonStyle.secondary,
-                ),
-                ui.Button(
-                    label="Voltar",
-                    emoji=voltar,  # noqa: F403
-                    custom_id="GerenciarPainelTicket",
-                    style=disnake.ButtonStyle.secondary,
-                ),
-            ),
-        ]
+        cats = ticket.get("categorias", {}) if isinstance(ticket.get("categorias"), dict) else {}
+        items: List[Tuple[str, Dict[str, Any]]] = []
+        for cid, cdata in cats.items():
+            if isinstance(cdata, dict):
+                items.append((cid, cdata))
+
+        lines: List[str] = []
+        for cid, cdata in items[:24]:
+            emoji = _pick_custom_emoji(cdata.get("emoji"), diretorio)  # noqa: F403
+            pre = cdata.get("pre_descricao") or "Sem descrição"
+            lines.append(f"{emoji} **{cdata.get('nome','Categoria')}**\n-# {pre}")
+        if not lines:
+            lines.append(f"{negativo} `Nenhuma categoria cadastrada`")  # noqa: F403
+
+        text = f"**{title}**\n-# {subtitle}\n\n" + "\n\n".join(lines)
+        if footer:
+            text += f"\n\n-# {footer}"
+
+        mode = cfg.get("modo_selecao", "dropdown")
+        components_body: List[ui.UIComponent] = []
 
         if banner_url:
-            children.insert(1, ui.MediaGallery(disnake.MediaGalleryItem(banner_url)))
-            children.insert(2, ui.Separator())
+            components_body.append(ui.MediaGallery(disnake.MediaGalleryItem(banner_url)))
+            components_body.append(ui.Separator())
 
-        return [
-            ui.Container(
-                *children,
-                accent_colour=_panel_accent(hex_color),
-            )
-        ]
+        components_body.append(_section_with_thumb(text, guild, thumb_url=icon_url))
+        components_body.append(ui.Separator())
 
-    @staticmethod
-    async def ApagarTicket(ticketID: str):
-        db = ObterDatabase()
-
-        if ticketID in db:
-            del db[ticketID]
-
-            with open("Database/Tickets/ticket.json", "w") as f:
-                json.dump(db, f, indent=4)
-
-    @staticmethod
-    async def EnviarMensagem(inter: disnake.MessageInteraction, ticketID: str):
-        await inter.response.edit_message(
-            content="",
-            embeds=[],
-            components=_loading_components(inter, "Estamos enviando sua mensagem..."),
-        )
-        channelID = inter.values[0]
-        channel = inter.guild.get_channel(int(channelID))
-        try:
-            components = GerarMensagemTicket(inter, ticketID)
-            msg = await channel.send(content="", components=components)
-        except Exception as e:
-            return await inter.edit_original_message(
-                content="",
-                embeds=[],
-                components=_error_components(
-                    inter, "Não foi possível enviar a mensagem para o canal."
-                ),
-            )
-
-        db = ObterDatabase()
-        db[ticketID]["ids"].append(f"{channelID}_{msg.id}")
-
-        with open("Database/Tickets/ticket.json", "w") as f:
-            json.dump(db, f, indent=4)
-        
-        await inter.edit_original_message(
-            content="",
-            embeds=[],
-            components=_success_link_components(
-                inter,
-                "Mensagem enviada com sucesso.",
-                url=msg.jump_url,
-                label="Abrir mensagem",
-            ),
-        )
-
-
-    class Categorias():
-        class CriarCategoria(disnake.ui.Modal):
-            def __init__(self, ticket_id: str):
-                self.ticket_id = ticket_id
-
-                components = [
-                    disnake.ui.TextInput(
-                        label="Nome",
-                        placeholder="Suporte",
-                        custom_id="name",
-                        style=TextInputStyle.short,
-                        max_length=50,
-                    ),
-                    disnake.ui.TextInput(
-                        label="Descrição",
-                        custom_id="description",
-                        placeholder="Irá aparecer quando o usuário abrir o Ticket",
-                        required=False,
-                        max_length=1024,
-                        style=TextInputStyle.paragraph,
-                    ),
-                    disnake.ui.TextInput(
-                        label="Pré Descrição",
-                        custom_id="pre-description",
-                        max_length=100,
-                        placeholder="Irá aparecer no dropdown do Ticket",
-                        style=TextInputStyle.paragraph,
-                        required=False
-                    ),
-                    disnake.ui.TextInput(
-                        label="Emoji",
-                        placeholder="Emoji da categoria no dropdown",
-                        custom_id="emoji",
-                        required=False,
-                        style=TextInputStyle.short,
-                    ),
-                ]
-                super().__init__(title="Criar Categoria", components=components)
-
-            async def callback(self, inter: disnake.ModalInteraction):
-                db = ObterDatabase()
-
-                nome = inter.text_values["name"]
-                descricao = inter.text_values["description"]
-                pre_descricao = inter.text_values["pre-description"]
-                emoji = (inter.text_values.get("emoji") or "").strip()
-                if emoji and not _CUSTOM_EMOJI_RE.fullmatch(emoji):
-                    emoji = ""
-
-                categoriaID = GerarString()
-                db[self.ticket_id]["categorias"][categoriaID] = {
-                    "nome": nome,
-                    "descricao": descricao if descricao != "" else None,
-                    "pre_descricao": pre_descricao if pre_descricao != "" else None,
-                    "emoji": emoji if emoji != "" else None
-                }
-
-                with open("Database/Tickets/ticket.json", "w") as f:
-                    json.dump(db, f, indent=4)
-                
-                components = await Ticket.Categorias.ObterPainelCategoria(inter, self.ticket_id, categoriaID)
-                await inter.response.edit_message(content="", embeds=[], components=components)
-
-        class EditarCategoria(disnake.ui.Modal):
-            def __init__(self, ticket_id: str, categoria_id: str):
-                self.ticket_id = ticket_id
-                self.categoria_id = categoria_id
-
-                db = ObterDatabase()
-                categoria = db.get(ticket_id, {}).get("categorias", {}).get(categoria_id, {})
-
-                components = [
-                    disnake.ui.TextInput(
-                        label="Nome",
-                        placeholder="Suporte",
-                        custom_id="name",
-                        style=TextInputStyle.short,
-                        max_length=50,
-                        value=categoria.get("nome", "")
-                    ),
-                    disnake.ui.TextInput(
-                        label="Descrição",
-                        custom_id="description",
-                        placeholder="Irá aparecer quando o usuário abrir o Ticket",
-                        required=False,
-                        max_length=1024,
-                        style=TextInputStyle.paragraph,
-                        value=categoria.get("descricao", "") or ""
-                    ),
-                    disnake.ui.TextInput(
-                        label="Pré Descrição",
-                        custom_id="pre-description",
-                        max_length=100,
-                        placeholder="Irá aparecer no dropdown do Ticket",
-                        style=TextInputStyle.paragraph,
-                        required=False,
-                        value=categoria.get("pre_descricao", "") or ""
-                    ),
-                    disnake.ui.TextInput(
-                        label="Emoji",
-                        placeholder="Emoji da categoria no dropdown",
-                        custom_id="emoji",
-                        required=False,
-                        style=TextInputStyle.short,
-                        value=categoria.get("emoji", "") or ""
-                    ),
-                ]
-                
-                super().__init__(title="Editar Categoria", components=components)
-
-            async def callback(self, inter: disnake.ModalInteraction):
-                db = ObterDatabase()
-
-                nome = inter.text_values.get("name", "")
-                descricao = inter.text_values.get("description", "")
-                pre_descricao = inter.text_values.get("pre-description", "")
-                emoji = (inter.text_values.get("emoji") or "").strip()
-                if emoji and not _CUSTOM_EMOJI_RE.fullmatch(emoji):
-                    emoji = ""
-
-                db[self.ticket_id]["categorias"][self.categoria_id] = {
-                    "nome": nome,
-                    "descricao": descricao if descricao else None,
-                    "pre_descricao": pre_descricao if pre_descricao else None,
-                    "emoji": emoji if emoji else None
-                }
-
-                with open("Database/Tickets/ticket.json", "w") as f:
-                    json.dump(db, f, indent=4)
-                
-                components = await Ticket.Categorias.ObterPainelCategoria(inter, self.ticket_id, self.categoria_id)
-                await inter.response.edit_message(content="", embeds=[], components=components)
-
-        @staticmethod
-        async def ObterPainelGerenciarCategorias(
-            inter: disnake.MessageInteraction, ticketID: str
-        ) -> List[ui.UIComponent]:
-            ticket = ObterTicket(ticketID)
-            if not ticket:
-                return _error_components(inter, "Ticket não encontrado.")
-
-            categorias = ticket.get("categorias", {}) if isinstance(ticket.get("categorias", {}), dict) else {}
+        if mode == "botoes":
+            buttons: List[ui.Button] = []
+            for cid, cdata in items[:20]:
+                emoji = _pick_custom_emoji(cdata.get("emoji"), diretorio)  # noqa: F403
+                buttons.append(
+                    ui.Button(
+                        label=str(cdata.get("nome", "Categoria"))[:80],
+                        emoji=emoji,
+                        custom_id=f"AbrirTicketCategoria_{ticket_id}_{cid}",
+                        style=disnake.ButtonStyle.primary,
+                    )
+                )
+            if not buttons:
+                buttons.append(
+                    ui.Button(
+                        label="Sem categorias",
+                        emoji=negativo,  # noqa: F403
+                        custom_id="__noop__",
+                        style=disnake.ButtonStyle.secondary,
+                        disabled=True,
+                    )
+                )
+            for i in range(0, len(buttons), 5):
+                components_body.append(ui.ActionRow(*buttons[i : i + 5]))
+        else:
             options: List[disnake.SelectOption] = []
-
-            for categoriaID, categoriaData in categorias.items():
-                nome = str(categoriaData.get("nome", "Sem Nome"))
-                pre_desc = categoriaData.get("pre_descricao") or "Sem descrição"
-                raw_emoji = categoriaData.get("emoji")
-                emoji = _pick_custom_emoji(raw_emoji, diretorio)  # noqa: F403
-
+            for cid, cdata in items[:25]:
+                emoji = _pick_custom_emoji(cdata.get("emoji"), diretorio)  # noqa: F403
+                pre = str(cdata.get("pre_descricao") or "Abrir categoria")[:100]
                 options.append(
                     disnake.SelectOption(
-                        label=nome[:100],
-                        value=categoriaID,
-                        description=pre_desc[:100],
+                        label=str(cdata.get("nome", "Categoria"))[:100],
+                        value=cid,
+                        description=pre,
                         emoji=emoji,
                     )
                 )
-
             if not options:
                 options.append(
                     disnake.SelectOption(
@@ -1173,736 +1797,1865 @@ class Ticket():
                         emoji=negativo,  # noqa: F403
                     )
                 )
-
             select = ui.StringSelect(
-                placeholder="Selecione uma categoria para gerenciar",
-                custom_id=f"GerenciarCategoriasTicket_{ticketID}",
+                custom_id=f"AbrirCategoriaDropdown_{ticket_id}",
+                placeholder="Selecione uma categoria",
                 options=options,
-                disabled=len(categorias) == 0,
                 min_values=1,
                 max_values=1,
+                disabled=len(items) == 0,
             )
+            components_body.append(ui.ActionRow(select))
 
-            header = f"**Gerenciar Categorias**\n-# Ticket: **{ticket.get('nome','Ticket')}**"
-            stats = f"{diretorio} **Categorias:** `{len(categorias)}`"  # noqa: F403
-
-            return [
-                ui.Container(
-                    _section_with_thumb(header, inter),
-                    ui.Separator(),
-                    ui.TextDisplay(stats),
-                    ui.Separator(),
-                    ui.ActionRow(select),
-                    ui.ActionRow(
-                        ui.Button(
-                            label="Criar Categoria",
-                            emoji=mais2,  # noqa: F403
-                            custom_id=f"CriarCategoria_{ticketID}",
-                            style=disnake.ButtonStyle.success,
-                        ),
-                        ui.Button(
-                            label="Voltar",
-                            emoji=voltar,  # noqa: F403
-                            custom_id=f"GerenciarTicket_{ticketID}",
-                            style=disnake.ButtonStyle.secondary,
-                        ),
-                    ),
-                    accent_colour=_panel_accent(ticket.get("embed", {}).get("hex")),
-                )
-            ]
-            
-        @staticmethod
-        async def ObterPainelCategoria(
-            inter: disnake.MessageInteraction, ticketID: str, categoriaID: str
-        ) -> List[ui.UIComponent]:
-            categoria = ObterCategoria(ticketID, categoriaID)
-            ticket = ObterTicket(ticketID)
-            if not categoria or not ticket:
-                return _error_components(inter, "Ticket ou categoria não encontrados.")
-
-            predesc = _format_optional_text(categoria.get("pre_descricao"), "Não definido")
-            descricao = _format_optional_text(categoria.get("descricao"), "Não definido")
-
-            raw_emoji = str(categoria.get("emoji") or "").strip()
-            if _CUSTOM_EMOJI_RE.fullmatch(raw_emoji):
-                emoji_display = raw_emoji
-            else:
-                emoji_display = f"{negativo} `Não definido`"  # noqa: F403
-
-            header = (
-                f"**Gerenciar Categoria**\n"
-                f"-# Ticket: **{ticket.get('nome','Ticket')}**\n"
-                f"-# Categoria: **{categoria.get('nome','Categoria')}**"
+        return [
+            ui.Container(
+                *components_body,
+                accent_colour=_panel_accent(hex_color),
             )
-            body = (
-                f"{mensagem} **Pré-descrição**\n{predesc}\n\n"  # noqa: F403
-                f"{mensagem} **Descrição**\n{descricao}\n\n"  # noqa: F403
-                f"{embedE} **Emoji**\n{emoji_display}\n\n"  # noqa: F403
-                f"{config2} **Sobre**\n"  # noqa: F403
-                "-# Pré-descrição: aparece no menu da mensagem do ticket\n"
-                "-# Descrição: aparece no canal quando a categoria é criada"
-            )
+        ]
 
-            return [
-                ui.Container(
-                    _section_with_thumb(header, inter),
-                    ui.Separator(),
-                    ui.TextDisplay(body),
-                    ui.Separator(),
-                    ui.ActionRow(
-                        ui.Button(
-                            label="Editar",
-                            emoji=editar,  # noqa: F403
-                            custom_id=f"EditarCategoria_{ticketID}_{categoriaID}",
-                            style=disnake.ButtonStyle.primary,
-                        ),
-                        ui.Button(
-                            label="Apagar",
-                            custom_id=f"ApagarCategoria_{ticketID}_{categoriaID}",
-                            emoji=apagar,  # noqa: F403
-                            style=disnake.ButtonStyle.danger,
-                        ),
-                        ui.Button(
-                            label="Voltar",
-                            custom_id=f"GerenciarCategoriasTicket_{ticketID}",
-                            emoji=voltar,  # noqa: F403
-                            style=disnake.ButtonStyle.secondary,
-                        ),
-                    ),
-                    accent_colour=_panel_accent(ticket.get("embed", {}).get("hex")),
-                )
-            ]
+    async def build_admin_home(self, inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
+        db = await self._load_ticket_db()
+        open_count = len(self._open_tickets)
 
-        @staticmethod
-        async def ApagarCategoria(ticketID: str, categoriaID: str):
-            db = ObterDatabase()
-            if categoriaID in db[ticketID]["categorias"]:
-                del db[ticketID]["categorias"][categoriaID]
+        header = (
+            f"**Gerenciar Tickets**\n"
+            f"-# Painel avançado (UI v2) com permissões, mensagens, auto-close e sincronização."
+        )
 
-                with open("Database/Tickets/ticket.json", "w") as f:
-                    json.dump(db, f, indent=4)
+        stats = (
+            f"{ticket} **Tickets cadastrados:** `{len(db)}`\n"  # noqa: F403
+            f"{canal} **Tickets abertos (cache):** `{open_count}`"  # noqa: F403
+        )
 
-class Abertura():
-    def VerificarTicketAberto(userID: int) -> int:
-        ticketsAbertos = _load_open_tickets()
-        count = 0
-        for ticketData in ticketsAbertos.values():
-            if not isinstance(ticketData, dict):
+        options: List[disnake.SelectOption] = []
+        for tid, tdata in db.items():
+            if not isinstance(tdata, dict):
                 continue
-            server = ticketData.get("server", {})
-            if str(server.get("userID")) == str(userID):
-                count += 1
+            cats = tdata.get("categorias", {}) if isinstance(tdata.get("categorias"), dict) else {}
+            options.append(
+                disnake.SelectOption(
+                    value=tid,
+                    label=str(tdata.get("nome", "Ticket"))[:100],
+                    description=f"Categorias: {len(cats)}",
+                    emoji=config2,  # noqa: F403
+                )
+            )
+        if not options:
+            options.append(
+                disnake.SelectOption(
+                    label="Nenhum ticket disponível",
+                    value="__none__",
+                    emoji=negativo,  # noqa: F403
+                )
+            )
+
+        select = ui.StringSelect(
+            custom_id="GerenciarTicket",
+            placeholder="Selecionar ticket para gerenciar",
+            options=options,
+            min_values=1,
+            max_values=1,
+            disabled=len(db) == 0,
+        )
+
+        return [
+            ui.Container(
+                _section_with_thumb(header, inter),
+                ui.Separator(),
+                ui.TextDisplay(stats),
+                ui.Separator(),
+                ui.ActionRow(select),
+                ui.ActionRow(
+                    ui.Button(label="Criar ticket", emoji=mais2, custom_id="CriarTicket", style=disnake.ButtonStyle.success),  # noqa: F403
+                    ui.Button(label="Recarregar abertos", emoji=reload, custom_id="RecarregarPainelTickets", style=disnake.ButtonStyle.secondary),  # noqa: F403
+                ),
+                accent_colour=_COLOR_DEFAULT,
+            )
+        ]
+
+    async def build_ticket_overview(self, inter: disnake.MessageInteraction, ticket_id: str) -> List[ui.UIComponent]:
+        ticket_data = await self._get_ticket(ticket_id)
+        if not ticket_data:
+            return _error_components(inter, "Ticket não encontrado.")
+        ticket_data = _normalize_ticket(ticket_data)
+        cfg = ticket_data.get("config", {})
+        embed = ticket_data.get("embed", {}) if isinstance(ticket_data.get("embed"), dict) else {}
+        cats = ticket_data.get("categorias", {}) if isinstance(ticket_data.get("categorias"), dict) else {}
+
+        icon_url = str(embed.get("icon") or "").strip()
+        banner_url = str(embed.get("banner") or "").strip()
+        hex_color = embed.get("hex")
+
+        name = str(ticket_data.get("nome", "Ticket"))
+        desc = _format_optional_text(ticket_data.get("description"), "Sem descrição")
+
+        modo_selecao = cfg.get("modo_selecao", "dropdown")
+        modo_criacao = cfg.get("modo_criacao", "thread_privada")
+        max_open = cfg.get("max_abertos_por_usuario", 1)
+        mention_support = cfg.get("mention_suporte", True)
+
+        body = (
+            f"{mensagem} **Descrição**\n{desc}\n\n"  # noqa: F403
+            f"{embedE} **Aparência**\n"  # noqa: F403
+            f"-# Ícone: {_format_optional_text(icon_url, 'Não definido')}\n"
+            f"-# Banner: {_format_optional_text(banner_url, 'Não definido')}\n"
+            f"-# Hex: {_format_optional_text(hex_color, 'Não definido')}\n\n"
+            f"{diretorio} **Categorias:** `{len(cats)}`\n"  # noqa: F403
+            f"{config3} **Fluxo**\n"  # noqa: F403
+            f"-# Seleção: `{modo_selecao}` • Criação: `{modo_criacao}`\n"
+            f"-# Limite por usuário: `{max_open}` • Mencionar suporte: `{'Sim' if mention_support else 'Não'}`"
+        )
+
+        children: List[ui.UIComponent] = [
+            _section_with_thumb(f"**Gerenciar Ticket**\n-# {name}", inter, thumb_url=icon_url),
+            ui.Separator(),
+            ui.TextDisplay(body),
+            ui.Separator(),
+            ui.ActionRow(
+                ui.Button(label="Editar", emoji=editar, custom_id=f"EditarTicket_{ticket_id}", style=disnake.ButtonStyle.primary),  # noqa: F403
+                ui.Button(label="Configurar", emoji=config2, custom_id=f"ConfigTicket_{ticket_id}", style=disnake.ButtonStyle.secondary),  # noqa: F403
+                ui.Button(label="Categorias", emoji=diretorio, custom_id=f"CategoriasTicket_{ticket_id}", style=disnake.ButtonStyle.success),  # noqa: F403
+                ui.Button(label="Apagar", emoji=apagar, custom_id=f"ApagarTicket_{ticket_id}", style=disnake.ButtonStyle.danger),  # noqa: F403
+            ),
+            ui.ActionRow(
+                ui.Button(label="Preview", emoji=embedE, custom_id=f"PreviewTicket_{ticket_id}", style=disnake.ButtonStyle.secondary),  # noqa: F403
+                ui.Button(label="Enviar", emoji=arrow, custom_id=f"EnviarTicket_{ticket_id}", style=disnake.ButtonStyle.primary),  # noqa: F403
+                ui.Button(label="Sincronizar", emoji=reload, custom_id=f"SincronizarTicket_{ticket_id}", style=disnake.ButtonStyle.secondary),  # noqa: F403
+                ui.Button(label="Voltar", emoji=voltar, custom_id="GerenciarPainelTicket", style=disnake.ButtonStyle.secondary),  # noqa: F403
+            ),
+        ]
+
+        if banner_url:
+            children.insert(1, ui.MediaGallery(disnake.MediaGalleryItem(banner_url)))
+            children.insert(2, ui.Separator())
+
+        return [ui.Container(*children, accent_colour=_panel_accent(hex_color))]
+
+    async def build_ticket_config_panel(self, inter: disnake.MessageInteraction, ticket_id: str) -> List[ui.UIComponent]:
+        ticket_data = await self._get_ticket(ticket_id)
+        if not ticket_data:
+            return _error_components(inter, "Ticket não encontrado.")
+        ticket_data = _normalize_ticket(ticket_data)
+        cfg = ticket_data.get("config", {})
+        perm = cfg.get("permissoes", {})
+        ac = cfg.get("autoclose", {})
+
+        placeholders = "`{usuario}` `{usuario_nome}` `{categoria}` `{ticket}` `{servidor}` `{id}` `{motivo}` `{fechado_por}`"
+
+        summary = (
+            f"{config3} **Geral**\n"  # noqa: F403
+            f"-# Limite por usuário: `{cfg.get('max_abertos_por_usuario', 1)}`\n"
+            f"-# Seleção: `{cfg.get('modo_selecao', 'dropdown')}` • Criação: `{cfg.get('modo_criacao', 'thread_privada')}`\n"
+            f"-# Mencionar suporte: `{'Sim' if cfg.get('mention_suporte', True) else 'Não'}`\n"
+            f"-# Categoria de canais: `{cfg.get('categoria_canais_id') or 'auto'}`\n"
+            f"-# Template: `{cfg.get('thread_template', '{categoria}・{usuario}・{id}')}`\n\n"
+            f"{config2} **Permissões**\n"  # noqa: F403
+            f"-# Staff roles: `{len(perm.get('staff_roles', []) if isinstance(perm, dict) else [])}`\n"
+            f"-# Usuário pode fechar: `{'Sim' if perm.get('permitir_usuario_fechar', True) else 'Não'}`\n\n"
+            f"{clock} **Auto-close**\n"  # noqa: F403
+            f"-# Ativado: `{'Sim' if ac.get('ativado', False) else 'Não'}`\n"
+            f"-# Inatividade: `{ac.get('inatividade_minutos', 1440)}` min • Aviso: `{ac.get('aviso_minutos', 60)}` min\n"
+            f"-# Ação: `{ac.get('acao', 'arquivar')}`\n\n"
+            f"{mensagem} **Placeholders:** {placeholders}"  # noqa: F403
+        )
+
+        return [
+            ui.Container(
+                _section_with_thumb(f"**Configurações**\n-# Ticket: **{ticket_data.get('nome','Ticket')}**", inter),
+                ui.Separator(),
+                ui.TextDisplay(summary),
+                ui.Separator(),
+                ui.ActionRow(
+                    ui.Button(label="Geral", emoji=config2, custom_id=f"EditarConfigGeral_{ticket_id}", style=disnake.ButtonStyle.primary),  # noqa: F403
+                    ui.Button(label="Permissões", emoji=users, custom_id=f"PermissoesTicket_{ticket_id}", style=disnake.ButtonStyle.secondary),  # noqa: F403
+                    ui.Button(label="Mensagens", emoji=mensagem, custom_id=f"MensagensTicket_{ticket_id}", style=disnake.ButtonStyle.secondary),  # noqa: F403
+                    ui.Button(label="Auto-close", emoji=clock, custom_id=f"EditarAutoClose_{ticket_id}", style=disnake.ButtonStyle.secondary),  # noqa: F403
+                ),
+                ui.ActionRow(
+                    ui.Button(label="Voltar", emoji=voltar, custom_id=f"GerenciarTicket_{ticket_id}", style=disnake.ButtonStyle.secondary),  # noqa: F403
+                ),
+                accent_colour=_panel_accent(ticket_data.get("embed", {}).get("hex")),
+            )
+        ]
+
+    async def build_ticket_messages_panel(self, inter: disnake.MessageInteraction, ticket_id: str) -> List[ui.UIComponent]:
+        ticket_data = await self._get_ticket(ticket_id)
+        if not ticket_data:
+            return _error_components(inter, "Ticket não encontrado.")
+        ticket_data = _normalize_ticket(ticket_data)
+        cfg = ticket_data.get("config", {})
+        pub = cfg.get("mensagem_publica", {})
+        ab = cfg.get("mensagem_abertura", {})
+        logs = cfg.get("mensagem_logs", {})
+        rem = cfg.get("mensagem_lembrete", {})
+        clo = cfg.get("mensagem_fechamento", {})
+        clolog = cfg.get("mensagem_fechamento_logs", {})
+        acwarn = cfg.get("mensagem_autoclose_aviso", {})
+
+        summary = (
+            f"{mensagem} **Pública**\n"  # noqa: F403
+            f"-# `{pub.get('titulo','')}`\n\n"
+            f"{mensagem} **Abertura**\n"  # noqa: F403
+            f"-# `{ab.get('titulo','')}`\n\n"
+            f"{mensagem} **Logs (Abertura)**\n"  # noqa: F403
+            f"-# `{logs.get('titulo','')}`\n\n"
+            f"{mensagem} **Lembrete (DM)**\n"  # noqa: F403
+            f"-# `{rem.get('titulo','')}`\n\n"
+            f"{mensagem} **Fechamento (DM)**\n"  # noqa: F403
+            f"-# `{clo.get('titulo','')}`\n\n"
+            f"{mensagem} **Logs (Fechamento)**\n"  # noqa: F403
+            f"-# `{clolog.get('titulo','')}`\n\n"
+            f"{mensagem} **Auto-close (Aviso)**\n"  # noqa: F403
+            f"-# `{acwarn.get('titulo','')}`"
+        )
+
+        return [
+            ui.Container(
+                _section_with_thumb(f"**Mensagens**\n-# Ticket: **{ticket_data.get('nome','Ticket')}**", inter),
+                ui.Separator(),
+                ui.TextDisplay(summary),
+                ui.Separator(),
+                ui.ActionRow(
+                    ui.Button(label="Pública", emoji=mensagem, custom_id=f"EditarMsgPublica_{ticket_id}", style=disnake.ButtonStyle.primary),  # noqa: F403
+                    ui.Button(label="Abertura", emoji=mensagem, custom_id=f"EditarMsgAbertura_{ticket_id}", style=disnake.ButtonStyle.secondary),  # noqa: F403
+                    ui.Button(label="Logs abertura", emoji=mensagem, custom_id=f"EditarMsgLogs_{ticket_id}", style=disnake.ButtonStyle.secondary),  # noqa: F403
+                ),
+                ui.ActionRow(
+                    ui.Button(label="Lembrete", emoji=clock, custom_id=f"EditarMsgLembrete_{ticket_id}", style=disnake.ButtonStyle.secondary),  # noqa: F403
+                    ui.Button(label="Fechamento", emoji=apagar, custom_id=f"EditarMsgFechamento_{ticket_id}", style=disnake.ButtonStyle.secondary),  # noqa: F403
+                    ui.Button(label="Logs fechamento", emoji=mensagem, custom_id=f"EditarMsgFechamentoLogs_{ticket_id}", style=disnake.ButtonStyle.secondary),  # noqa: F403
+                ),
+                ui.ActionRow(
+                    ui.Button(label="Auto-close aviso", emoji=clock, custom_id=f"EditarMsgAutoClose_{ticket_id}", style=disnake.ButtonStyle.secondary),  # noqa: F403
+                    ui.Button(label="Voltar", emoji=voltar, custom_id=f"ConfigTicket_{ticket_id}", style=disnake.ButtonStyle.secondary),  # noqa: F403
+                ),
+                accent_colour=_panel_accent(ticket_data.get("embed", {}).get("hex")),
+            )
+        ]
+
+    async def build_ticket_permissions_panel(self, inter: disnake.MessageInteraction, ticket_id: str) -> List[ui.UIComponent]:
+        ticket_data = await self._get_ticket(ticket_id)
+        if not ticket_data:
+            return _error_components(inter, "Ticket não encontrado.")
+        ticket_data = _normalize_ticket(ticket_data)
+        cfg = ticket_data.get("config", {})
+        perm = cfg.get("permissoes", {})
+
+        staff_roles = perm.get("staff_roles", []) if isinstance(perm, dict) else []
+        allow_user_close = bool(perm.get("permitir_usuario_fechar", True)) if isinstance(perm, dict) else True
+
+        staff_mentions = " ".join(f"<@&{rid}>" for rid in staff_roles[:10]) if staff_roles else f"{negativo} `Nenhum`"  # noqa: F403
+        text = (
+            f"{users} **Staff roles**\n{staff_mentions}\n\n"  # noqa: F403
+            f"{config2} **Usuário pode fechar**: `{'Sim' if allow_user_close else 'Não'}`\n"  # noqa: F403
+            "-# Staff roles podem lembrar/assumir/fechar tickets.\n"
+            "-# Admin sempre tem acesso."
+        )
+
+        role_select = ui.RoleSelect(
+            custom_id=f"PermStaffRoles_{ticket_id}",
+            placeholder="Selecionar staff roles",
+            min_values=0,
+            max_values=10,
+        )
+
+        return [
+            ui.Container(
+                _section_with_thumb(f"**Permissões**\n-# Ticket: **{ticket_data.get('nome','Ticket')}**", inter),
+                ui.Separator(),
+                ui.TextDisplay(text),
+                ui.Separator(),
+                ui.ActionRow(role_select),
+                ui.ActionRow(
+                    ui.Button(
+                        label=("Bloquear usuário fechar" if allow_user_close else "Permitir usuário fechar"),
+                        emoji=users,  # noqa: F403
+                        custom_id=f"ToggleUserClose_{ticket_id}",
+                        style=disnake.ButtonStyle.primary,
+                    ),
+                    ui.Button(
+                        label="Limpar staff roles",
+                        emoji=apagar,  # noqa: F403
+                        custom_id=f"ClearStaffRoles_{ticket_id}",
+                        style=disnake.ButtonStyle.danger,
+                    ),
+                    ui.Button(
+                        label="Voltar",
+                        emoji=voltar,  # noqa: F403
+                        custom_id=f"ConfigTicket_{ticket_id}",
+                        style=disnake.ButtonStyle.secondary,
+                    ),
+                ),
+                accent_colour=_panel_accent(ticket_data.get("embed", {}).get("hex")),
+            )
+        ]
+
+    async def set_staff_roles(self, inter: disnake.MessageInteraction, ticket_id: str, values: List[str]) -> None:
+        if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+            return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+
+        role_ids: List[int] = []
+        for v in values:
+            rid = _as_int(v)
+            if rid:
+                role_ids.append(rid)
+
+        ticket_data = await self._get_ticket(ticket_id)
+        if not ticket_data:
+            return await inter.response.send_message(components=_error_components(inter, "Ticket não encontrado."), ephemeral=True)
+
+        cfg = ticket_data.get("config", {}) if isinstance(ticket_data.get("config"), dict) else {}
+        perm = cfg.get("permissoes", {}) if isinstance(cfg.get("permissoes"), dict) else dict(_DEFAULT_PERMISSIONS)
+        allow_user_close = bool(perm.get("permitir_usuario_fechar", True))
+
+        await self.update_ticket_permissions(ticket_id, staff_roles=role_ids, allow_user_close=allow_user_close)
+        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Atualizando..."))
+        panel = await self.build_ticket_permissions_panel(inter, ticket_id)
+        await inter.edit_original_message(content=None, embeds=None, components=panel)
+
+    async def toggle_user_close(self, inter: disnake.MessageInteraction, ticket_id: str) -> None:
+        if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+            return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+
+        ticket_data = await self._get_ticket(ticket_id)
+        if not ticket_data:
+            return await inter.response.send_message(components=_error_components(inter, "Ticket não encontrado."), ephemeral=True)
+
+        cfg = ticket_data.get("config", {}) if isinstance(ticket_data.get("config"), dict) else {}
+        perm = cfg.get("permissoes", {}) if isinstance(cfg.get("permissoes"), dict) else dict(_DEFAULT_PERMISSIONS)
+        staff_roles = perm.get("staff_roles", []) if isinstance(perm.get("staff_roles"), list) else []
+        allow = bool(perm.get("permitir_usuario_fechar", True))
+        await self.update_ticket_permissions(ticket_id, staff_roles=[int(x) for x in staff_roles], allow_user_close=(not allow))
+        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Atualizando..."))
+        panel = await self.build_ticket_permissions_panel(inter, ticket_id)
+        await inter.edit_original_message(content=None, embeds=None, components=panel)
+
+    async def clear_staff_roles(self, inter: disnake.MessageInteraction, ticket_id: str) -> None:
+        if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+            return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+
+        ticket_data = await self._get_ticket(ticket_id)
+        if not ticket_data:
+            return await inter.response.send_message(components=_error_components(inter, "Ticket não encontrado."), ephemeral=True)
+
+        cfg = ticket_data.get("config", {}) if isinstance(ticket_data.get("config"), dict) else {}
+        perm = cfg.get("permissoes", {}) if isinstance(cfg.get("permissoes"), dict) else dict(_DEFAULT_PERMISSIONS)
+        allow = bool(perm.get("permitir_usuario_fechar", True))
+
+        await self.update_ticket_permissions(ticket_id, staff_roles=[], allow_user_close=allow)
+        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Limpando..."))
+        panel = await self.build_ticket_permissions_panel(inter, ticket_id)
+        await inter.edit_original_message(content=None, embeds=None, components=panel)
+
+    async def build_categories_panel(self, inter: disnake.MessageInteraction, ticket_id: str) -> List[ui.UIComponent]:
+        ticket_data = await self._get_ticket(ticket_id)
+        if not ticket_data:
+            return _error_components(inter, "Ticket não encontrado.")
+        ticket_data = _normalize_ticket(ticket_data)
+        cats = ticket_data.get("categorias", {}) if isinstance(ticket_data.get("categorias"), dict) else {}
+
+        options: List[disnake.SelectOption] = []
+        for cid, cdata in cats.items():
+            if not isinstance(cdata, dict):
+                continue
+            emoji = _pick_custom_emoji(cdata.get("emoji"), diretorio)  # noqa: F403
+            pre = str(cdata.get("pre_descricao") or "Sem descrição")[:100]
+            options.append(
+                disnake.SelectOption(
+                    label=str(cdata.get("nome", "Categoria"))[:100],
+                    value=cid,
+                    description=pre,
+                    emoji=emoji,
+                )
+            )
+
+        if not options:
+            options.append(
+                disnake.SelectOption(
+                    label="Nenhuma categoria disponível",
+                    value="__none__",
+                    emoji=negativo,  # noqa: F403
+                )
+            )
+
+        select = ui.StringSelect(
+            custom_id=f"GerenciarCategoriasTicket_{ticket_id}",
+            placeholder="Selecionar categoria para gerenciar",
+            options=options,
+            min_values=1,
+            max_values=1,
+            disabled=len(cats) == 0,
+        )
+
+        body = f"{diretorio} **Categorias:** `{len(cats)}`"  # noqa: F403
+
+        return [
+            ui.Container(
+                _section_with_thumb(f"**Categorias**\n-# Ticket: **{ticket_data.get('nome','Ticket')}**", inter),
+                ui.Separator(),
+                ui.TextDisplay(body),
+                ui.Separator(),
+                ui.ActionRow(select),
+                ui.ActionRow(
+                    ui.Button(label="Criar categoria", emoji=mais2, custom_id=f"CriarCategoria_{ticket_id}", style=disnake.ButtonStyle.success),  # noqa: F403
+                    ui.Button(label="Voltar", emoji=voltar, custom_id=f"GerenciarTicket_{ticket_id}", style=disnake.ButtonStyle.secondary),  # noqa: F403
+                ),
+                accent_colour=_panel_accent(ticket_data.get("embed", {}).get("hex")),
+            )
+        ]
+
+    async def build_category_overview(self, inter: disnake.MessageInteraction, ticket_id: str, category_id: str) -> List[ui.UIComponent]:
+        ticket_data = await self._get_ticket(ticket_id)
+        cat = await self._get_category(ticket_id, category_id)
+        if not ticket_data or not cat:
+            return _error_components(inter, "Ticket ou categoria não encontrados.")
+        ticket_data = _normalize_ticket(ticket_data)
+
+        pre = _format_optional_text(cat.get("pre_descricao"), "Não definido")
+        desc = _format_optional_text(cat.get("descricao"), "Não definido")
+        emoji = _format_optional_text(cat.get("emoji"), "Não definido")
+
+        allowed_roles = cat.get("roles_permitidos", []) if isinstance(cat.get("roles_permitidos"), list) else []
+        mention_roles = cat.get("roles_mencionar", []) if isinstance(cat.get("roles_mencionar"), list) else []
+
+        allowed_text = " ".join(f"<@&{rid}>" for rid in allowed_roles[:10]) if allowed_roles else f"{negativo} `Nenhum`"  # noqa: F403
+        mention_text = " ".join(f"<@&{rid}>" for rid in mention_roles[:10]) if mention_roles else f"{negativo} `Nenhum`"  # noqa: F403
+
+        body = (
+            f"{mensagem} **Pré-descrição**\n{pre}\n\n"  # noqa: F403
+            f"{mensagem} **Descrição**\n{desc}\n\n"  # noqa: F403
+            f"{embedE} **Emoji**\n{emoji}\n\n"  # noqa: F403
+            f"{config2} **Permissões por cargo**\n"  # noqa: F403
+            f"-# Pode abrir: {allowed_text}\n"
+            f"-# Mencionar ao abrir: {mention_text}"
+        )
+
+        return [
+            ui.Container(
+                _section_with_thumb(
+                    f"**Gerenciar Categoria**\n-# Ticket: **{ticket_data.get('nome','Ticket')}**\n-# Categoria: **{cat.get('nome','Categoria')}**",
+                    inter,
+                ),
+                ui.Separator(),
+                ui.TextDisplay(body),
+                ui.Separator(),
+                ui.ActionRow(
+                    ui.Button(label="Editar", emoji=editar, custom_id=f"EditarCategoria_{ticket_id}_{category_id}", style=disnake.ButtonStyle.primary),  # noqa: F403
+                    ui.Button(label="Permissões", emoji=users, custom_id=f"PermissoesCategoria_{ticket_id}_{category_id}", style=disnake.ButtonStyle.secondary),  # noqa: F403
+                    ui.Button(label="Apagar", emoji=apagar, custom_id=f"ApagarCategoria_{ticket_id}_{category_id}", style=disnake.ButtonStyle.danger),  # noqa: F403
+                ),
+                ui.ActionRow(
+                    ui.Button(label="Voltar", emoji=voltar, custom_id=f"CategoriasTicket_{ticket_id}", style=disnake.ButtonStyle.secondary),  # noqa: F403
+                ),
+                accent_colour=_panel_accent(ticket_data.get("embed", {}).get("hex")),
+            )
+        ]
+
+    async def build_category_permissions_panel(self, inter: disnake.MessageInteraction, ticket_id: str, category_id: str) -> List[ui.UIComponent]:
+        ticket_data = await self._get_ticket(ticket_id)
+        cat = await self._get_category(ticket_id, category_id)
+        if not ticket_data or not cat:
+            return _error_components(inter, "Ticket ou categoria não encontrados.")
+        ticket_data = _normalize_ticket(ticket_data)
+
+        allowed_roles = cat.get("roles_permitidos", []) if isinstance(cat.get("roles_permitidos"), list) else []
+        mention_roles = cat.get("roles_mencionar", []) if isinstance(cat.get("roles_mencionar"), list) else []
+
+        allowed_text = " ".join(f"<@&{rid}>" for rid in allowed_roles[:10]) if allowed_roles else f"{negativo} `Nenhum`"  # noqa: F403
+        mention_text = " ".join(f"<@&{rid}>" for rid in mention_roles[:10]) if mention_roles else f"{negativo} `Nenhum`"  # noqa: F403
+
+        help_text = (
+            f"{users} **Pode abrir esta categoria**\n{allowed_text}\n\n"  # noqa: F403
+            f"{mensagem} **Mencionar ao abrir**\n{mention_text}\n\n"  # noqa: F403
+            "-# Se 'Pode abrir' estiver vazio, qualquer usuário pode abrir.\n"
+            "-# Staff/Admin sempre pode abrir/gerenciar.\n"
+            "-# Mencionar ao abrir é útil para equipes específicas."
+        )
+
+        select_allowed = ui.RoleSelect(
+            custom_id=f"CatAllowedRoles_{ticket_id}_{category_id}",
+            placeholder="Selecionar cargos que podem abrir",
+            min_values=0,
+            max_values=10,
+        )
+        select_mention = ui.RoleSelect(
+            custom_id=f"CatMentionRoles_{ticket_id}_{category_id}",
+            placeholder="Selecionar cargos para mencionar ao abrir",
+            min_values=0,
+            max_values=10,
+        )
+
+        return [
+            ui.Container(
+                _section_with_thumb(
+                    f"**Permissões da Categoria**\n-# Ticket: **{ticket_data.get('nome','Ticket')}**\n-# Categoria: **{cat.get('nome','Categoria')}**",
+                    inter,
+                ),
+                ui.Separator(),
+                ui.TextDisplay(help_text),
+                ui.Separator(),
+                ui.ActionRow(select_allowed),
+                ui.ActionRow(select_mention),
+                ui.ActionRow(
+                    ui.Button(
+                        label="Limpar 'Pode abrir'",
+                        emoji=apagar,  # noqa: F403
+                        custom_id=f"ClearCatAllowed_{ticket_id}_{category_id}",
+                        style=disnake.ButtonStyle.danger,
+                    ),
+                    ui.Button(
+                        label="Limpar 'Mencionar'",
+                        emoji=apagar,  # noqa: F403
+                        custom_id=f"ClearCatMentions_{ticket_id}_{category_id}",
+                        style=disnake.ButtonStyle.danger,
+                    ),
+                    ui.Button(
+                        label="Voltar",
+                        emoji=voltar,  # noqa: F403
+                        custom_id=f"GerenciarCategoriasTicket_{ticket_id}",
+                        style=disnake.ButtonStyle.secondary,
+                    ),
+                ),
+                accent_colour=_panel_accent(ticket_data.get("embed", {}).get("hex")),
+            )
+        ]
+
+    async def set_category_allowed_roles(self, inter: disnake.MessageInteraction, ticket_id: str, category_id: str, values: List[str]) -> None:
+        if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+            return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+
+        role_ids: List[int] = []
+        for v in values:
+            rid = _as_int(v)
+            if rid:
+                role_ids.append(rid)
+
+        await self.update_category_roles(ticket_id, category_id, allowed_roles=role_ids)
+        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Atualizando..."))
+        panel = await self.build_category_permissions_panel(inter, ticket_id, category_id)
+        await inter.edit_original_message(content=None, embeds=None, components=panel)
+
+    async def set_category_mention_roles(self, inter: disnake.MessageInteraction, ticket_id: str, category_id: str, values: List[str]) -> None:
+        if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+            return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+
+        role_ids: List[int] = []
+        for v in values:
+            rid = _as_int(v)
+            if rid:
+                role_ids.append(rid)
+
+        await self.update_category_roles(ticket_id, category_id, mention_roles=role_ids)
+        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Atualizando..."))
+        panel = await self.build_category_permissions_panel(inter, ticket_id, category_id)
+        await inter.edit_original_message(content=None, embeds=None, components=panel)
+
+    async def clear_category_allowed_roles(self, inter: disnake.MessageInteraction, ticket_id: str, category_id: str) -> None:
+        if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+            return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+        await self.update_category_roles(ticket_id, category_id, allowed_roles=[])
+        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Atualizando..."))
+        panel = await self.build_category_permissions_panel(inter, ticket_id, category_id)
+        await inter.edit_original_message(content=None, embeds=None, components=panel)
+
+    async def clear_category_mention_roles(self, inter: disnake.MessageInteraction, ticket_id: str, category_id: str) -> None:
+        if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+            return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+        await self.update_category_roles(ticket_id, category_id, mention_roles=[])
+        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Atualizando..."))
+        panel = await self.build_category_permissions_panel(inter, ticket_id, category_id)
+        await inter.edit_original_message(content=None, embeds=None, components=panel)
+
+    def build_send_prompt(self, inter: disnake.MessageInteraction, ticket_id: str) -> List[ui.UIComponent]:
+        dropdown = ui.ChannelSelect(
+            custom_id=f"SelecionarCanalTicket_{ticket_id}",
+            channel_types=[disnake.ChannelType.text],
+            placeholder="Selecione um canal de destino",
+            max_values=1,
+            min_values=1,
+        )
+        return [
+            ui.Container(
+                _section_with_thumb(
+                    f"{canalText if 'canalText' in globals() else canal} **Enviar painel**\n-# Selecione o canal para enviar a mensagem do ticket.",  # noqa: F403
+                    inter,
+                ),
+                ui.Separator(),
+                ui.ActionRow(dropdown),
+                accent_colour=_COLOR_DEFAULT,
+            )
+        ]
+
+    async def send_ticket_panel(self, inter: disnake.MessageInteraction, ticket_id: str, channel_id: int) -> None:
+        if not inter.guild or not isinstance(inter.user, disnake.Member):
+            return await inter.response.send_message(components=_error_components(inter, "Ação inválida."), ephemeral=True)
+        if not self._is_admin(inter.user):
+            return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+
+        await inter.response.send_message(components=_loading_components(inter, "Enviando..."), ephemeral=True)
+
+        ticket_data = await self._get_ticket(ticket_id)
+        if not ticket_data:
+            return await inter.edit_original_message(content=None, embeds=None, components=_error_components(inter, "Ticket não encontrado."))
+
+        channel = inter.guild.get_channel(channel_id)
+        if not isinstance(channel, disnake.TextChannel):
+            return await inter.edit_original_message(content=None, embeds=None, components=_error_components(inter, "Canal inválido."))
+
+        components = self.build_public_ticket_message(guild=inter.guild, ticket_id=ticket_id, ticket=ticket_data)
+        try:
+            msg = await channel.send(components=components)
+        except Exception:
+            return await inter.edit_original_message(content=None, embeds=None, components=_error_components(inter, "Não foi possível enviar a mensagem."))
+
+        db = await self._load_ticket_db()
+        t = db.get(ticket_id)
+        if isinstance(t, dict):
+            ids = t.get("ids")
+            if not isinstance(ids, list):
+                ids = []
+            ids.append(f"{channel_id}_{msg.id}")
+            t["ids"] = ids
+            db[ticket_id] = t
+            await self._save_ticket_db(db)
+
+        await inter.edit_original_message(
+            content=None,
+            embeds=None,
+            components=_success_link_components(inter, "Mensagem enviada com sucesso.", url=msg.jump_url, label="Abrir mensagem"),
+        )
+
+    async def sync_ticket_panels(self, inter: disnake.MessageInteraction, ticket_id: str) -> None:
+        if not inter.guild or not isinstance(inter.user, disnake.Member):
+            return await inter.response.send_message(components=_error_components(inter, "Ação inválida."), ephemeral=True)
+        if not self._is_admin(inter.user):
+            return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+
+        await inter.response.send_message(components=_loading_components(inter, "Sincronizando..."), ephemeral=True)
+
+        ticket_data = await self._get_ticket(ticket_id)
+        if not ticket_data:
+            return await inter.edit_original_message(content=None, embeds=None, components=_error_components(inter, "Ticket não encontrado."))
+
+        db = await self._load_ticket_db()
+        t = db.get(ticket_id)
+        if not isinstance(t, dict):
+            return await inter.edit_original_message(content=None, embeds=None, components=_error_components(inter, "Ticket não encontrado."))
+
+        ids = t.get("ids", [])
+        if not isinstance(ids, list):
+            ids = []
+        new_ids: List[str] = []
+        updated = 0
+        failed = 0
+        components = self.build_public_ticket_message(guild=inter.guild, ticket_id=ticket_id, ticket=ticket_data)
+
+        for ref in ids:
+            try:
+                ch_id_str, msg_id_str = str(ref).split("_", 1)
+                ch_id = int(ch_id_str)
+                msg_id = int(msg_id_str)
+            except Exception:
+                continue
+            channel = inter.guild.get_channel(ch_id)
+            if not isinstance(channel, disnake.TextChannel):
+                continue
+            try:
+                msg = await channel.fetch_message(msg_id)
+                await msg.edit(content=None, embeds=None, components=components)
+                new_ids.append(f"{ch_id}_{msg_id}")
+                updated += 1
+            except Exception:
+                failed += 1
+
+        t["ids"] = new_ids
+        db[ticket_id] = t
+        await self._save_ticket_db(db)
+
+        await inter.edit_original_message(content=None, embeds=None, components=_success_components(inter, f"Sincronizado. Atualizados: {updated} • Falharam: {failed}"))
+
+    async def preview_ticket_panel(self, inter: disnake.MessageInteraction, ticket_id: str) -> None:
+        ticket_data = await self._get_ticket(ticket_id)
+        if not ticket_data or not inter.guild:
+            return await inter.response.send_message(components=_error_components(inter, "Ticket não encontrado."), ephemeral=True)
+        components = self.build_public_ticket_message(guild=inter.guild, ticket_id=ticket_id, ticket=ticket_data)
+        await inter.response.send_message(components=components, ephemeral=True)
+
+    async def _count_open_for_user(self, user_id: int, *, ticket_id: Optional[str] = None) -> int:
+        count = 0
+        for record in self._open_tickets.values():
+            if int(record.get("user_id")) != int(user_id):
+                continue
+            if ticket_id and str(record.get("ticketID")) != str(ticket_id):
+                continue
+            count += 1
         return count
 
-    @staticmethod
-    async def AbrirTicket(inter: disnake.MessageInteraction, ticketID: str, categoriaID: str):
+    def _mention_strings_for_open(self, *, guild: disnake.Guild, cfg: Dict[str, Any], categoria: Dict[str, Any]) -> List[str]:
+        mentions: List[str] = []
+        if cfg.get("mention_suporte"):
+            support_id = self._support_role_id()
+            if support_id:
+                mentions.append(f"<@&{support_id}>")
+        roles_mencionar = categoria.get("roles_mencionar", []) if isinstance(categoria.get("roles_mencionar"), list) else []
+        for rid in roles_mencionar:
+            r_int = _as_int(rid)
+            if r_int:
+                mentions.append(f"<@&{r_int}>")
+        return mentions[:10]
+
+    async def open_ticket_interaction(self, inter: disnake.MessageInteraction, ticket_id: str, category_id: str) -> None:
         if not _acquire_open_lock(inter.user.id):
-            return await inter.response.send_message(
-                components=_error_components(
-                    inter, "Aguarde alguns segundos antes de abrir outro ticket."
-                ),
-                ephemeral=True,
-            )
+            return await inter.response.send_message(components=_warn_components(inter, "Aguarde alguns segundos antes de abrir outro ticket."), ephemeral=True)
+
         try:
-            await inter.response.send_message(
-                components=_loading_components(inter, "Abrindo seu ticket"),
-                ephemeral=True,
-            )
-            ticket = ObterTicket(ticketID)
-            categoria = ObterCategoria(ticketID, categoriaID)
-            if not categoria:
-                await inter.edit_original_message(
-                    content="",
-                    embeds=[],
-                    components=_error_components(inter, "O ticket/categoria não foram encontrados."),
-                )
-                return
+            await inter.response.send_message(components=_loading_components(inter, "Abrindo seu ticket..."), ephemeral=True)
 
-            cfg = _normalize_ticket_config(ticket)
+            if not inter.guild or not isinstance(inter.user, disnake.Member):
+                return await inter.edit_original_message(content=None, embeds=None, components=_error_components(inter, "Use este painel dentro de um servidor."))
+
+            ticket_data = await self._get_ticket(ticket_id)
+            categoria = await self._get_category(ticket_id, category_id)
+            if not ticket_data or not categoria:
+                return await inter.edit_original_message(content=None, embeds=None, components=_error_components(inter, "Ticket ou categoria não encontrados."))
+
+            cfg = ticket_data.get("config", {})
+            roles_permitidos = categoria.get("roles_permitidos", []) if isinstance(categoria.get("roles_permitidos"), list) else []
+            if roles_permitidos and not self._is_staff(inter.user, cfg) and not self._has_any_role(inter.user, [str(r) for r in roles_permitidos]):
+                roles_mentions = " ".join(f"<@&{rid}>" for rid in roles_permitidos[:8])
+                return await inter.edit_original_message(
+                    content=None,
+                    embeds=None,
+                    components=_error_components(inter, f"Você não pode abrir esta categoria. Cargos necessários: {roles_mentions or '`Não disponível`'}"),
+                )
+
             max_open = int(cfg.get("max_abertos_por_usuario", 1))
-            open_count = Abertura.VerificarTicketAberto(int(inter.user.id))
+            open_count = await self._count_open_for_user(inter.user.id, ticket_id=ticket_id)
             if open_count >= max_open:
-                await inter.edit_original_message(
-                    content="",
-                    embeds=[],
-                    components=_error_components(
-                        inter,
-                        f"Você já possui {open_count} ticket(s) aberto(s). Limite: {max_open}.",
-                    ),
-                )
-                return
-
-            ticketIDAberto = GerarString()
-            thread_template = cfg.get("thread_template", "{categoria}・{usuario}・{id}")
-            thread_name = _render_template(
-                thread_template,
-                categoria=categoria.get("nome", "Categoria"),
-                usuario=inter.user.name,
-                id=inter.user.id,
-                ticket=ticket.get("nome", "Ticket"),
-                servidor=inter.guild.name if inter.guild else "",
-            )
-            if not thread_name:
-                thread_name = f"{categoria.get('nome','Categoria')}・{inter.user.name}・{inter.user.id}"
-            thread_name = thread_name[:100]
-
-            try:
-                topic = await inter.channel.create_thread(
-                    name=thread_name,
-                    type=disnake.ChannelType.private_thread,
-                    invitable=False,
-                )
-            except Exception:
-                await inter.edit_original_message(
-                    content="",
-                    embeds=[],
-                    components=_error_components(
-                        inter, "Não foi possível criar o canal do ticket."
-                    ),
-                )
-                return
-
-            def GerarContent():
-                with open("Database/Server/cargos.json") as f:
-                    cargos = json.load(f)
-                if cargos["suporte"]:
-                    return cargos["suporte"]
-                return ""
-
-            def GerarPainel():
-                hex_color = ticket.get("embed", {}).get("hex")
-                icon_url = ticket.get("embed", {}).get("icon") or ""
-                banner_url = ticket.get("embed", {}).get("banner") or ""
-
-                msg_open = cfg.get("mensagem_abertura", {})
-                titulo = _render_template(
-                    msg_open.get("titulo", _DEFAULT_OPEN_MESSAGE["titulo"]),
-                    usuario=inter.user.mention,
-                    usuario_nome=inter.user.name,
-                    categoria=categoria.get("nome", "Categoria"),
-                    ticket=ticket.get("nome", "Ticket"),
-                    servidor=inter.guild.name if inter.guild else "",
-                    id=inter.user.id,
-                )
-                descricao = _render_template(
-                    msg_open.get("descricao", _DEFAULT_OPEN_MESSAGE["descricao"]),
-                    usuario=inter.user.mention,
-                    usuario_nome=inter.user.name,
-                    categoria=categoria.get("nome", "Categoria"),
-                    ticket=ticket.get("nome", "Ticket"),
-                    servidor=inter.guild.name if inter.guild else "",
-                    id=inter.user.id,
-                )
-                rodape = _render_template(
-                    msg_open.get("rodape", ""),
-                    usuario=inter.user.mention,
-                    usuario_nome=inter.user.name,
-                    categoria=categoria.get("nome", "Categoria"),
-                    ticket=ticket.get("nome", "Ticket"),
-                    servidor=inter.guild.name if inter.guild else "",
-                    id=inter.user.id,
+                return await inter.edit_original_message(
+                    content=None,
+                    embeds=None,
+                    components=_error_components(inter, f"Você já possui {open_count} ticket(s) aberto(s) neste painel. Limite: {max_open}."),
                 )
 
-                descricao_fmt = _format_optional_text(descricao, "Sem descrição")
-                header = f"**{titulo}**"
-                body = f"{mensagem} **Mensagem**\n{descricao_fmt}"  # noqa: F403
-                if rodape:
-                    body = f"{body}\n\n{config2} **Observação**\n{rodape}"  # noqa: F403
+            open_id = _gen_id()
+            channel, first_message = await self._create_ticket_destination(inter=inter, ticket=ticket_data, categoria=categoria, open_id=open_id)
+            if not channel or not first_message:
+                return await inter.edit_original_message(content=None, embeds=None, components=_error_components(inter, "Não foi possível criar o ticket."))
 
-                children: List[ui.UIComponent] = [
-                    _section_with_thumb(f"{header}\n{body}", inter, thumb_url=icon_url),
-                    ui.Separator(),
-                    ui.ActionRow(
-                        ui.Button(
-                            label="Lembrar",
-                            custom_id=f"LembrarUsuario_{ticketIDAberto}",
-                            emoji=clock,  # noqa: F403
-                            style=disnake.ButtonStyle.primary,
-                        ),
-                        ui.Button(
-                            label="Apagar",
-                            custom_id=f"ApagarTicketAberto_{ticketIDAberto}",
-                            emoji=apagar,  # noqa: F403
-                            style=disnake.ButtonStyle.danger,
-                        ),
-                    ),
-                ]
+            url = first_message.jump_url
+            await inter.edit_original_message(content=None, embeds=None, components=_success_link_components(inter, "Ticket criado com sucesso.", url=url, label="Acessar ticket"))
 
-                if banner_url:
-                    children.insert(1, ui.MediaGallery(disnake.MediaGalleryItem(banner_url)))
-                    children.insert(2, ui.Separator())
-
-                return [
-                    ui.Container(
-                        *children,
-                        accent_colour=_panel_accent(hex_color),
-                    )
-                ]
-
-            def GerarPainelLogs():
-                msg_logs = cfg.get("mensagem_logs", {})
-                titulo = _render_template(
-                    msg_logs.get("titulo", _DEFAULT_LOG_MESSAGE["titulo"]),
-                    usuario=inter.user.mention,
-                    usuario_nome=inter.user.name,
-                    categoria=categoria.get("nome", "Categoria"),
-                    ticket=ticket.get("nome", "Ticket"),
-                    servidor=inter.guild.name if inter.guild else "",
-                    id=inter.user.id,
-                )
-                descricao = _render_template(
-                    msg_logs.get("descricao", _DEFAULT_LOG_MESSAGE["descricao"]),
-                    usuario=inter.user.mention,
-                    usuario_nome=inter.user.name,
-                    categoria=categoria.get("nome", "Categoria"),
-                    ticket=ticket.get("nome", "Ticket"),
-                    servidor=inter.guild.name if inter.guild else "",
-                    id=inter.user.id,
-                )
-
-                header = f"**{titulo}**\n-# {descricao}"
-                body = (
-                    f"{config2} **Ticket:** `{ticket.get('nome','Ticket')}`\n"  # noqa: F403
-                    f"{diretorio} **Categoria:** `{categoria.get('nome','Categoria')}`\n"  # noqa: F403
-                    f"{users} **Usuário:** {inter.user.mention} (`{inter.user.id}`)\n"  # noqa: F403
-                    f"{canal} **Canal:** {topic.mention}"  # noqa: F403
-                )
-
-                return [
-                    ui.Container(
-                        _section_with_thumb(header, inter),
-                        ui.Separator(),
-                        ui.TextDisplay(body),
-                        ui.Separator(),
-                        ui.ActionRow(
-                            ui.Button(
-                                label="Acessar",
-                                url=topic.jump_url,
-                                emoji=arrow,  # noqa: F403
-                            )
-                        ),
-                        accent_colour=disnake.Colour(0xF79B11),
-                    )
-                ]
-
-            suporte = GerarContent()
-            suporteCargo = ""
-            if cfg.get("mention_suporte", True):
-                try:
-                    suporte_role = inter.guild.get_role(int(suporte))
-                    if suporte_role:
-                        suporteCargo = suporte_role.mention
-                except Exception:
-                    suporteCargo = ""
-
-            content = f"{inter.user.mention} {suporteCargo}".strip()
-            components = GerarPainel()
-            await topic.send(content=content, components=components)
-
-            await inter.edit_original_message(
-                content="",
-                embeds=[],
-                components=_success_link_components(
-                    inter,
-                    f"Seu ticket foi aberto em {topic.mention}.",
-                    url=topic.jump_url,
-                    label="Acessar ticket",
-                ),
-            )
-
-            components = GerarPainelLogs()
-            with open("Database/Server/canais.json") as f:
-                canais = json.load(f)
-
-            if canais.get("tickets"):
-                try:
-                    channel = inter.guild.get_channel(int(canais["tickets"]))
-                    if channel:
-                        await channel.send(components=components)
-                except Exception:
-                    pass
-
-            ticketsAbertos = _load_open_tickets()
-            ticketsAbertos[ticketIDAberto] = {
-                "ticketID": ticketID,
-                "categoriaID": categoriaID,
-                "server": {
-                    "userID": str(inter.user.id),
-                    "topicID": topic.id,
-                },
+            record: Dict[str, Any] = {
+                "ticketID": ticket_id,
+                "categoriaID": category_id,
+                "guild_id": inter.guild.id,
+                "channel_id": channel.id,
+                "message_id": first_message.id,
+                "user_id": inter.user.id,
+                "created_at": time_mod.time(),
+                "last_activity": time_mod.time(),
+                "warn_sent": False,
+                "claimed_by": None,
+                "closed_at": None,
+                "modo_criacao": str(cfg.get("modo_criacao", "thread_privada")),
             }
-            _save_open_tickets(ticketsAbertos)
+
+            async with self._open_lock:
+                self._open_tickets[open_id] = record
+                self._channel_to_open[int(channel.id)] = open_id
+                self._mark_open_dirty()
+
+            await self._send_open_log(guild=inter.guild, ticket=ticket_data, categoria=categoria, user_id=inter.user.id, url=url, channel=channel, open_id=open_id)
+
         finally:
             _release_open_lock(inter.user.id)
 
-class TicketCommand(commands.Cog):
-    def __init__(self, bot: commands.Bot):
-        self.bot = bot
+    async def _create_ticket_destination(
+        self,
+        *,
+        inter: disnake.MessageInteraction,
+        ticket: Dict[str, Any],
+        categoria: Dict[str, Any],
+        open_id: str,
+    ) -> Tuple[Optional[Union[disnake.TextChannel, disnake.Thread]], Optional[disnake.Message]]:
+        guild = inter.guild
+        assert guild is not None
+        cfg = ticket.get("config", {}) if isinstance(ticket.get("config"), dict) else {}
+        modo = cfg.get("modo_criacao", "thread_privada")
+
+        template = str(cfg.get("thread_template") or "{categoria}・{usuario}・{id}")
+        name_raw = _render_template(
+            template,
+            categoria=categoria.get("nome", "Categoria"),
+            usuario=inter.user.name,
+            id=inter.user.id,
+            ticket=ticket.get("nome", "Ticket"),
+            servidor=guild.name,
+        )
+        name_raw = re.sub(r"[\n\r\t]+", " ", name_raw).strip()
+        if not name_raw:
+            name_raw = f"{categoria.get('nome','Categoria')}-{inter.user.name}-{inter.user.id}"
+        name = name_raw[:100]
+
+        embed = ticket.get("embed", {}) if isinstance(ticket.get("embed"), dict) else {}
+        banner_url = str(embed.get("banner") or "").strip()
+
+        if modo == "canal_privado":
+            category_parent: Optional[disnake.CategoryChannel] = None
+            cat_id = _as_int(cfg.get("categoria_canais_id"))
+            if cat_id:
+                maybe_parent = guild.get_channel(cat_id)
+                if isinstance(maybe_parent, disnake.CategoryChannel):
+                    category_parent = maybe_parent
+            if not category_parent and isinstance(getattr(inter.channel, "category", None), disnake.CategoryChannel):
+                category_parent = inter.channel.category
+
+            overwrites: Dict[disnake.abc.Snowflake, disnake.PermissionOverwrite] = {
+                guild.default_role: disnake.PermissionOverwrite(view_channel=False)
+            }
+            overwrites[inter.user] = disnake.PermissionOverwrite(
+                view_channel=True,
+                send_messages=True,
+                read_message_history=True,
+                attach_files=True,
+                embed_links=True,
+            )
+
+            perm = cfg.get("permissoes", {}) if isinstance(cfg.get("permissoes"), dict) else {}
+            staff_roles = perm.get("staff_roles", []) if isinstance(perm.get("staff_roles"), list) else []
+            for rid in staff_roles:
+                role = guild.get_role(_as_int(rid) or 0)
+                if role:
+                    overwrites[role] = disnake.PermissionOverwrite(
+                        view_channel=True,
+                        send_messages=True,
+                        read_message_history=True,
+                        manage_messages=True,
+                        manage_channels=True,
+                    )
+
+            try:
+                channel = await guild.create_text_channel(name=name, category=category_parent, overwrites=overwrites)
+            except Exception:
+                return None, None
+
+            panel = self.build_ticket_channel_panel(
+                guild=guild,
+                user=inter.user,
+                user_id=inter.user.id,
+                ticket=ticket,
+                categoria=categoria,
+                open_id=open_id,
+                claimed_by=None,
+            )
+
+            allowed_mentions = disnake.AllowedMentions(users=True, roles=True, everyone=False)
+            mentions = self._mention_strings_for_open(guild=guild, cfg=cfg, categoria=categoria)
+            mention_line = " ".join([inter.user.mention] + mentions).strip()
+            extra: List[ui.UIComponent] = [ui.TextDisplay(mention_line)] if mention_line else []
+            components_to_send = extra + panel
+
+            try:
+                msg = await channel.send(components=components_to_send, allowed_mentions=allowed_mentions)
+            except Exception:
+                try:
+                    await channel.delete()
+                except Exception:
+                    pass
+                return None, None
+
+            if banner_url:
+                try:
+                    await channel.edit(topic=f"Ticket {ticket.get('nome','Ticket')} • {categoria.get('nome','Categoria')}", reason="Ticket system")
+                except Exception:
+                    pass
+
+            return channel, msg
+
+        if not isinstance(inter.channel, disnake.TextChannel):
+            return None, None
+
+        try:
+            thread = await inter.channel.create_thread(name=name, type=disnake.ChannelType.private_thread, invitable=False)
+        except Exception:
+            return None, None
+
+        try:
+            await thread.add_user(inter.user)
+        except Exception:
+            pass
+
+        panel = self.build_ticket_channel_panel(
+            guild=guild,
+            user=inter.user,
+            user_id=inter.user.id,
+            ticket=ticket,
+            categoria=categoria,
+            open_id=open_id,
+            claimed_by=None,
+        )
+        allowed_mentions = disnake.AllowedMentions(users=True, roles=True, everyone=False)
+        mentions = self._mention_strings_for_open(guild=guild, cfg=cfg, categoria=categoria)
+        mention_line = " ".join([inter.user.mention] + mentions).strip()
+        extra: List[ui.UIComponent] = [ui.TextDisplay(mention_line)] if mention_line else []
+        components_to_send = extra + panel
+        try:
+            msg = await thread.send(components=components_to_send, allowed_mentions=allowed_mentions)
+        except Exception:
+            try:
+                await thread.delete()
+            except Exception:
+                pass
+            return None, None
+
+        return thread, msg
+
+    async def _send_open_log(
+        self,
+        *,
+        guild: disnake.Guild,
+        ticket: Dict[str, Any],
+        categoria: Dict[str, Any],
+        user_id: int,
+        url: str,
+        channel: Union[disnake.TextChannel, disnake.Thread],
+        open_id: str,
+    ) -> None:
+        log_channel_id = self._logs_channel_id()
+        if not log_channel_id:
+            return
+        log_channel = guild.get_channel(log_channel_id)
+        if not isinstance(log_channel, disnake.TextChannel):
+            return
+
+        cfg = ticket.get("config", {}) if isinstance(ticket.get("config"), dict) else {}
+        msg_logs = cfg.get("mensagem_logs", {}) if isinstance(cfg.get("mensagem_logs"), dict) else dict(_DEFAULT_LOG_OPEN_MESSAGE)
+        values = await self._template_values(guild=guild, ticket=ticket, categoria=categoria, user_id=user_id)
+        titulo = _render_template(msg_logs.get("titulo", _DEFAULT_LOG_OPEN_MESSAGE["titulo"]), **values)
+        descricao = _render_template(msg_logs.get("descricao", _DEFAULT_LOG_OPEN_MESSAGE["descricao"]), **values)
+
+        body = (
+            f"{config2} **Ticket:** `{ticket.get('nome','Ticket')}`\n"  # noqa: F403
+            f"{diretorio} **Categoria:** `{categoria.get('nome','Categoria')}`\n"  # noqa: F403
+            f"{users} **Usuário:** <@{user_id}> (`{user_id}`)\n"  # noqa: F403
+            f"{canal} **Canal:** {channel.mention}"  # noqa: F403
+        )
+
+        parts: List[ui.UIComponent] = [
+            _section_with_thumb(f"**{titulo}**\n-# {descricao}", guild),
+            ui.Separator(),
+            ui.TextDisplay(body),
+        ]
+        if url:
+            parts.append(ui.Separator())
+            parts.append(ui.ActionRow(ui.Button(label="Acessar", url=url, emoji=arrow)))  # noqa: F403
+
+        components = [ui.Container(*parts, accent_colour=_COLOR_WARN)]
+        try:
+            await log_channel.send(components=components, allowed_mentions=disnake.AllowedMentions(users=True, roles=True, everyone=False))
+        except Exception:
+            pass
+
+    def build_ticket_channel_panel(
+        self,
+        *,
+        guild: disnake.Guild,
+        user: Optional[disnake.Member],
+        user_id: int,
+        ticket: Dict[str, Any],
+        categoria: Dict[str, Any],
+        open_id: str,
+        claimed_by: Optional[int],
+    ) -> List[ui.UIComponent]:
+        ticket_name = str(ticket.get("nome", "Ticket"))
+        cat_name = str(categoria.get("nome", "Categoria"))
+        embed = ticket.get("embed", {}) if isinstance(ticket.get("embed"), dict) else {}
+        hex_color = embed.get("hex")
+        icon_url = str(embed.get("icon") or "").strip()
+        banner_url = str(embed.get("banner") or "").strip()
+
+        cfg = ticket.get("config", {}) if isinstance(ticket.get("config"), dict) else {}
+        msg_open = cfg.get("mensagem_abertura", {}) if isinstance(cfg.get("mensagem_abertura"), dict) else dict(_DEFAULT_OPEN_MESSAGE)
+
+        values = {
+            "usuario": (user.mention if user else f"<@{user_id}>"),
+            "usuario_nome": (user.name if user else ""),
+            "categoria": cat_name,
+            "ticket": ticket_name,
+            "servidor": guild.name,
+            "id": user_id,
+        }
+
+        titulo = _render_template(msg_open.get("titulo", _DEFAULT_OPEN_MESSAGE["titulo"]), **values)
+        descricao = _render_template(msg_open.get("descricao", _DEFAULT_OPEN_MESSAGE["descricao"]), **values)
+        rodape = _render_template(msg_open.get("rodape", ""), **values)
+
+        claim_text = f"<@{claimed_by}>" if claimed_by else f"{negativo} `Não assumido`"  # noqa: F403
+        header = f"**{titulo}**\n-# Ticket: **{ticket_name}** • Categoria: **{cat_name}**"
+        body = f"{mensagem} **Descrição**\n{_format_optional_text(descricao, 'Sem descrição')}\n\n{users} **Assumido por:** {claim_text}"  # noqa: F403
+        if rodape:
+            body += f"\n\n{config2} **Observação**\n{rodape}"  # noqa: F403
+
+        parts: List[ui.UIComponent] = []
+        if banner_url:
+            parts.append(ui.MediaGallery(disnake.MediaGalleryItem(banner_url)))
+            parts.append(ui.Separator())
+
+        parts.append(_section_with_thumb(f"{header}\n{body}", guild, thumb_url=icon_url))
+        parts.append(ui.Separator())
+        parts.append(
+            ui.ActionRow(
+                ui.Button(label="Assumir", custom_id=f"TicketAssumir_{open_id}", emoji=users, style=disnake.ButtonStyle.secondary),  # noqa: F403
+                ui.Button(label="Lembrar", custom_id=f"TicketLembrar_{open_id}", emoji=clock, style=disnake.ButtonStyle.primary),  # noqa: F403
+                ui.Button(label="Fechar", custom_id=f"TicketFechar_{open_id}", emoji=apagar, style=disnake.ButtonStyle.danger),  # noqa: F403
+            )
+        )
+
+        return [ui.Container(*parts, accent_colour=_panel_accent(hex_color))]
+
+    def _resolve_guild_from_record(self, record: Dict[str, Any]) -> Optional[disnake.Guild]:
+        gid = _as_int(record.get("guild_id"))
+        if gid:
+            g = self.bot.get_guild(gid)
+            if g:
+                return g
+        for g in getattr(self.bot, "guilds", []):
+            if g:
+                return g
+        return None
+
+    async def _resolve_member(self, guild: disnake.Guild, user_id: int) -> Optional[disnake.Member]:
+        member = guild.get_member(user_id)
+        if member:
+            return member
+        try:
+            return await guild.fetch_member(user_id)
+        except Exception:
+            return None
+
+    async def _resolve_channel(self, guild: disnake.Guild, channel_id: int) -> Optional[Union[disnake.TextChannel, disnake.Thread]]:
+        ch = guild.get_channel(channel_id)
+        if isinstance(ch, (disnake.TextChannel, disnake.Thread)):
+            return ch
+        getter = getattr(guild, "get_thread", None)
+        if callable(getter):
+            th = guild.get_thread(channel_id)
+            if isinstance(th, disnake.Thread):
+                return th
+        try:
+            fetched = await guild.fetch_channel(channel_id)
+            if isinstance(fetched, (disnake.TextChannel, disnake.Thread)):
+                return fetched
+        except Exception:
+            pass
+        return None
+
+    async def _record_ticket_url(self, record: Dict[str, Any], *, guild: disnake.Guild) -> str:
+        channel = await self._resolve_channel(guild, int(record.get("channel_id", 0)))
+        msg_id = _as_int(record.get("message_id"))
+        if channel and msg_id:
+            try:
+                msg = await channel.fetch_message(msg_id)
+                return msg.jump_url
+            except Exception:
+                pass
+        if isinstance(channel, disnake.Thread):
+            try:
+                return channel.jump_url
+            except Exception:
+                return ""
+        if isinstance(channel, disnake.TextChannel):
+            try:
+                return channel.jump_url
+            except Exception:
+                return ""
+        return ""
+
+    async def remind_user(self, inter: disnake.MessageInteraction, open_id: str) -> None:
+        record = self._open_tickets.get(open_id)
+        if not record:
+            return await inter.response.send_message(components=_error_components(inter, "Ticket não encontrado."), ephemeral=True)
+
+        guild = inter.guild or self._resolve_guild_from_record(record)
+        if not guild or not isinstance(inter.user, disnake.Member):
+            return await inter.response.send_message(components=_error_components(inter, "Servidor não encontrado."), ephemeral=True)
+
+        ticket = await self._get_ticket(str(record.get("ticketID")))
+        categoria = await self._get_category(str(record.get("ticketID")), str(record.get("categoriaID")))
+        if not ticket or not categoria:
+            return await inter.response.send_message(components=_error_components(inter, "Ticket não encontrado."), ephemeral=True)
+
+        cfg = ticket.get("config", {})
+        if not self._is_staff(inter.user, cfg):
+            return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+
+        await inter.response.send_message(components=_loading_components(inter, "Enviando lembrete..."), ephemeral=True)
+
+        member = await self._resolve_member(guild, int(record["user_id"]))
+        if not member:
+            return await inter.edit_original_message(content=None, embeds=None, components=_error_components(inter, "Usuário não encontrado."))
+
+        msg_cfg = cfg.get("mensagem_lembrete", {}) if isinstance(cfg.get("mensagem_lembrete"), dict) else dict(_DEFAULT_REMINDER_MESSAGE)
+        url = await self._record_ticket_url(record, guild=guild)
+        values = await self._template_values(guild=guild, ticket=ticket, categoria=categoria, user_id=int(record["user_id"]))
+        titulo = _render_template(msg_cfg.get("titulo", _DEFAULT_REMINDER_MESSAGE["titulo"]), **values)
+        descricao = _render_template(msg_cfg.get("descricao", _DEFAULT_REMINDER_MESSAGE["descricao"]), **values)
+        rodape = _render_template(msg_cfg.get("rodape", ""), **values)
+        text = "\n".join([p for p in [descricao, rodape] if p]).strip()
+
+        parts: List[ui.UIComponent] = [
+            _section_with_thumb(f"**{titulo}**", guild),
+            ui.Separator(),
+            ui.TextDisplay(text or " "),
+        ]
+        if url:
+            parts.append(ui.Separator())
+            parts.append(ui.ActionRow(ui.Button(label="Acessar ticket", url=url, emoji=arrow)))  # noqa: F403
+        components = [ui.Container(*parts, accent_colour=_panel_accent(ticket.get("embed", {}).get("hex")))]
+        try:
+            await member.send(components=components, allowed_mentions=disnake.AllowedMentions(users=True, roles=False, everyone=False))
+        except Exception:
+            return await inter.edit_original_message(content=None, embeds=None, components=_error_components(inter, "Não foi possível enviar DM."))
+
+        await inter.edit_original_message(content=None, embeds=None, components=_success_components(inter, "Lembrete enviado."))
+
+    async def claim_ticket(self, inter: disnake.MessageInteraction, open_id: str) -> None:
+        record = self._open_tickets.get(open_id)
+        if not record:
+            return await inter.response.send_message(components=_error_components(inter, "Ticket não encontrado."), ephemeral=True)
+        if not inter.guild or not isinstance(inter.user, disnake.Member):
+            return await inter.response.send_message(components=_error_components(inter, "Ação inválida."), ephemeral=True)
+
+        ticket = await self._get_ticket(str(record.get("ticketID")))
+        categoria = await self._get_category(str(record.get("ticketID")), str(record.get("categoriaID")))
+        if not ticket or not categoria:
+            return await inter.response.send_message(components=_error_components(inter, "Ticket não encontrado."), ephemeral=True)
+
+        cfg = ticket.get("config", {})
+        if not self._is_staff(inter.user, cfg):
+            return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+
+        current = _as_int(record.get("claimed_by"))
+        new_value: Optional[int]
+        if current == inter.user.id:
+            new_value = None
+        else:
+            new_value = inter.user.id
+
+        async with self._open_lock:
+            if open_id not in self._open_tickets:
+                return await inter.response.send_message(components=_error_components(inter, "Ticket não encontrado."), ephemeral=True)
+            self._open_tickets[open_id]["claimed_by"] = new_value
+            self._mark_open_dirty()
+
+        await self._refresh_ticket_panel_message(open_id=open_id)
+        label = "Ticket desassumido." if new_value is None else "Ticket assumido."
+        await inter.response.send_message(components=_success_components(inter, label), ephemeral=True)
+
+    async def _refresh_ticket_panel_message(self, open_id: str) -> None:
+        record = self._open_tickets.get(open_id)
+        if not record:
+            return
+        guild = self._resolve_guild_from_record(record)
+        if not guild:
+            return
+        channel = await self._resolve_channel(guild, int(record["channel_id"]))
+        if not channel:
+            return
+        msg_id = _as_int(record.get("message_id"))
+        if not msg_id:
+            return
+        try:
+            msg = await channel.fetch_message(msg_id)
+        except Exception:
+            return
+
+        ticket = await self._get_ticket(str(record.get("ticketID")))
+        categoria = await self._get_category(str(record.get("ticketID")), str(record.get("categoriaID")))
+        if not ticket or not categoria:
+            return
+        user = await self._resolve_member(guild, int(record["user_id"]))
+        panel = self.build_ticket_channel_panel(
+            guild=guild,
+            user=user,
+            user_id=int(record["user_id"]),
+            ticket=ticket,
+            categoria=categoria,
+            open_id=open_id,
+            claimed_by=_as_int(record.get("claimed_by")),
+        )
+        cfg = ticket.get("config", {}) if isinstance(ticket.get("config"), dict) else {}
+        mentions = self._mention_strings_for_open(guild=guild, cfg=cfg, categoria=categoria)
+        mention_user = user.mention if user else f"<@{int(record['user_id'])}>"
+        mention_line = " ".join([mention_user] + mentions).strip()
+        components_to_edit = ([ui.TextDisplay(mention_line)] + panel) if mention_line else panel
+        try:
+            await msg.edit(content=None, embeds=None, components=components_to_edit)
+        except Exception:
+            pass
+
+    async def close_ticket_modal(self, inter: disnake.ModalInteraction, open_id: str, reason: str) -> None:
+        record = self._open_tickets.get(open_id)
+        if not record:
+            return await inter.response.send_message(components=_error_components(inter, "Ticket não encontrado."), ephemeral=True)
+
+        guild = inter.guild or self._resolve_guild_from_record(record)
+        if not guild or not isinstance(inter.user, disnake.Member):
+            return await inter.response.send_message(components=_error_components(inter, "Ação inválida."), ephemeral=True)
+
+        ticket = await self._get_ticket(str(record.get("ticketID")))
+        categoria = await self._get_category(str(record.get("ticketID")), str(record.get("categoriaID")))
+        if not ticket or not categoria:
+            return await inter.response.send_message(components=_error_components(inter, "Ticket não encontrado."), ephemeral=True)
+
+        cfg = ticket.get("config", {})
+        perm = cfg.get("permissoes", {}) if isinstance(cfg.get("permissoes"), dict) else {}
+        allow_user_close = bool(perm.get("permitir_usuario_fechar", True))
+        is_owner = int(record.get("user_id")) == inter.user.id
+
+        if not self._is_staff(inter.user, cfg) and not (allow_user_close and is_owner):
+            return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+
+        await inter.response.send_message(components=_loading_components(inter, "Fechando ticket..."), ephemeral=True)
+
+        await self._close_ticket_internal(open_id=open_id, record=record, ticket=ticket, categoria=categoria, closed_by=inter.user, reason=reason or "Sem motivo", auto=False)
+
+        async with self._open_lock:
+            self._open_tickets.pop(open_id, None)
+            self._channel_to_open.pop(int(record["channel_id"]), None)
+            self._mark_open_dirty()
+
+        await inter.edit_original_message(content=None, embeds=None, components=_success_components(inter, "Ticket fechado."))
+
+    async def _close_ticket_internal(
+        self,
+        *,
+        open_id: str,
+        record: Dict[str, Any],
+        ticket: Dict[str, Any],
+        categoria: Dict[str, Any],
+        closed_by: Optional[disnake.Member],
+        reason: str,
+        auto: bool,
+    ) -> None:
+        guild = self._resolve_guild_from_record(record)
+        if not guild and closed_by:
+            guild = closed_by.guild
+        if not guild:
+            return
+        cfg = ticket.get("config", {}) if isinstance(ticket.get("config"), dict) else {}
+        autoclose = cfg.get("autoclose", {}) if isinstance(cfg.get("autoclose"), dict) else dict(_DEFAULT_AUTOCLOSE_CONFIG)
+
+        action = "deletar" if not auto else str(autoclose.get("acao") or "arquivar")
+
+        user = await self._resolve_member(guild, int(record["user_id"]))
+        channel = await self._resolve_channel(guild, int(record["channel_id"]))
+        url = await self._record_ticket_url(record, guild=guild)
+        values = await self._template_values(
+            guild=guild,
+            ticket=ticket,
+            categoria=categoria,
+            user_id=int(record["user_id"]),
+            motivo=reason,
+            fechado_por=closed_by,
+        )
+
+        await self._send_close_dm(user=user, ticket=ticket, values=values, url=url)
+        await self._send_close_log(guild=guild, ticket=ticket, categoria=categoria, values=values, url=url, auto=auto, channel=channel)
+
+        if channel:
+            try:
+                notice = [
+                    ui.Container(
+                        _section_with_thumb(f"{apagar} **Ticket fechado**\n-# {values.get('fechado_por')} • Motivo: `{reason}`", guild),  # noqa: F403
+                        accent_colour=_COLOR_ERROR,
+                    )
+                ]
+                await channel.send(components=notice, allowed_mentions=disnake.AllowedMentions(users=True, roles=True, everyone=False))
+            except Exception:
+                pass
+            await self._finalize_channel(channel, action=action)
+
+    async def _send_close_dm(self, *, user: Optional[disnake.Member], ticket: Dict[str, Any], values: Dict[str, Any], url: str) -> None:
+        if not user:
+            return
+        cfg = ticket.get("config", {}) if isinstance(ticket.get("config"), dict) else {}
+        msg_cfg = cfg.get("mensagem_fechamento", {}) if isinstance(cfg.get("mensagem_fechamento"), dict) else dict(_DEFAULT_CLOSE_MESSAGE)
+        titulo = _render_template(msg_cfg.get("titulo", _DEFAULT_CLOSE_MESSAGE["titulo"]), **values)
+        descricao = _render_template(msg_cfg.get("descricao", _DEFAULT_CLOSE_MESSAGE["descricao"]), **values)
+        rodape = _render_template(msg_cfg.get("rodape", _DEFAULT_CLOSE_MESSAGE["rodape"]), **values)
+
+        text = "\n".join([p for p in [descricao, rodape] if p]).strip()
+
+        parts: List[ui.UIComponent] = [
+            _section_with_thumb(f"**{titulo}**", user),
+            ui.Separator(),
+            ui.TextDisplay(text or " "),
+        ]
+        if url:
+            parts.append(ui.Separator())
+            parts.append(ui.ActionRow(ui.Button(label="Abrir contexto", url=url, emoji=arrow)))  # noqa: F403
+
+        components = [ui.Container(*parts, accent_colour=_COLOR_ERROR)]
+        try:
+            await user.send(components=components, allowed_mentions=disnake.AllowedMentions(users=True, roles=False, everyone=False))
+        except Exception:
+            pass
+
+    async def _send_close_log(
+        self,
+        *,
+        guild: disnake.Guild,
+        ticket: Dict[str, Any],
+        categoria: Dict[str, Any],
+        values: Dict[str, Any],
+        url: str,
+        auto: bool,
+        channel: Optional[Union[disnake.TextChannel, disnake.Thread]],
+    ) -> None:
+        log_channel_id = self._logs_channel_id()
+        if not log_channel_id:
+            return
+        log_channel = guild.get_channel(log_channel_id)
+        if not isinstance(log_channel, disnake.TextChannel):
+            return
+
+        cfg = ticket.get("config", {}) if isinstance(ticket.get("config"), dict) else {}
+        msg_cfg = cfg.get("mensagem_fechamento_logs", {}) if isinstance(cfg.get("mensagem_fechamento_logs"), dict) else dict(_DEFAULT_CLOSE_LOG_MESSAGE)
+        titulo = _render_template(msg_cfg.get("titulo", _DEFAULT_CLOSE_LOG_MESSAGE["titulo"]), **values)
+        descricao = _render_template(msg_cfg.get("descricao", _DEFAULT_CLOSE_LOG_MESSAGE["descricao"]), **values)
+        auto_tag = " (auto-close)" if auto else ""
+
+        chan_text = channel.mention if channel else "`Canal indisponível`"
+        body = (
+            f"{config2} **Ticket:** `{ticket.get('nome','Ticket')}`\n"  # noqa: F403
+            f"{diretorio} **Categoria:** `{categoria.get('nome','Categoria')}`\n"  # noqa: F403
+            f"{users} **Usuário:** {values.get('usuario','')} (`{values.get('id','')}`)\n"  # noqa: F403
+            f"{config2} **Fechado por:** {values.get('fechado_por','')}\n"  # noqa: F403
+            f"{mensagem} **Motivo:** `{values.get('motivo') or 'Sem motivo'}`{auto_tag}\n"  # noqa: F403
+            f"{canal} **Canal:** {chan_text}"  # noqa: F403
+        )
+
+        parts: List[ui.UIComponent] = [
+            _section_with_thumb(f"**{titulo}**\n-# {descricao}", guild),
+            ui.Separator(),
+            ui.TextDisplay(body),
+        ]
+        if url:
+            parts.append(ui.Separator())
+            parts.append(ui.ActionRow(ui.Button(label="Abrir contexto", url=url, emoji=arrow)))  # noqa: F403
+        components = [ui.Container(*parts, accent_colour=_COLOR_ERROR)]
+        try:
+            await log_channel.send(components=components, allowed_mentions=disnake.AllowedMentions(users=True, roles=True, everyone=False))
+        except Exception:
+            pass
+
+    async def _finalize_channel(self, channel: Union[disnake.TextChannel, disnake.Thread], *, action: str) -> None:
+        if isinstance(channel, disnake.Thread):
+            if action == "deletar":
+                try:
+                    await channel.delete()
+                    return
+                except Exception:
+                    pass
+            try:
+                await channel.edit(archived=True, locked=True)
+            except Exception:
+                pass
+            return
+
+        if action == "deletar":
+            try:
+                await channel.delete()
+                return
+            except Exception:
+                pass
+
+        try:
+            overwrites = channel.overwrites
+            for target, overwrite in overwrites.items():
+                if isinstance(target, (disnake.Member, disnake.Role)):
+                    overwrite.send_messages = False
+            await channel.edit(overwrites=overwrites, name=f"fechado-{channel.name}"[:100])
+        except Exception:
+            pass
+
+    @tasks.loop(minutes=1)
+    async def autoclose_loop(self) -> None:
+        await self.bot.wait_until_ready()
+        now = time_mod.time()
+
+        async with self._open_lock:
+            items = list(self._open_tickets.items())
+
+        to_warn: List[str] = []
+        to_close: List[str] = []
+
+        for open_id, record in items:
+            ticket_id = str(record.get("ticketID"))
+            cat_id = str(record.get("categoriaID"))
+            ticket = await self._get_ticket(ticket_id)
+            categoria = await self._get_category(ticket_id, cat_id)
+            if not ticket or not categoria:
+                continue
+            cfg = ticket.get("config", {}) if isinstance(ticket.get("config"), dict) else {}
+            autoclose = cfg.get("autoclose", {}) if isinstance(cfg.get("autoclose"), dict) else dict(_DEFAULT_AUTOCLOSE_CONFIG)
+            if not autoclose.get("ativado"):
+                continue
+
+            last_activity = record.get("last_activity", record.get("created_at", now))
+            try:
+                last_activity_f = float(last_activity)
+            except Exception:
+                last_activity_f = now
+            elapsed = max(0.0, now - last_activity_f)
+
+            close_after = int(autoclose.get("inatividade_minutos", 1440)) * 60
+            warn_before = int(autoclose.get("aviso_minutos", 60)) * 60
+            warn_at = max(0, close_after - warn_before)
+
+            if elapsed >= close_after:
+                to_close.append(open_id)
+            elif warn_before > 0 and not bool(record.get("warn_sent", False)) and elapsed >= warn_at:
+                to_warn.append(open_id)
+
+        for open_id in to_warn:
+            await self._send_autoclose_warning(open_id)
+
+        for open_id in to_close:
+            await self._autoclose_ticket(open_id)
+
+    async def _send_autoclose_warning(self, open_id: str) -> None:
+        record = self._open_tickets.get(open_id)
+        if not record:
+            return
+        guild = self._resolve_guild_from_record(record)
+        if not guild:
+            return
+        ticket = await self._get_ticket(str(record.get("ticketID")))
+        categoria = await self._get_category(str(record.get("ticketID")), str(record.get("categoriaID")))
+        if not ticket or not categoria:
+            return
+        cfg = ticket.get("config", {}) if isinstance(ticket.get("config"), dict) else {}
+        msg_cfg = cfg.get("mensagem_autoclose_aviso", {}) if isinstance(cfg.get("mensagem_autoclose_aviso"), dict) else dict(_DEFAULT_AUTOCLOSE_WARNING_MESSAGE)
+
+        user = await self._resolve_member(guild, int(record["user_id"]))
+        url = await self._record_ticket_url(record, guild=guild)
+        values = await self._template_values(guild=guild, ticket=ticket, categoria=categoria, user_id=int(record["user_id"]))
+        titulo = _render_template(msg_cfg.get("titulo", _DEFAULT_AUTOCLOSE_WARNING_MESSAGE["titulo"]), **values)
+        descricao = _render_template(msg_cfg.get("descricao", _DEFAULT_AUTOCLOSE_WARNING_MESSAGE["descricao"]), **values)
+
+        text = "\n".join([p for p in [descricao] if p]).strip()
+        parts: List[ui.UIComponent] = [
+            _section_with_thumb(f"**{titulo}**", guild),
+            ui.Separator(),
+            ui.TextDisplay(text or " "),
+        ]
+        if url:
+            parts.append(ui.Separator())
+            parts.append(ui.ActionRow(ui.Button(label="Abrir ticket", url=url, emoji=arrow)))  # noqa: F403
+        components = [ui.Container(*parts, accent_colour=_COLOR_WARN)]
+
+        channel = await self._resolve_channel(guild, int(record["channel_id"]))
+        mention_line = user.mention if user else f"<@{int(record['user_id'])}>"
+        components_to_send = ([ui.TextDisplay(mention_line)] + components) if mention_line else components
+        try:
+            if channel:
+                await channel.send(
+                    components=components_to_send,
+                    allowed_mentions=disnake.AllowedMentions(users=True, roles=False, everyone=False),
+                )
+        except Exception:
+            pass
+        try:
+            if user:
+                await user.send(components=components, allowed_mentions=disnake.AllowedMentions(users=True, roles=False, everyone=False))
+        except Exception:
+            pass
+
+        async with self._open_lock:
+            if open_id in self._open_tickets:
+                self._open_tickets[open_id]["warn_sent"] = True
+                self._mark_open_dirty()
+
+    async def _autoclose_ticket(self, open_id: str) -> None:
+        record = self._open_tickets.get(open_id)
+        if not record:
+            return
+        guild = self._resolve_guild_from_record(record)
+        if not guild:
+            async with self._open_lock:
+                self._open_tickets.pop(open_id, None)
+                self._channel_to_open.pop(int(record["channel_id"]), None)
+                self._mark_open_dirty()
+            return
+
+        ticket = await self._get_ticket(str(record.get("ticketID")))
+        categoria = await self._get_category(str(record.get("ticketID")), str(record.get("categoriaID")))
+        if not ticket or not categoria:
+            async with self._open_lock:
+                self._open_tickets.pop(open_id, None)
+                self._channel_to_open.pop(int(record["channel_id"]), None)
+                self._mark_open_dirty()
+            return
+
+        await self._close_ticket_internal(
+            open_id=open_id,
+            record=record,
+            ticket=ticket,
+            categoria=categoria,
+            closed_by=None,
+            reason="Fechado por inatividade",
+            auto=True,
+        )
+
+        async with self._open_lock:
+            self._open_tickets.pop(open_id, None)
+            self._channel_to_open.pop(int(record["channel_id"]), None)
+            self._mark_open_dirty()
+
+    @commands.Cog.listener()
+    async def on_message(self, message: disnake.Message) -> None:
+        if message.author.bot or not message.guild:
+            return
+        open_id = self._channel_to_open.get(message.channel.id)
+        if not open_id:
+            return
+        async with self._open_lock:
+            record = self._open_tickets.get(open_id)
+            if not record:
+                return
+            record["last_activity"] = time_mod.time()
+            record["warn_sent"] = False
+            self._open_tickets[open_id] = record
+            self._mark_open_dirty()
 
     @commands.Cog.listener("on_button_click")
-    async def TicketButtonListener(self, inter: disnake.MessageInteraction):
-        if inter.component.custom_id == "GerenciarPainelTicket":
-            await inter.response.edit_message(
-                content="",
-                embeds=[],
-                components=_loading_components(inter, "Carregando informações"),
-            )
-            components = ObterPainelTicket(inter)
-            await inter.edit_original_message(content="", embeds=[], components=components)
-        
-        elif inter.component.custom_id == "CriarTicket":
-            await inter.response.send_modal(Ticket.CriarTicket())
+    async def on_button_click(self, inter: disnake.MessageInteraction) -> None:
+        cid = getattr(inter.component, "custom_id", "") or ""
 
-        elif inter.component.custom_id.startswith("GerenciarTicket_"):
-            ticketID = inter.component.custom_id.replace("GerenciarTicket_", "")
-            ticket = ObterTicket(ticketID)
-            if not ticket:
-                return await inter.response.send_message(
-                    components=_error_components(inter, "Ticket não encontrado."),
-                    ephemeral=True,
-                )
-            await inter.response.edit_message(
-                content="",
-                embeds=[],
-                components=_loading_components(inter, "Carregando informações"),
-            )
-            components = await Ticket.ObterPainel(inter, ticketID)
-            await inter.edit_original_message(content="", embeds=[], components=components)
+        if cid == "GerenciarPainelTicket":
+            if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+                return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+            await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Carregando..."))
+            panel = await self.build_admin_home(inter)
+            return await inter.edit_original_message(content=None, embeds=None, components=panel)
 
-        elif inter.component.custom_id.startswith("EditarTicket_"):
-            ticketID = inter.component.custom_id.replace("EditarTicket_", "")
-            ticket = ObterTicket(ticketID)
-            if not ticket:
-                return await inter.response.send_message(
-                    components=_error_components(inter, "Ticket não encontrado."),
-                    ephemeral=True,
-                )
-            await inter.response.send_modal(Ticket.EditarTicket(ticketID))
-        
-        elif inter.component.custom_id.startswith("ApagarTicket_"):
-            ticketID = inter.component.custom_id.replace("ApagarTicket_", "")
-            await Ticket.ApagarTicket(ticketID)
-            await inter.response.edit_message(
-                content="",
-                embeds=[],
-                components=_loading_components(inter, "Carregando informações"),
-            )
-            components = ObterPainelTicket(inter)
-            await inter.edit_original_message(content="", embeds=[], components=components)
+        if cid == "RecarregarPainelTickets":
+            if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+                return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+            await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Recarregando..."))
+            await self._reload_open_cache()
+            panel = await self.build_admin_home(inter)
+            return await inter.edit_original_message(content=None, embeds=None, components=panel)
 
-        elif inter.component.custom_id.startswith("GerenciarCategoriasTicket_"):
-            await inter.response.edit_message(
-                content="",
-                embeds=[],
-                components=_loading_components(inter, "Carregando informações"),
-            )
-            ticketID = inter.component.custom_id.replace("GerenciarCategoriasTicket_", "")
-            components = await Ticket.Categorias.ObterPainelGerenciarCategorias(inter, ticketID)
-            await inter.edit_original_message(content="", embeds=[], components=components)
+        if cid == "CriarTicket":
+            if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+                return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+            return await inter.response.send_modal(CreateTicketModal(self))
 
-        elif inter.component.custom_id.startswith("ConfigTicket_"):
-            ticketID = inter.component.custom_id.replace("ConfigTicket_", "")
-            await inter.response.edit_message(
-                content="",
-                embeds=[],
-                components=_loading_components(inter, "Carregando configurações"),
-            )
-            components = Ticket.ObterPainelConfig(inter, ticketID)
-            await inter.edit_original_message(content="", embeds=[], components=components)
+        if cid.startswith("GerenciarTicket_"):
+            if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+                return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+            ticket_id = cid.split("_", 1)[1]
+            await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Carregando..."))
+            panel = await self.build_ticket_overview(inter, ticket_id)
+            return await inter.edit_original_message(content=None, embeds=None, components=panel)
 
-        elif inter.component.custom_id.startswith("EditarConfigTicket_"):
-            ticketID = inter.component.custom_id.replace("EditarConfigTicket_", "")
-            await inter.response.send_modal(Ticket.ConfigGeral(ticketID))
+        if cid.startswith("EditarTicket_"):
+            if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+                return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+            ticket_id = cid.split("_", 1)[1]
+            ticket_data = await self._get_ticket(ticket_id)
+            if not ticket_data:
+                return await inter.response.send_message(components=_error_components(inter, "Ticket não encontrado."), ephemeral=True)
+            return await inter.response.send_modal(EditTicketModal(self, ticket_id, ticket_data))
 
-        elif inter.component.custom_id.startswith("EditarMsgPublica_"):
-            ticketID = inter.component.custom_id.replace("EditarMsgPublica_", "")
-            await inter.response.send_modal(Ticket.ConfigMensagemPublica(ticketID))
+        if cid.startswith("ConfigTicket_"):
+            if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+                return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+            ticket_id = cid.split("_", 1)[1]
+            await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Carregando..."))
+            panel = await self.build_ticket_config_panel(inter, ticket_id)
+            return await inter.edit_original_message(content=None, embeds=None, components=panel)
 
-        elif inter.component.custom_id.startswith("EditarMsgAbertura_"):
-            ticketID = inter.component.custom_id.replace("EditarMsgAbertura_", "")
-            await inter.response.send_modal(Ticket.ConfigMensagemAbertura(ticketID))
+        if cid.startswith("EditarConfigGeral_"):
+            if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+                return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+            ticket_id = cid.split("_", 1)[1]
+            ticket_data = await self._get_ticket(ticket_id)
+            if not ticket_data:
+                return await inter.response.send_message(components=_error_components(inter, "Ticket não encontrado."), ephemeral=True)
+            cfg = ticket_data.get("config", {})
+            return await inter.response.send_modal(GeneralConfigModal(self, ticket_id, cfg))
 
-        elif inter.component.custom_id.startswith("EditarMsgLogs_"):
-            ticketID = inter.component.custom_id.replace("EditarMsgLogs_", "")
-            await inter.response.send_modal(Ticket.ConfigMensagemLogs(ticketID))
+        if cid.startswith("EditarAutoClose_"):
+            if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+                return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+            ticket_id = cid.split("_", 1)[1]
+            ticket_data = await self._get_ticket(ticket_id)
+            if not ticket_data:
+                return await inter.response.send_message(components=_error_components(inter, "Ticket não encontrado."), ephemeral=True)
+            cfg = ticket_data.get("config", {})
+            return await inter.response.send_modal(AutoCloseConfigModal(self, ticket_id, cfg))
 
-        elif inter.component.custom_id.startswith("CriarCategoria_"):
-            ticketID = inter.component.custom_id.replace("CriarCategoria_", "")
-            await inter.response.send_modal(Ticket.Categorias.CriarCategoria(ticketID))
+        if cid.startswith("MensagensTicket_"):
+            if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+                return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+            ticket_id = cid.split("_", 1)[1]
+            await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Carregando..."))
+            panel = await self.build_ticket_messages_panel(inter, ticket_id)
+            return await inter.edit_original_message(content=None, embeds=None, components=panel)
 
-        elif inter.component.custom_id.startswith("EditarCategoria_"):
-            _, ticketID, categoriaID = inter.component.custom_id.split("_")
-            await inter.response.send_modal(Ticket.Categorias.EditarCategoria(ticketID, categoriaID))
+        if cid.startswith("EditarMsgPublica_"):
+            if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+                return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+            ticket_id = cid.split("_", 1)[1]
+            ticket_data = await self._get_ticket(ticket_id)
+            if not ticket_data:
+                return await inter.response.send_message(components=_error_components(inter, "Ticket não encontrado."), ephemeral=True)
+            return await inter.response.send_modal(PublicMessageModal(self, ticket_id, ticket_data.get("config", {})))
 
-        elif inter.component.custom_id.startswith("ApagarCategoria_"):
-            _, ticketID, categoriaID = inter.component.custom_id.split("_")
-            await Ticket.Categorias.ApagarCategoria(ticketID, categoriaID)
-            await inter.response.edit_message(
-                content="",
-                embeds=[],
-                components=_loading_components(inter, "Carregando informações"),
-            )
-            components = await Ticket.Categorias.ObterPainelGerenciarCategorias(inter, ticketID)
-            await inter.edit_original_message(content="", embeds=[], components=components)
+        if cid.startswith("EditarMsgAbertura_"):
+            if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+                return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+            ticket_id = cid.split("_", 1)[1]
+            ticket_data = await self._get_ticket(ticket_id)
+            if not ticket_data:
+                return await inter.response.send_message(components=_error_components(inter, "Ticket não encontrado."), ephemeral=True)
+            return await inter.response.send_modal(OpenMessageModal(self, ticket_id, ticket_data.get("config", {})))
 
-        elif inter.component.custom_id.startswith("EnviarTicket_"):
-            ticketID = inter.component.custom_id.replace("EnviarTicket_", "")
-            dropdown = ui.ChannelSelect(
-                custom_id=f"SelecionarCanalTicket_{ticketID}",
-                channel_types=[ChannelType.text],
-                placeholder="Selecione um canal para enviar a mensagem",
-                max_values=1,
-                min_values=1,
-            )
-            panel = [
-                ui.Container(
-                    _section_with_thumb(
-                        f"{canalText} **Enviar mensagem do ticket**\n-# Selecione o canal de destino.",  # noqa: F403
-                        inter,
-                    ),
-                    ui.Separator(),
-                    ui.ActionRow(dropdown),
-                    accent_colour=_panel_accent(),
-                )
-            ]
-            await inter.response.send_message(components=panel, ephemeral=True)
+        if cid.startswith("EditarMsgLogs_"):
+            if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+                return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+            ticket_id = cid.split("_", 1)[1]
+            ticket_data = await self._get_ticket(ticket_id)
+            if not ticket_data:
+                return await inter.response.send_message(components=_error_components(inter, "Ticket não encontrado."), ephemeral=True)
+            return await inter.response.send_modal(OpenLogMessageModal(self, ticket_id, ticket_data.get("config", {})))
 
-        elif inter.component.custom_id.startswith("SincronizarTicket_"):
-            ticketID = inter.component.custom_id.replace("SincronizarTicket_", "")
-            await inter.response.send_message(
-                components=_loading_components(inter, "Sincronizando mensagens..."),
-                ephemeral=True,
-            )
-            await SincronizarTicket(inter, ticketID)
+        if cid.startswith("EditarMsgLembrete_"):
+            if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+                return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+            ticket_id = cid.split("_", 1)[1]
+            ticket_data = await self._get_ticket(ticket_id)
+            if not ticket_data:
+                return await inter.response.send_message(components=_error_components(inter, "Ticket não encontrado."), ephemeral=True)
+            return await inter.response.send_modal(ReminderMessageModal(self, ticket_id, ticket_data.get("config", {})))
 
-        elif inter.component.custom_id.startswith("AbrirTicketCategoria_"):
-            _, ticketID, categoriaID = inter.component.custom_id.split("_")
-            await Abertura.AbrirTicket(inter, ticketID, categoriaID)
+        if cid.startswith("EditarMsgFechamentoLogs_"):
+            if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+                return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+            ticket_id = cid.split("_", 1)[1]
+            ticket_data = await self._get_ticket(ticket_id)
+            if not ticket_data:
+                return await inter.response.send_message(components=_error_components(inter, "Ticket não encontrado."), ephemeral=True)
+            return await inter.response.send_modal(CloseLogMessageModal(self, ticket_id, ticket_data.get("config", {})))
 
-        elif inter.component.custom_id.startswith("LembrarUsuario_"):
-            ticketID = inter.component.custom_id.replace("LembrarUsuario_", "")
-            ticket = ObterTicketAberto(ticketID)
+        if cid.startswith("EditarMsgFechamento_"):
+            if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+                return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+            ticket_id = cid.split("_", 1)[1]
+            ticket_data = await self._get_ticket(ticket_id)
+            if not ticket_data:
+                return await inter.response.send_message(components=_error_components(inter, "Ticket não encontrado."), ephemeral=True)
+            return await inter.response.send_modal(CloseMessageModal(self, ticket_id, ticket_data.get("config", {})))
 
-            def VerificarPermissão():
-                with open("Database/Server/cargos.json") as f:
-                    cargos = json.load(f)
+        if cid.startswith("EditarMsgAutoClose_"):
+            if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+                return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+            ticket_id = cid.split("_", 1)[1]
+            ticket_data = await self._get_ticket(ticket_id)
+            if not ticket_data:
+                return await inter.response.send_message(components=_error_components(inter, "Ticket não encontrado."), ephemeral=True)
+            return await inter.response.send_modal(AutoCloseWarningMessageModal(self, ticket_id, ticket_data.get("config", {})))
 
-                suporte_cargo_id = cargos.get("suporte", None)
-                
-                if suporte_cargo_id is None:
-                    return False
+        if cid.startswith("PermissoesTicket_"):
+            if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+                return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+            ticket_id = cid.split("_", 1)[1]
+            await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Carregando..."))
+            panel = await self.build_ticket_permissions_panel(inter, ticket_id)
+            return await inter.edit_original_message(content=None, embeds=None, components=panel)
 
-                for role in inter.user.roles:
-                    if str(role.id) == str(suporte_cargo_id):
-                        return True
+        if cid.startswith("ToggleUserClose_"):
+            ticket_id = cid.split("_", 1)[1]
+            return await self.toggle_user_close(inter, ticket_id)
 
-                return False
+        if cid.startswith("ClearStaffRoles_"):
+            ticket_id = cid.split("_", 1)[1]
+            return await self.clear_staff_roles(inter, ticket_id)
 
-            if VerificarPermissão() == False:
-                return await inter.response.send_message(
-                    components=_error_components(inter, "Faltam permissões."),
-                    ephemeral=True,
-                )
-             
-            await inter.response.send_message(
-                components=_loading_components(inter, "Aguarde um momento"),
-                ephemeral=True,
-            )
+        if cid.startswith("CategoriasTicket_"):
+            if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+                return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+            ticket_id = cid.split("_", 1)[1]
+            await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Carregando..."))
+            panel = await self.build_categories_panel(inter, ticket_id)
+            return await inter.edit_original_message(content=None, embeds=None, components=panel)
 
-            try:
-                userID = ticket["server"]["userID"]
-                user_target = inter.guild.get_member(int(userID))
-                if user_target:
-                    reminder_panel = [
-                        ui.Container(
-                            _section_with_thumb(
-                                f"{clock} **Lembrete de ticket**\n"  # noqa: F403
-                                f"-# {user_target.mention}, você possui um ticket pendente de resposta.",
-                                inter,
-                            ),
-                            ui.Separator(),
-                            ui.ActionRow(
-                                ui.Button(
-                                    label="Ir para o ticket",
-                                    url=inter.channel.jump_url,
-                                    emoji=arrow,  # noqa: F403
-                                )
-                            ),
-                            accent_colour=_panel_accent(),
-                        )
-                    ]
-                    await user_target.send(components=reminder_panel)
-                    await inter.edit_original_message(
-                        content="",
-                        embeds=[],
-                        components=_success_components(
-                            inter, "Eu lembrei o usuário sobre o ticket."
-                        ),
-                    )
-                else:
-                    await inter.edit_original_message(
-                        content="",
-                        embeds=[],
-                        components=_error_components(
-                            inter, "Não foi possível mandar a mensagem para o usuário."
-                        ),
-                    )
-            except:
-                await inter.edit_original_message(
-                    content="",
-                    embeds=[],
-                    components=_error_components(
-                        inter, "Não foi possível mandar a mensagem para o usuário."
-                    ),
-                )
+        if cid.startswith("CriarCategoria_"):
+            if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+                return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+            ticket_id = cid.split("_", 1)[1]
+            return await inter.response.send_modal(CreateCategoryModal(self, ticket_id))
 
-        elif inter.component.custom_id.startswith("ApagarTicketAberto_"):
-            ticketID = inter.component.custom_id.replace("ApagarTicketAberto_", "")
-            ticket = ObterTicketAberto(ticketID)
+        if cid.startswith("EditarCategoria_"):
+            if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+                return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+            parts = cid.split("_")
+            if len(parts) < 3:
+                return
+            ticket_id = parts[1]
+            category_id = parts[2]
+            cat = await self._get_category(ticket_id, category_id)
+            if not cat:
+                return await inter.response.send_message(components=_error_components(inter, "Categoria não encontrada."), ephemeral=True)
+            return await inter.response.send_modal(EditCategoryModal(self, ticket_id, category_id, cat))
 
-            def VerificarPermissão():
-                with open("Database/Server/cargos.json") as f:
-                    cargos = json.load(f)
+        if cid.startswith("PermissoesCategoria_"):
+            if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+                return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+            parts = cid.split("_")
+            if len(parts) < 3:
+                return
+            ticket_id = parts[1]
+            category_id = parts[2]
+            await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Carregando..."))
+            panel = await self.build_category_permissions_panel(inter, ticket_id, category_id)
+            return await inter.edit_original_message(content=None, embeds=None, components=panel)
 
-                suporte_cargo_id = cargos.get("suporte", None)
-                
-                if suporte_cargo_id is None:
-                    return False
+        if cid.startswith("ClearCatAllowed_"):
+            parts = cid.split("_")
+            if len(parts) < 3:
+                return
+            return await self.clear_category_allowed_roles(inter, parts[1], parts[2])
 
-                for role in inter.user.roles:
-                    if str(role.id) == str(suporte_cargo_id):
-                        return True
+        if cid.startswith("ClearCatMentions_"):
+            parts = cid.split("_")
+            if len(parts) < 3:
+                return
+            return await self.clear_category_mention_roles(inter, parts[1], parts[2])
 
-                return False
+        if cid.startswith("ApagarCategoria_"):
+            if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+                return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+            parts = cid.split("_")
+            if len(parts) < 3:
+                return
+            return await self.delete_category(inter, parts[1], parts[2])
 
-            if VerificarPermissão() == False:
-                return await inter.response.send_message(
-                    components=_error_components(inter, "Faltam permissões."),
-                    ephemeral=True,
-                )
-             
-            await inter.response.send_message(
-                components=_loading_components(inter, "Aguarde um momento"),
-                ephemeral=True,
-            )
-            try:
-                user = inter.guild.get_member(int(ticket["server"]["userID"]))
-                if not user:
-                    userMention = "`Não encontrado`"
-                else:
-                    userMention = user.mention
-            except:
-                userMention = "`Não encontrado`"
+        if cid.startswith("ApagarTicket_"):
+            if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+                return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+            ticket_id = cid.split("_", 1)[1]
+            return await self.request_delete_ticket(inter, ticket_id)
 
-            def ObterUser():
-                return [
-                    ui.Container(
-                        _section_with_thumb(
-                            f"{apagar} **Ticket Fechado**\n"  # noqa: F403
-                            "-# Seu ticket foi fechado por um moderador.",
-                            inter,
-                        ),
-                        accent_colour=disnake.Colour(0xED4245),
-                    )
-                ]
+        if cid.startswith("ConfirmarApagarTicket_"):
+            ticket_id = cid.split("_", 1)[1]
+            return await self.confirm_delete_ticket(inter, ticket_id)
 
-            def ObterLogs():
-                body = (
-                    f"{users} **Usuário:** {userMention}\n"  # noqa: F403
-                    f"{config2} **Moderador:** {inter.user.mention}"  # noqa: F403
-                )
-                return [
-                    ui.Container(
-                        _section_with_thumb(
-                            f"{apagar} **Ticket Fechado**\n"  # noqa: F403
-                            "-# Um ticket foi fechado por um moderador.",
-                            inter,
-                        ),
-                        ui.Separator(),
-                        ui.TextDisplay(body),
-                        accent_colour=disnake.Colour(0xED4245),
-                    )
-                ]
+        if cid.startswith("PreviewTicket_"):
+            ticket_id = cid.split("_", 1)[1]
+            return await self.preview_ticket_panel(inter, ticket_id)
 
-            try:
-                await inter.channel.delete()
-            except:
-                pass
-        
-            components = ObterUser()
-            if userMention != "`Não encontrado`":
-                await user.send(components=components)
-            
-            with open("Database/Server/canais.json") as f:
-                canais = json.load(f)
-                logs = canais["tickets"]
-            
-            try:
-                if logs:
-                    channel = inter.guild.get_channel(int(logs))
-                    components = ObterLogs()
-                    await channel.send(components=components)
-            except: pass
+        if cid.startswith("EnviarTicket_"):
+            if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+                return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+            ticket_id = cid.split("_", 1)[1]
+            return await inter.response.send_message(components=self.build_send_prompt(inter, ticket_id), ephemeral=True)
 
-            try:
-                with open("Database/Tickets/ticketsAbertos.json") as f:
-                    db = json.load(f)
-                    del db[ticketID]
-                    
-                with open("Database/Tickets/ticketsAbertos.json", "w") as f:
-                    json.dump(db, f, indent=4)
-            except:
-                pass
+        if cid.startswith("SincronizarTicket_"):
+            ticket_id = cid.split("_", 1)[1]
+            return await self.sync_ticket_panels(inter, ticket_id)
+
+        if cid.startswith("AbrirTicketCategoria_"):
+            parts = cid.split("_")
+            if len(parts) < 3:
+                return
+            ticket_id = parts[1]
+            category_id = parts[2]
+            return await self.open_ticket_interaction(inter, ticket_id, category_id)
+
+        if cid.startswith("TicketLembrar_"):
+            open_id = cid.split("_", 1)[1]
+            return await self.remind_user(inter, open_id)
+
+        if cid.startswith("TicketAssumir_"):
+            open_id = cid.split("_", 1)[1]
+            return await self.claim_ticket(inter, open_id)
+
+        if cid.startswith("TicketFechar_"):
+            open_id = cid.split("_", 1)[1]
+            return await inter.response.send_modal(CloseTicketModal(self, open_id))
+
+        if cid.startswith("LembrarUsuario_"):
+            open_id = cid.split("_", 1)[1]
+            return await self.remind_user(inter, open_id)
+
+        if cid.startswith("ApagarTicketAberto_"):
+            open_id = cid.split("_", 1)[1]
+            return await inter.response.send_modal(CloseTicketModal(self, open_id))
 
     @commands.Cog.listener("on_dropdown")
-    async def TicketDropdownListener(self, inter: disnake.MessageInteraction):
-        if inter.component.custom_id == "GerenciarTicket":
-            ticketID = inter.values[0]
-            if ticketID == "__none__":
-                return await inter.response.send_message(
-                    components=_error_components(inter, "Nenhum ticket disponível."),
-                    ephemeral=True,
-                )
+    async def on_dropdown(self, inter: disnake.MessageInteraction) -> None:
+        cid = getattr(inter.component, "custom_id", "") or ""
 
-            await inter.response.edit_message(
-                content="",
-                embeds=[],
-                components=_loading_components(inter, "Carregando informações"),
-            )
-            components = await Ticket.ObterPainel(inter, ticketID)
-            await inter.edit_original_message(content="", embeds=[], components=components)
+        if cid == "GerenciarTicket":
+            if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+                return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+            ticket_id = inter.values[0]
+            if ticket_id == "__none__":
+                return await inter.response.send_message(components=_error_components(inter, "Nenhum ticket disponível."), ephemeral=True)
+            await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Carregando..."))
+            panel = await self.build_ticket_overview(inter, ticket_id)
+            return await inter.edit_original_message(content=None, embeds=None, components=panel)
 
-        elif inter.component.custom_id.startswith("GerenciarCategoriasTicket_"):
-            ticketID = inter.component.custom_id.replace("GerenciarCategoriasTicket_", "")
-            categoriaID = inter.values[0]
-            if categoriaID == "__none__":
-                return await inter.response.send_message(
-                    components=_error_components(inter, "Nenhuma categoria disponível."),
-                    ephemeral=True,
-                )
+        if cid.startswith("GerenciarCategoriasTicket_"):
+            if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+                return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
+            ticket_id = cid.split("_", 1)[1]
+            category_id = inter.values[0]
+            if category_id == "__none__":
+                return await inter.response.send_message(components=_error_components(inter, "Nenhuma categoria disponível."), ephemeral=True)
+            await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Carregando..."))
+            panel = await self.build_category_overview(inter, ticket_id, category_id)
+            return await inter.edit_original_message(content=None, embeds=None, components=panel)
 
-            components = await Ticket.Categorias.ObterPainelCategoria(inter, ticketID, categoriaID)
-            await inter.response.edit_message(
-                content="",
-                embeds=[],
-                components=_loading_components(inter, "Carregando informações"),
-            )
-            await inter.edit_original_message(content="", embeds=[], components=components)
+        if cid.startswith("SelecionarCanalTicket_"):
+            ticket_id = cid.split("_", 1)[1]
+            try:
+                channel_id = int(inter.values[0])
+            except Exception:
+                return await inter.response.send_message(components=_error_components(inter, "Canal inválido."), ephemeral=True)
+            return await self.send_ticket_panel(inter, ticket_id, channel_id)
 
-        elif inter.component.custom_id.startswith("SelecionarCanalTicket_"):
-            ticketID = inter.component.custom_id.replace("SelecionarCanalTicket_", "")
-            await Ticket.EnviarMensagem(inter, ticketID)
+        if cid.startswith("PermStaffRoles_"):
+            ticket_id = cid.split("_", 1)[1]
+            return await self.set_staff_roles(inter, ticket_id, list(inter.values))
 
-        elif inter.component.custom_id.startswith("AbrirCategoriaDropdown_"):
-            ticketID = inter.component.custom_id.replace("AbrirCategoriaDropdown_", "")
-            categoriaID = inter.values[0]
-            if categoriaID == "__none__":
-                return await inter.response.send_message(
-                    components=_error_components(inter, "Nenhuma categoria disponível."),
-                    ephemeral=True,
-                )
-            await Abertura.AbrirTicket(inter, ticketID, categoriaID)
+        if cid.startswith("CatAllowedRoles_"):
+            parts = cid.split("_")
+            if len(parts) < 3:
+                return
+            return await self.set_category_allowed_roles(inter, parts[1], parts[2], list(inter.values))
+
+        if cid.startswith("CatMentionRoles_"):
+            parts = cid.split("_")
+            if len(parts) < 3:
+                return
+            return await self.set_category_mention_roles(inter, parts[1], parts[2], list(inter.values))
+
+        if cid.startswith("AbrirCategoriaDropdown_"):
+            ticket_id = cid.split("_", 1)[1]
+            category_id = inter.values[0]
+            if category_id == "__none__":
+                return await inter.response.send_message(components=_error_components(inter, "Nenhuma categoria disponível."), ephemeral=True)
+            return await self.open_ticket_interaction(inter, ticket_id, category_id)
 
 
-def setup(bot: commands.Bot):
-    bot.add_cog(TicketCommand(bot))
+def setup(bot: commands.Bot) -> None:
+    bot.add_cog(TicketSystem(bot))
+```0
