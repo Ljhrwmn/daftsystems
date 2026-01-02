@@ -3658,4 +3658,3 @@ class TicketSystem(commands.Cog):
 
 def setup(bot: commands.Bot) -> None:
     bot.add_cog(TicketSystem(bot))
-```0
