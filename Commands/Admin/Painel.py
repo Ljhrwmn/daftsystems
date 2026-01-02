@@ -26,7 +26,7 @@ def ObterPainelInicial():
         ],
         [
             disnake.ui.Button(style=disnake.ButtonStyle.blurple, label="Estatísticas gerais do servidor", emoji=canal, custom_id="GerenciarPainelEstatisticas", disabled=True),
-            disnake.ui.Button(style=disnake.ButtonStyle.green, label="Sistema de Giveaways", emoji="<:giveaway:1358865686813741147>", custom_id="GerenciarPainelGiveaways", disabled=True),
+            disnake.ui.Button(style=disnake.ButtonStyle.green, label="Sistema de Giveaways", emoji="<:giveaway:1358865686813741147>", custom_id="GerenciarPainelGiveaways"),
             disnake.ui.Button(label="Proteção", emoji="<:protection:1358876611595993158>", custom_id="GerenciarProtecaoServidor", disabled=True),
         ]
     ]

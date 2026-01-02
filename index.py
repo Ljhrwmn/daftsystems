@@ -51,6 +51,7 @@ bot.load_extension("Commands.Admin.Plugins.AcoesAutomaticas")
 bot.load_extension("Commands.Admin.Plugins.Vendas")
 bot.load_extension("Commands.Admin.Plugins.Carrinho")
 bot.load_extension("Commands.Admin.Plugins.ECloud")
+bot.load_extension("Commands.Admin.Plugins.Giveaways")
 bot.load_extension("Commands.Admin.Rendimentos")
 
 bot.load_extension("Functions.Config.FormasPagamento.EFIBank")
