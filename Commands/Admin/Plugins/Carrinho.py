@@ -933,6 +933,7 @@ class Carrinho():
         embed, components = ObterMensagemLogs(inter, "4", carrinhoID)
 
         arquivo = Entrega.ObterEstoque(carrinho["info"]["quantidade"], carrinho["produtoID"], carrinho["campoID"])
+        await SincronizarMensagens(inter, carrinho["produtoID"])
         try:
             success = True
             msg = await user.send(file=disnake.File(arquivo, filename="itens_comprados.txt"), embed=embed, components=components)
@@ -1164,6 +1165,7 @@ class CarrinhoExtension(commands.Cog):
         embed.add_field(name="Informações do produto", value=f"`{quantidade}x {produto["nome"]} - {campo["nome"]}`", inline=False)
         embed.add_field(name="Moderador", value=inter.user.mention, inline=True)
         arquivo = Entrega.ObterEstoque(quantidade, produto_id, campo_id)
+        await SincronizarMensagens(inter, produto_id)
         await user.send(embed=embed, files=[disnake.File(arquivo, filename="itens_recebidos.txt")])
 
         embed.description = "Um moderador entregou um produto manualmente para um usuário.\nAcompanhe os detalhes abaixo."

@@ -139,6 +139,13 @@ async def NotificarUserEstoque(inter: disnake.MessageInteraction, produtoID: str
 
 async def SincronizarMensagens(inter: disnake.MessageInteraction, produtoID: str):
     try:
+        from Commands.Admin.Plugins.Vendas import SincronizarMensagens as SincronizarMensagensV2
+        await SincronizarMensagensV2(inter, produtoID)
+        return 1
+    except Exception:
+        pass
+
+    try:
         db = ObterDatabase()
         produto = db[produtoID]
         ids = produto["ids"]
@@ -161,7 +168,7 @@ async def SincronizarMensagens(inter: disnake.MessageInteraction, produtoID: str
 
                 await msg.edit(embed=embed, components=components)
                 contagem += 1
-            except Exception as e:
+            except Exception:
                 ids.remove(id_dict)
 
         produto["ids"] = ids
@@ -172,5 +179,5 @@ async def SincronizarMensagens(inter: disnake.MessageInteraction, produtoID: str
 
         return contagem
 
-    except:
+    except Exception:
         return None

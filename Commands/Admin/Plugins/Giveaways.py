@@ -1530,6 +1530,18 @@ class GiveawaysCommand(commands.Cog):
         except Exception:
             pass
 
+    async def _flash_success(self, inter: disnake.MessageInteraction, text: str, back_components) -> None:
+        if inter.response.is_done():
+            await inter.edit_original_message(content="", embeds=[], components=_success_components(inter, text))
+        else:
+            await inter.response.edit_message(content="", embeds=[], components=_success_components(inter, text))
+        await asyncio.sleep(2)
+        try:
+            components = back_components() if callable(back_components) else back_components
+            await inter.edit_original_message(content="", embeds=[], components=components)
+        except Exception:
+            pass
+
     async def _finalize_giveaway(self, giveaway_id: str, *, reason: str = "timer") -> None:
         async with self._lock:
             giveaways = _load_giveaways()
@@ -2045,7 +2057,7 @@ class GiveawaysCommand(commands.Cog):
             if draft_id in drafts:
                 del drafts[draft_id]
                 _save_drafts(drafts)
-            await inter.response.edit_message(components=_success_components(inter, "Rascunho removido."))
+            await self._flash_success(inter, "Rascunho removido.", lambda: ObterPainelListaRascunhos(inter))
             return
 
         if cid.startswith("GW_DRAFT_START_"):

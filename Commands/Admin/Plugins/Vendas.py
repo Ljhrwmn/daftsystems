@@ -1955,7 +1955,7 @@ class Cupom:
 
 async def SincronizarMensagens(inter_or_ctx: Any, produtoID: str) -> None:
     """
-    Atualiza as mensagens de venda registradas em produto['ids'] com o novo layout (components v2).
+    Atualiza as mensagens de venda registradas em produto['ids'] com o painel da loja (components v2).
     Também remove qualquer embed antigo da mensagem (embeds=[]).
     """
     db = ObterDatabase()
@@ -1972,7 +1972,7 @@ async def SincronizarMensagens(inter_or_ctx: Any, produtoID: str) -> None:
     if not bot or not guild:
         return
 
-    components = GerarPainelProduto(guild, produtoID)
+    components = ObterPainelLojaProduto(inter_or_ctx, produtoID)
 
     changed = False
     for entry in list(ids_list):
@@ -2162,6 +2162,127 @@ def ObterPainelLojaProduto(inter: disnake.MessageInteraction, produtoID: str) ->
         ui.Container(
             *children,
             accent_colour=accent,
+        )
+    ]
+
+
+def _build_loja_item_panel(inter: disnake.MessageInteraction, produtoID: str, campoID: str) -> List[ui.UIComponent]:
+    produto = ObterProduto(produtoID)
+    campo = ObterCampo(produtoID, campoID)
+    if not produto or not campo:
+        return _error_components(inter, "Item não encontrado.")
+
+    estoque = campo.get("estoque", []) if isinstance(campo.get("estoque", []), list) else []
+    preco = str(campo.get("preco", "0.00"))
+    nome = str(campo.get("nome", "Item"))
+
+    body = (
+        f"**{nome}**\n"
+        f"-# Preço: `R${preco}`\n"
+        f"-# Estoque: `{len(estoque)}`\n\n"
+        f"**Descrição**\n{_format_optional_text(campo.get('desc',''), 'Sem descrição')}"
+    )
+
+    actions: List[ui.Button] = []
+    if len(estoque) == 0:
+        actions.append(
+            ui.Button(
+                style=disnake.ButtonStyle.secondary,
+                label="Alertar reposição",
+                emoji=sino,  # noqa: F403
+                custom_id=f"LojaAlertar_{produtoID}_{campoID}",
+            )
+        )
+    else:
+        actions.append(
+            ui.Button(
+                style=disnake.ButtonStyle.success,
+                label="Comprar",
+                emoji=arrow,  # noqa: F403
+                custom_id=f"LojaComprar_{produtoID}_{campoID}",
+            )
+        )
+
+    actions.append(
+        ui.Button(
+            style=disnake.ButtonStyle.secondary,
+            label="Instruções",
+            emoji=attach,  # noqa: F403
+            custom_id=f"LojaInstrucoes_{produtoID}",
+        )
+    )
+    actions.append(
+        ui.Button(
+            style=disnake.ButtonStyle.secondary,
+            label="Atualizar",
+            emoji=reload,  # noqa: F403
+            custom_id=f"LojaDetalhe_{produtoID}_{campoID}",
+        )
+    )
+    actions.append(
+        ui.Button(
+            style=disnake.ButtonStyle.secondary,
+            label="Fechar",
+            emoji=voltar,  # noqa: F403
+            custom_id="LojaFechar",
+        )
+    )
+
+    return [
+        ui.Container(
+            _section_with_optional_thumb(body, inter),
+            ui.Separator(),
+            ui.ActionRow(*actions),
+            accent_colour=_product_colour(produto, _brand_accent(inter)),
+        )
+    ]
+
+
+def _build_loja_confirm_panel(inter: disnake.MessageInteraction, produtoID: str, campoID: str) -> List[ui.UIComponent]:
+    produto = ObterProduto(produtoID)
+    campo = ObterCampo(produtoID, campoID)
+    if not produto or not campo:
+        return _error_components(inter, "Item não encontrado.")
+
+    estoque = campo.get("estoque", []) if isinstance(campo.get("estoque", []), list) else []
+    preco = str(campo.get("preco", "0.00"))
+    nome_prod = str(produto.get("nome", "Produto"))
+    nome_campo = str(campo.get("nome", "Item"))
+
+    body = (
+        f"**Confirmar compra**\n"
+        f"-# Produto: **{nome_prod}**\n"
+        f"-# Item: **{nome_campo}**\n"
+        f"-# Preço: `R${preco}`\n"
+        f"-# Estoque atual: `{len(estoque)}`\n\n"
+        f"{carregarAnimado} Ao confirmar, o carrinho será criado no seu privado."  # noqa: F403
+    )
+
+    return [
+        ui.Container(
+            _section_with_optional_thumb(body, inter),
+            ui.Separator(),
+            ui.ActionRow(
+                ui.Button(
+                    style=disnake.ButtonStyle.success,
+                    label="Confirmar compra",
+                    emoji=arrow,  # noqa: F403
+                    custom_id=f"LojaConfirmarCompra_{produtoID}_{campoID}",
+                ),
+                ui.Button(
+                    style=disnake.ButtonStyle.secondary,
+                    label="Voltar",
+                    emoji=voltar,  # noqa: F403
+                    custom_id=f"LojaDetalhe_{produtoID}_{campoID}",
+                ),
+                ui.Button(
+                    style=disnake.ButtonStyle.secondary,
+                    label="Fechar",
+                    emoji=voltar,  # noqa: F403
+                    custom_id="LojaFechar",
+                ),
+            ),
+            accent_colour=_product_colour(produto, _brand_accent(inter)),
         )
     ]
 
@@ -2572,6 +2693,42 @@ class VendasCommand(commands.Cog):
                 ),
             )
 
+        elif cid.startswith("LojaDetalhe_"):
+            _, produtoID, campoID = cid.split("_", 2)
+            await inter.response.edit_message(
+                content="",
+                embeds=[],
+                components=_build_loja_item_panel(inter, produtoID, campoID),
+            )
+
+        elif cid.startswith("LojaComprar_"):
+            _, produtoID, campoID = cid.split("_", 2)
+            campo = ObterCampo(produtoID, campoID)
+            estoque = campo.get("estoque", []) if campo and isinstance(campo.get("estoque", []), list) else []
+            if not campo or len(estoque) == 0:
+                await inter.response.edit_message(
+                    content="",
+                    embeds=[],
+                    components=_build_loja_item_panel(inter, produtoID, campoID),
+                )
+                return
+            await inter.response.edit_message(
+                content="",
+                embeds=[],
+                components=_build_loja_confirm_panel(inter, produtoID, campoID),
+            )
+
+        elif cid.startswith("LojaConfirmarCompra_"):
+            _, produtoID, campoID = cid.split("_", 2)
+            campo = ObterCampo(produtoID, campoID)
+            estoque = campo.get("estoque", []) if campo and isinstance(campo.get("estoque", []), list) else []
+            if not campo or len(estoque) == 0:
+                return await inter.response.send_message(
+                    f"{negativo} Sem estoque disponivel no momento.", ephemeral=True  # noqa: F403
+                )
+            from Commands.Admin.Plugins.Carrinho import Carrinho as CarrinhoFlow
+            await CarrinhoFlow.CriarCarrinho(inter, produtoID, campoID)
+
         elif cid.startswith("LojaInstrucoes_"):
             produtoID = cid.replace("LojaInstrucoes_", "")
             cfg = _get_vendas_config()
@@ -2692,72 +2849,8 @@ class VendasCommand(commands.Cog):
                 return await inter.response.send_message(f"{negativo} Nenhum item disponível.", ephemeral=True)  # noqa: F403
 
             produtoID2, campoID = value.split(":", 1)
-            produto = ObterProduto(produtoID2)
-            campo = ObterCampo(produtoID2, campoID)
-            if not produto or not campo:
-                return await inter.response.send_message(f"{negativo} Item não encontrado.", ephemeral=True)  # noqa: F403
-
-            estoque = campo.get("estoque", []) if isinstance(campo.get("estoque", []), list) else []
-            preco = str(campo.get("preco", "0.00"))
-            nome = str(campo.get("nome", "Item"))
-
-            body = (
-                f"**{nome}**\n"
-                f"-# Preço: `R${preco}`\n"
-                f"-# Estoque: `{len(estoque)}`\n\n"
-                f"**Descrição**\n{_format_optional_text(campo.get('desc',''), 'Sem descrição')}"
-            )
-
-            actions: List[ui.Button] = []
-            if len(estoque) == 0:
-                actions.append(
-                    ui.Button(
-                        style=disnake.ButtonStyle.secondary,
-                        label="Alertar reposição",
-                        emoji=bell,  # noqa: F403
-                        custom_id=f"LojaAlertar_{produtoID2}_{campoID}",
-                    )
-                )
-            else:
-                actions.append(
-                    ui.Button(
-                        style=disnake.ButtonStyle.success,
-                        label="Comprar",
-                        emoji=arrow,  # noqa: F403
-                        custom_id=f"LojaComprar_{produtoID2}_{campoID}",
-                        disabled=True,
-                    )
-                )
-
-            actions.append(
-                ui.Button(
-                    style=disnake.ButtonStyle.secondary,
-                    label="Instruções",
-                    emoji=attach,  # noqa: F403
-                    custom_id=f"LojaInstrucoes_{produtoID2}",
-                )
-            )
-            actions.append(
-                ui.Button(
-                    style=disnake.ButtonStyle.secondary,
-                    label="Fechar",
-                    emoji=voltar,  # noqa: F403
-                    custom_id="LojaFechar",
-                )
-            )
-
-            await inter.response.send_message(
-                components=[
-                    ui.Container(
-                        _section_with_optional_thumb(body, inter),
-                        ui.Separator(),
-                        ui.ActionRow(*actions),
-                        accent_colour=_product_colour(produto, _brand_accent(inter)),
-                    )
-                ],
-                ephemeral=True,
-            )
-
+            components = _build_loja_item_panel(inter, produtoID2, campoID)
+            await inter.response.send_message(components=components, ephemeral=True)
 
 def setup(bot: commands.Bot):
     bot.add_cog(VendasCommand(bot))
