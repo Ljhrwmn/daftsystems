@@ -6,6 +6,8 @@ from typing import List
 from Functions.CarregarEmojis import *  # noqa: F403
 from Functions.VerificarPerms import *  # noqa: F403
 
+_PANEL_IMAGE_URL = "https://cdn.discordapp.com/attachments/1456387615820484709/1456604654392709120/prompt_create_2k_202601020806.jpg?ex=6958f84c&is=6957a6cc&hm=1d436d821119c0e4892b4ff32a4a21ba67b0e01ef21c2a8798775bbcb477b2f8"
+
 
 def _panel_accent() -> disnake.Colour:
     return disnake.Colour(0x5865F2)
@@ -37,109 +39,86 @@ def _section_with_thumb(text: str, inter_or_guild: object) -> ui.UIComponent:
 
 
 def _loading_components(inter_or_guild: object, text: str) -> List[ui.UIComponent]:
-    return [
-        ui.Container(
-            _section_with_thumb(f"{carregarAnimado} **{text}**", inter_or_guild),  # noqa: F403
-            accent_colour=_panel_accent(),
-        )
-    ]
+    return [ui.TextDisplay(f"{carregarAnimado} **{text}**")]  # noqa: F403
 
 
 def ObterPainelInicial(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
-    guild_name = inter.guild.name if inter.guild else "Servidor"
-
-    header = (
-        "**Painel Administrativo**\n"
-        f"-# Bem-vindo, **{inter.user.name}**.\n"
-        "-# Selecione um módulo para gerenciar as funcionalidades."
-    )
-    stats = (
-        f"{config2} **Status:** `Online`\n"  # noqa: F403
-        f"{canal} **Servidor:** `{guild_name}`"  # noqa: F403
-    )
-
     return [
-        ui.Container(
-            _section_with_thumb(header, inter),
-            ui.Separator(),
-            ui.TextDisplay(stats),
-            ui.Separator(),
-            ui.ActionRow(
-                ui.Button(
-                    style=disnake.ButtonStyle.primary,
-                    label="Sua Loja",
-                    emoji=casa,  # noqa: F403
-                    custom_id="GerenciarPainelVendas",
-                ),
-                ui.Button(
-                    style=disnake.ButtonStyle.primary,
-                    label="Ticket",
-                    emoji=ticket,  # noqa: F403
-                    custom_id="GerenciarPainelTicket",
-                ),
-                ui.Button(
-                    style=disnake.ButtonStyle.primary,
-                    label="Boas Vindas",
-                    emoji=sino,  # noqa: F403
-                    custom_id="GerenciarPainelBoasVindas",
-                ),
-                ui.Button(
-                    style=disnake.ButtonStyle.secondary,
-                    label="Ações Automáticas",
-                    emoji=reload,  # noqa: F403
-                    custom_id="GerenciarAcoesAutomaticas",
-                ),
+        ui.MediaGallery(disnake.MediaGalleryItem(_PANEL_IMAGE_URL)),
+        ui.ActionRow(
+            ui.Button(
+                style=disnake.ButtonStyle.primary,
+                label="Sua Loja",
+                emoji=casa,  # noqa: F403
+                custom_id="GerenciarPainelVendas",
             ),
-            ui.ActionRow(
-                ui.Button(
-                    style=disnake.ButtonStyle.primary,
-                    label="Personalização",
-                    emoji=wand,  # noqa: F403
-                    custom_id="GerenciarPainelPersonalizar",
-                ),
-                ui.Button(
-                    style=disnake.ButtonStyle.primary,
-                    label="Meu eCloud",
-                    emoji=cloud,  # noqa: F403
-                    custom_id="GerenciarPainelECloud",
-                ),
-                ui.Button(
-                    style=disnake.ButtonStyle.success,
-                    label="Rendimento",
-                    emoji=carteira,  # noqa: F403
-                    custom_id="GerenciarPainelRendimento",
-                ),
-                ui.Button(
-                    style=disnake.ButtonStyle.secondary,
-                    label="Definições",
-                    emoji=config2,  # noqa: F403
-                    custom_id="GerenciarPainelConfigurar",
-                ),
+            ui.Button(
+                style=disnake.ButtonStyle.primary,
+                label="Ticket",
+                emoji=ticket,  # noqa: F403
+                custom_id="GerenciarPainelTicket",
             ),
-            ui.ActionRow(
-                ui.Button(
-                    style=disnake.ButtonStyle.primary,
-                    label="Estatísticas gerais do servidor",
-                    emoji=canal,  # noqa: F403
-                    custom_id="GerenciarPainelEstatisticas",
-                    disabled=True,
-                ),
-                ui.Button(
-                    style=disnake.ButtonStyle.success,
-                    label="Sistema de Giveaways",
-                    emoji="<:giveaway:1358865686813741147>",
-                    custom_id="GerenciarPainelGiveaways",
-                ),
-                ui.Button(
-                    style=disnake.ButtonStyle.secondary,
-                    label="Proteção",
-                    emoji="<:protection:1358876611595993158>",
-                    custom_id="GerenciarProtecaoServidor",
-                    disabled=True,
-                ),
+            ui.Button(
+                style=disnake.ButtonStyle.primary,
+                label="Boas Vindas",
+                emoji=sino,  # noqa: F403
+                custom_id="GerenciarPainelBoasVindas",
             ),
-            accent_colour=_panel_accent(),
-        )
+            ui.Button(
+                style=disnake.ButtonStyle.secondary,
+                label="Ações Automáticas",
+                emoji=reload,  # noqa: F403
+                custom_id="GerenciarAcoesAutomaticas",
+            ),
+        ),
+        ui.ActionRow(
+            ui.Button(
+                style=disnake.ButtonStyle.primary,
+                label="Personalização",
+                emoji=wand,  # noqa: F403
+                custom_id="GerenciarPainelPersonalizar",
+            ),
+            ui.Button(
+                style=disnake.ButtonStyle.primary,
+                label="Meu eCloud",
+                emoji=cloud,  # noqa: F403
+                custom_id="GerenciarPainelECloud",
+            ),
+            ui.Button(
+                style=disnake.ButtonStyle.success,
+                label="Rendimento",
+                emoji=carteira,  # noqa: F403
+                custom_id="GerenciarPainelRendimento",
+            ),
+            ui.Button(
+                style=disnake.ButtonStyle.secondary,
+                label="Definições",
+                emoji=config2,  # noqa: F403
+                custom_id="GerenciarPainelConfigurar",
+            ),
+        ),
+        ui.ActionRow(
+            ui.Button(
+                style=disnake.ButtonStyle.primary,
+                label="Estatísticas gerais do servidor",
+                emoji=canal,  # noqa: F403
+                custom_id="GerenciarPainelEstatisticas",
+                disabled=True,
+            ),
+            ui.Button(
+                style=disnake.ButtonStyle.success,
+                label="Sistema de Giveaways",
+                emoji="<:giveaway:1358865686813741147>",
+                custom_id="GerenciarPainelGiveaways",
+            ),
+            ui.Button(
+                style=disnake.ButtonStyle.secondary,
+                label="Proteção",
+                emoji="<:protection:1358876611595993158>",
+                custom_id="GerenciarProtecaoServidor",
+                disabled=True,
+            ),
+        ),
     ]
 
 class ConfigurarCommand(commands.Cog):
@@ -162,11 +141,9 @@ class ConfigurarCommand(commands.Cog):
     async def PainelListener(self, inter: disnake.MessageInteraction):
         if inter.component.custom_id == "PainelInicial":
             await inter.response.edit_message(
-                content="",
-                embed=None,
                 components=_loading_components(inter, "Carregando painel..."),
             )
-            await inter.edit_original_message(content="", embed=None, components=ObterPainelInicial(inter))
+            await inter.edit_original_message(components=ObterPainelInicial(inter))
 
 
 def setup(bot: commands.Bot):

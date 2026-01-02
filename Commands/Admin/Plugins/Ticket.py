@@ -133,7 +133,6 @@ def _loading_components(inter_or_guild: Any, text: str) -> List[ui.UIComponent]:
     return [
         ui.Container(
             _section_with_thumb(f"{carregarAnimado} **{text}**", inter_or_guild),  # noqa: F403
-            accent_colour=_COLOR_DEFAULT,
         )
     ]
 
@@ -142,7 +141,6 @@ def _success_components(inter_or_guild: Any, text: str) -> List[ui.UIComponent]:
     return [
         ui.Container(
             _section_with_thumb(f"{positivo} **{text}**", inter_or_guild),  # noqa: F403
-            accent_colour=_COLOR_SUCCESS,
         )
     ]
 
@@ -152,7 +150,6 @@ def _warn_components(inter_or_guild: Any, text: str) -> List[ui.UIComponent]:
     return [
         ui.Container(
             _section_with_thumb(f"{emoji_warn} **{text}**", inter_or_guild),
-            accent_colour=_COLOR_WARN,
         )
     ]
 
@@ -161,7 +158,6 @@ def _error_components(inter_or_guild: Any, text: str) -> List[ui.UIComponent]:
     return [
         ui.Container(
             _section_with_thumb(f"{negativo} **{text}**", inter_or_guild),  # noqa: F403
-            accent_colour=_COLOR_ERROR,
         )
     ]
 
@@ -172,7 +168,6 @@ def _success_link_components(inter_or_guild: Any, text: str, *, url: str, label:
             _section_with_thumb(f"{positivo} **{text}**", inter_or_guild),  # noqa: F403
             ui.Separator(),
             ui.ActionRow(ui.Button(label=label, url=url, emoji=arrow)),  # noqa: F403
-            accent_colour=_COLOR_SUCCESS,
         )
     ]
 
@@ -1589,7 +1584,6 @@ class TicketSystem(commands.Cog):
                         style=disnake.ButtonStyle.secondary,
                     ),
                 ),
-                accent_colour=_COLOR_ERROR,
             )
         ]
         await _v2_edit_response(inter, panel)
@@ -1769,7 +1763,6 @@ class TicketSystem(commands.Cog):
         return [
             ui.Container(
                 *components_body,
-                accent_colour=_panel_accent(hex_color),
             )
         ]
 
@@ -1830,7 +1823,6 @@ class TicketSystem(commands.Cog):
                 ui.Button(label="Recarregar abertos", emoji=reload, custom_id="RecarregarPainelTickets", style=disnake.ButtonStyle.secondary),  # noqa: F403
                 ui.Button(label="Voltar", emoji=voltar, custom_id="PainelInicial", style=disnake.ButtonStyle.secondary),  # noqa: F403
             ),
-            accent_colour=_COLOR_DEFAULT,
         )
     ]
 
@@ -1890,7 +1882,7 @@ class TicketSystem(commands.Cog):
             children.insert(1, ui.MediaGallery(disnake.MediaGalleryItem(banner_url)))
             children.insert(2, ui.Separator())
 
-        return [ui.Container(*children, accent_colour=_panel_accent(hex_color))]
+        return [ui.Container(*children)]
 
     async def build_ticket_config_panel(self, inter: disnake.MessageInteraction, ticket_id: str) -> List[ui.UIComponent]:
         ticket_data = await self._get_ticket(ticket_id)
@@ -1936,7 +1928,6 @@ class TicketSystem(commands.Cog):
                 ui.ActionRow(
                     ui.Button(label="Voltar", emoji=voltar, custom_id=f"GerenciarTicket_{ticket_id}", style=disnake.ButtonStyle.secondary),  # noqa: F403
                 ),
-                accent_colour=_panel_accent(ticket_data.get("embed", {}).get("hex")),
             )
         ]
 
@@ -1980,7 +1971,6 @@ class TicketSystem(commands.Cog):
                         style=disnake.ButtonStyle.secondary,
                     ),
                 ),
-                accent_colour=_COLOR_DEFAULT,
             )
         ]
 
@@ -2035,7 +2025,6 @@ class TicketSystem(commands.Cog):
                     ui.Button(label="Auto-close aviso", emoji=clock, custom_id=f"EditarMsgAutoClose_{ticket_id}", style=disnake.ButtonStyle.secondary),  # noqa: F403
                     ui.Button(label="Voltar", emoji=voltar, custom_id=f"ConfigTicket_{ticket_id}", style=disnake.ButtonStyle.secondary),  # noqa: F403
                 ),
-                accent_colour=_panel_accent(ticket_data.get("embed", {}).get("hex")),
             )
         ]
 
@@ -2092,7 +2081,6 @@ class TicketSystem(commands.Cog):
                         style=disnake.ButtonStyle.secondary,
                     ),
                 ),
-                accent_colour=_panel_accent(ticket_data.get("embed", {}).get("hex")),
             )
         ]
 
@@ -2206,7 +2194,6 @@ class TicketSystem(commands.Cog):
                     ui.Button(label="Criar categoria", emoji=mais2, custom_id=f"CriarCategoria_{ticket_id}", style=disnake.ButtonStyle.success),  # noqa: F403
                     ui.Button(label="Voltar", emoji=voltar, custom_id=f"GerenciarTicket_{ticket_id}", style=disnake.ButtonStyle.secondary),  # noqa: F403
                 ),
-                accent_colour=_panel_accent(ticket_data.get("embed", {}).get("hex")),
             )
         ]
 
@@ -2253,7 +2240,6 @@ class TicketSystem(commands.Cog):
                 ui.ActionRow(
                     ui.Button(label="Voltar", emoji=voltar, custom_id=f"CategoriasTicket_{ticket_id}", style=disnake.ButtonStyle.secondary),  # noqa: F403
                 ),
-                accent_colour=_panel_accent(ticket_data.get("embed", {}).get("hex")),
             )
         ]
 
@@ -2322,7 +2308,6 @@ class TicketSystem(commands.Cog):
                         style=disnake.ButtonStyle.secondary,
                     ),
                 ),
-                accent_colour=_panel_accent(ticket_data.get("embed", {}).get("hex")),
             )
         ]
 
@@ -2388,7 +2373,6 @@ class TicketSystem(commands.Cog):
                 ),
                 ui.Separator(),
                 ui.ActionRow(dropdown),
-                accent_colour=_COLOR_DEFAULT,
             )
         ]
 
@@ -2745,7 +2729,7 @@ class TicketSystem(commands.Cog):
             parts.append(ui.Separator())
             parts.append(ui.ActionRow(ui.Button(label="Acessar", url=url, emoji=arrow)))  # noqa: F403
 
-        components = [ui.Container(*parts, accent_colour=_COLOR_WARN)]
+        components = [ui.Container(*parts)]
         try:
             await log_channel.send(components=components, allowed_mentions=disnake.AllowedMentions(users=True, roles=True, everyone=False))
         except Exception:
@@ -2806,7 +2790,7 @@ class TicketSystem(commands.Cog):
             )
         )
 
-        return [ui.Container(*parts, accent_colour=_panel_accent(hex_color))]
+        return [ui.Container(*parts)]
 
     def _resolve_guild_from_record(self, record: Dict[str, Any]) -> Optional[disnake.Guild]:
         gid = _as_int(record.get("guild_id"))
@@ -2906,7 +2890,7 @@ class TicketSystem(commands.Cog):
         if url:
             parts.append(ui.Separator())
             parts.append(ui.ActionRow(ui.Button(label="Acessar ticket", url=url, emoji=arrow)))  # noqa: F403
-        components = [ui.Container(*parts, accent_colour=_panel_accent(ticket.get("embed", {}).get("hex")))]
+        components = [ui.Container(*parts)]
         try:
             await member.send(components=components, allowed_mentions=disnake.AllowedMentions(users=True, roles=False, everyone=False))
         except Exception:
@@ -3063,7 +3047,6 @@ class TicketSystem(commands.Cog):
                 notice = [
                     ui.Container(
                         _section_with_thumb(f"{apagar} **Ticket fechado**\n-# {values.get('fechado_por')} • Motivo: `{reason}`", guild),  # noqa: F403
-                        accent_colour=_COLOR_ERROR,
                     )
                 ]
                 await channel.send(components=notice, allowed_mentions=disnake.AllowedMentions(users=True, roles=True, everyone=False))
@@ -3091,7 +3074,7 @@ class TicketSystem(commands.Cog):
             parts.append(ui.Separator())
             parts.append(ui.ActionRow(ui.Button(label="Abrir contexto", url=url, emoji=arrow)))  # noqa: F403
 
-        components = [ui.Container(*parts, accent_colour=_COLOR_ERROR)]
+        components = [ui.Container(*parts)]
         try:
             await user.send(components=components, allowed_mentions=disnake.AllowedMentions(users=True, roles=False, everyone=False))
         except Exception:
@@ -3139,7 +3122,7 @@ class TicketSystem(commands.Cog):
         if url:
             parts.append(ui.Separator())
             parts.append(ui.ActionRow(ui.Button(label="Abrir contexto", url=url, emoji=arrow)))  # noqa: F403
-        components = [ui.Container(*parts, accent_colour=_COLOR_ERROR)]
+        components = [ui.Container(*parts)]
         try:
             await log_channel.send(components=components, allowed_mentions=disnake.AllowedMentions(users=True, roles=True, everyone=False))
         except Exception:
@@ -3249,7 +3232,7 @@ class TicketSystem(commands.Cog):
         if url:
             parts.append(ui.Separator())
             parts.append(ui.ActionRow(ui.Button(label="Abrir ticket", url=url, emoji=arrow)))  # noqa: F403
-        components = [ui.Container(*parts, accent_colour=_COLOR_WARN)]
+        components = [ui.Container(*parts)]
 
         channel = await self._resolve_channel(guild, int(record["channel_id"]))
         mention_line = user.mention if user else f"<@{int(record['user_id'])}>"

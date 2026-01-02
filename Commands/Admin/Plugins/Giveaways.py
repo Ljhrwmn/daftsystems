@@ -375,7 +375,6 @@ def _loading_components(inter_or_guild: Any, text: str) -> List[ui.UIComponent]:
     return [
         ui.Container(
             _section_with_thumb(f"{carregarAnimado} **{text}**", inter_or_guild),  # noqa: F403
-            accent_colour=_brand_accent(inter_or_guild),
         )
     ]
 
@@ -384,7 +383,6 @@ def _error_components(inter_or_guild: Any, text: str) -> List[ui.UIComponent]:
     return [
         ui.Container(
             _section_with_thumb(f"{negativo} **{text}**", inter_or_guild),  # noqa: F403
-            accent_colour=disnake.Colour(0xED4245),
         )
     ]
 
@@ -402,7 +400,6 @@ def _error_with_back(inter_or_guild: Any, text: str, back_custom_id: str) -> Lis
                     custom_id=back_custom_id,
                 )
             ),
-            accent_colour=disnake.Colour(0xED4245),
         )
     ]
 
@@ -411,7 +408,6 @@ def _success_components(inter_or_guild: Any, text: str) -> List[ui.UIComponent]:
     return [
         ui.Container(
             _section_with_thumb(f"{positivo} **{text}**", inter_or_guild),  # noqa: F403
-            accent_colour=disnake.Colour(0x57F287),
         )
     ]
 
@@ -420,7 +416,6 @@ def _info_components(inter_or_guild: Any, text: str, accent: Optional[disnake.Co
     return [
         ui.Container(
             _section_with_thumb(text, inter_or_guild),
-            accent_colour=accent or _brand_secondary(inter_or_guild),
         )
     ]
 
@@ -454,7 +449,6 @@ def _confirm_components(
             _section_with_thumb(f"**{title}**\n{body}", inter_or_guild),
             ui.Separator(),
             ui.ActionRow(confirm_button, cancel_button),
-            accent_colour=disnake.Colour(0xFEE75C),
         )
     ]
 
@@ -541,7 +535,6 @@ def ObterPainelPrincipal(inter: disnake.MessageInteraction) -> List[ui.UICompone
             actions,
             actions2,
             footer,
-            accent_colour=_brand_accent(inter),
         )
     ]
 
@@ -579,7 +572,6 @@ def ObterPainelConfig(inter: disnake.MessageInteraction) -> List[ui.UIComponent]
             ui.Separator(),
             actions,
             actions2,
-            accent_colour=_brand_accent(inter),
         )
     ]
 
@@ -629,7 +621,6 @@ def ObterPainelLista(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
                 ui.Button(style=disnake.ButtonStyle.secondary, label="Atualizar", emoji=reload, custom_id="GW_MAIN_LIST"),  # noqa: F403
                 ui.Button(style=disnake.ButtonStyle.secondary, label="Voltar", emoji=voltar, custom_id="GW_MAIN"),  # noqa: F403
             ),
-            accent_colour=_brand_accent(inter),
         )
     ]
 
@@ -680,7 +671,6 @@ def ObterPainelListaRascunhos(inter: disnake.MessageInteraction) -> List[ui.UICo
                 ui.Button(style=disnake.ButtonStyle.secondary, label="Atualizar", emoji=reload, custom_id="GW_MAIN_DRAFTS"),  # noqa: F403
                 ui.Button(style=disnake.ButtonStyle.secondary, label="Voltar", emoji=voltar, custom_id="GW_MAIN"),  # noqa: F403
             ),
-            accent_colour=_brand_accent(inter),
         )
     ]
 
@@ -762,7 +752,7 @@ def ObterPainelDetalhe(inter: disnake.MessageInteraction, giveaway_id: str) -> L
         container_children.append(ui.Separator())
         container_children.append(row)
 
-    return [ui.Container(*container_children, accent_colour=_brand_accent(inter))]
+    return [ui.Container(*container_children)]
 
 
 # -----------------------------------------------------------------------------
@@ -834,7 +824,6 @@ def ObterPainelRascunho(inter: disnake.MessageInteraction, draft_id: str) -> Lis
             actions2,
             actions3,
             actions4,
-            accent_colour=_brand_accent(inter),
         )
     ]
 
@@ -856,7 +845,6 @@ def ObterPainelSelecionarCanalDraft(inter: disnake.MessageInteraction, draft_id:
             ui.ActionRow(
                 ui.Button(style=disnake.ButtonStyle.secondary, label="Voltar", emoji=voltar, custom_id=f"GW_DRAFT_BACK_{draft_id}")  # noqa: F403
             ),
-            accent_colour=_brand_accent(inter),
         )
     ]
 
@@ -893,7 +881,6 @@ def ObterPainelSelecionarProdutoDraft(inter: disnake.MessageInteraction, draft_i
             ui.ActionRow(
                 ui.Button(style=disnake.ButtonStyle.secondary, label="Voltar", emoji=voltar, custom_id=f"GW_DRAFT_BACK_{draft_id}")  # noqa: F403
             ),
-            accent_colour=_brand_accent(inter),
         )
     ]
 
@@ -938,7 +925,6 @@ def ObterPainelSelecionarCampoDraft(inter: disnake.MessageInteraction, draft_id:
             ui.ActionRow(
                 ui.Button(style=disnake.ButtonStyle.secondary, label="Voltar", emoji=voltar, custom_id=f"GW_DRAFT_BACK_{draft_id}")  # noqa: F403
             ),
-            accent_colour=_brand_accent(inter),
         )
     ]
 
@@ -962,7 +948,6 @@ def ObterPainelBonusRolesDraft(inter: disnake.MessageInteraction, draft_id: str)
                 ui.Button(style=disnake.ButtonStyle.secondary, label="Limpar bonus", emoji=apagar, custom_id=f"GW_DRAFT_BONUS_CLEAR_{draft_id}"),  # noqa: F403
                 ui.Button(style=disnake.ButtonStyle.secondary, label="Voltar", emoji=voltar, custom_id=f"GW_DRAFT_BACK_{draft_id}"),  # noqa: F403
             ),
-            accent_colour=_brand_accent(inter),
         )
     ]
 
@@ -984,7 +969,6 @@ def ObterPainelSelecionarCanalConfig(inter: disnake.MessageInteraction) -> List[
             ui.ActionRow(
                 ui.Button(style=disnake.ButtonStyle.secondary, label="Voltar", emoji=voltar, custom_id="GW_MAIN_CONFIG")  # noqa: F403
             ),
-            accent_colour=_brand_accent(inter),
         )
     ]
 
@@ -1048,7 +1032,7 @@ def _build_public_components(giveaway_id: str, giveaway: Dict[str, Any], inter_o
     children.append(ui.Separator())
     children.append(ui.ActionRow(join_button, info_button))
 
-    return [ui.Container(*children, accent_colour=_brand_accent(inter_or_guild))]
+    return [ui.Container(*children)]
 
 
 # =============================================================================

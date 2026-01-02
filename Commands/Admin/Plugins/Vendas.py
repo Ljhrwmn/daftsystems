@@ -190,7 +190,6 @@ def _loading_components(inter_or_guild: Any, text: str) -> List[ui.UIComponent]:
                 f"{carregarAnimado} **{text}**",  # noqa: F403
                 inter_or_guild,
             ),
-            accent_colour=_brand_accent(inter_or_guild),
         )
     ]
 
@@ -202,7 +201,6 @@ def _error_components(inter_or_guild: Any, text: str) -> List[ui.UIComponent]:
                 f"{negativo} **{text}**",  # noqa: F403
                 inter_or_guild,
             ),
-            accent_colour=disnake.Colour(0xED4245),
         )
     ]
 
@@ -214,7 +212,6 @@ def _success_components(inter_or_guild: Any, text: str) -> List[ui.UIComponent]:
                 f"{positivo} **{text}**",  # noqa: F403
                 inter_or_guild,
             ),
-            accent_colour=disnake.Colour(0x57F287),
         )
     ]
 
@@ -228,7 +225,6 @@ def _info_components(
     return [
         ui.Container(
             _section_with_optional_thumb(text, inter_or_guild),
-            accent_colour=accent or _brand_accent(inter_or_guild),
         )
     ]
 
@@ -264,7 +260,6 @@ def _confirm_components(
                     emoji=cancel_emoji or voltar,  # noqa: F403
                 ),
             ),
-            accent_colour=disnake.Colour(0xED4245),
         )
     ]
 
@@ -333,7 +328,6 @@ def ObterPainelPrincipal(inter: disnake.MessageInteraction) -> List[ui.UICompone
                     custom_id="PainelInicial",
                 ),
             ),
-            accent_colour=accent,
         )
     ]
 
@@ -463,7 +457,6 @@ def _build_produto_painel_components(
     return [
         ui.Container(
             *container_children,
-            accent_colour=accent,
         )
     ]
 
@@ -546,7 +539,6 @@ def ObterPainelGerenciarProdutos(inter: disnake.MessageInteraction) -> List[ui.U
                     custom_id="GerenciarPainelVendas",
                 ),
             ),
-            accent_colour=accent,
         )
     ]
 
@@ -618,7 +610,6 @@ def ObterPainelGerenciarCampos(inter: disnake.MessageInteraction, produtoID: str
                     custom_id=f"GerenciarProduto_{produtoID}",
                 ),
             ),
-            accent_colour=accent,
         )
     ]
 
@@ -731,7 +722,6 @@ def ObterPainelGerenciarCampo(inter: disnake.MessageInteraction, produtoID: str,
                     custom_id=f"GerenciarProduto_{produtoID}",
                 ),
             ),
-            accent_colour=accent,
         )
     ]
 
@@ -801,7 +791,6 @@ def ObterPainelGerenciarEstoque(inter: disnake.MessageInteraction, produtoID: st
                     custom_id=f"GerenciarCampo_{produtoID}_{campoID}",
                 ),
             ),
-            accent_colour=accent,
         )
     ]
 
@@ -872,7 +861,6 @@ def ObterPainelGerenciarCupons(inter: disnake.MessageInteraction, produtoID: str
                     custom_id=f"GerenciarProduto_{produtoID}",
                 ),
             ),
-            accent_colour=accent,
         )
     ]
 
@@ -946,7 +934,6 @@ def ObterPainelCupom(inter: disnake.MessageInteraction, produtoID: str, nome: st
                     custom_id=f"GerenciarCupons_{produtoID}",
                 ),
             ),
-            accent_colour=accent,
         )
     ]
 
@@ -2161,7 +2148,6 @@ def ObterPainelLojaProduto(inter: disnake.MessageInteraction, produtoID: str) ->
     return [
         ui.Container(
             *children,
-            accent_colour=accent,
         )
     ]
 
@@ -2233,7 +2219,6 @@ def _build_loja_item_panel(inter: disnake.MessageInteraction, produtoID: str, ca
             _section_with_optional_thumb(body, inter),
             ui.Separator(),
             ui.ActionRow(*actions),
-            accent_colour=_product_colour(produto, _brand_accent(inter)),
         )
     ]
 
@@ -2282,7 +2267,6 @@ def _build_loja_confirm_panel(inter: disnake.MessageInteraction, produtoID: str,
                     custom_id="LojaFechar",
                 ),
             ),
-            accent_colour=_product_colour(produto, _brand_accent(inter)),
         )
     ]
 
@@ -2558,7 +2542,6 @@ class VendasCommand(commands.Cog):
                                 custom_id=f"GerenciarCampo_{produtoID}_{campoID}",
                             )
                         ),
-                        accent_colour=accent,
                     )
                 ],
             )
@@ -2656,7 +2639,6 @@ class VendasCommand(commands.Cog):
                         ),
                         ui.Separator(),
                         ui.ActionRow(select),
-                        accent_colour=_brand_accent(inter),
                     )
                 ],
                 ephemeral=True,

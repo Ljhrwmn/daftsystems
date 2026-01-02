@@ -84,7 +84,6 @@ def _success_components(inter_or_guild: Any, text: str) -> List[ui.UIComponent]:
     return [
         ui.Container(
             _section_with_thumb(f"{positivo} **{text}**", inter_or_guild),  # noqa: F403
-            accent_colour=disnake.Colour(0x57F287),
         )
     ]
 
@@ -93,7 +92,6 @@ def _error_components(inter_or_guild: Any, text: str) -> List[ui.UIComponent]:
     return [
         ui.Container(
             _section_with_thumb(f"{negativo} **{text}**", inter_or_guild),  # noqa: F403
-            accent_colour=disnake.Colour(0xED4245),
         )
     ]
 
@@ -306,7 +304,6 @@ def GerarMensagemTicket(inter: disnake.MessageInteraction, ticketID: str) -> Lis
     return [
         ui.Container(
             *children,
-            accent_colour=_panel_accent(hex_color),
         )
     ]
 

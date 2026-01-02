@@ -2,8 +2,92 @@ import disnake
 import json
 from disnake.ext import commands
 from disnake import *
+from disnake import ui
+from typing import Any, List, Optional
 from Functions.CarregarEmojis import *
 from datetime import datetime
+
+# helpers (components v2)
+def _thumb_url(inter_or_guild: Any) -> str:
+    if isinstance(inter_or_guild, disnake.Guild):
+        guild = inter_or_guild
+        if guild.icon:
+            return guild.icon.url
+        return ""
+    guild = getattr(inter_or_guild, "guild", None)
+    if guild and getattr(guild, "icon", None):
+        return guild.icon.url
+    bot = getattr(inter_or_guild, "bot", None) or getattr(inter_or_guild, "client", None)
+    if bot and getattr(bot, "user", None):
+        return bot.user.display_avatar.url
+    user = getattr(inter_or_guild, "user", None)
+    if user and getattr(user, "display_avatar", None):
+        return user.display_avatar.url
+    return "https://cdn.discordapp.com/embed/avatars/0.png"
+
+
+def _section_with_thumb(text: str, inter_or_guild: Any) -> ui.UIComponent:
+    url = _thumb_url(inter_or_guild)
+    if url:
+        return ui.Section(ui.TextDisplay(text), accessory=ui.Thumbnail(url))
+    return ui.TextDisplay(text)
+
+
+def _loading_components(inter_or_guild: Any, text: str) -> List[ui.UIComponent]:
+    return [
+        ui.Container(
+            _section_with_thumb(f"{carregarAnimado} **{text}**", inter_or_guild),  # noqa: F403
+        )
+    ]
+
+
+async def _v2_edit_response(inter: Any, components: List[ui.UIComponent]) -> None:
+    await inter.response.edit_message(embeds=[], components=components)
+
+
+async def _v2_edit_original(inter: Any, components: List[ui.UIComponent]) -> None:
+    await inter.edit_original_message(embeds=[], components=components)
+
+
+def _status_text(enabled: bool) -> str:
+    return f"{positivo} **Habilitado**" if enabled else f"{negativo} **Desabilitado**"  # noqa: F403
+
+
+def _format_delay(delay: Optional[int]) -> str:
+    return f"{positivo} `{delay} minutos`" if delay else f"{negativo} `Nao definido`"  # noqa: F403
+
+
+def _format_channels(inter: disnake.MessageInteraction, channel_ids: List[Any]) -> str:
+    if not channel_ids:
+        return f"{negativo} `Nao definido`"  # noqa: F403
+
+    lines: List[str] = []
+    missing = 0
+    for raw in channel_ids:
+        try:
+            channel_id = int(raw)
+        except Exception:
+            continue
+        channel = inter.guild.get_channel(channel_id) if inter.guild else None
+        if channel:
+            lines.append(channel.mention)
+        else:
+            missing += 1
+    if missing:
+        lines.append(f"{negativo} `{missing} canal(is) nao encontrado(s)`")  # noqa: F403
+    return "\n".join(lines) if lines else f"{negativo} `Nenhum canal valido`"  # noqa: F403
+
+
+def _format_content(content: str) -> str:
+    content = (content or "").strip()
+    if not content:
+        return f"{negativo} `Nao definido`"  # noqa: F403
+    return f"```{content}```"
+
+
+def _format_emoji(emoji: str) -> str:
+    emoji = (emoji or "").strip()
+    return f"{negativo} `Nao definido`" if not emoji else emoji  # noqa: F403
 
 # modais para alterar
 class Modals():
@@ -33,15 +117,15 @@ class Modals():
             super().__init__(title="Configurar Limpeza", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            await inter.response.edit_message(f"{carregarAnimado} Carregando informações", embed=None, components=None)
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
             canais = inter.text_values["idscanais"]
             delay = inter.text_values["delay"]
 
             try:
                 delay = int(delay)
             except:
-                embed, components = Panels.ObterPainelLimpeza(inter)
-                await inter.edit_original_message(content=None, embed=embed, components=components)
+                components = Panels.ObterPainelMensagens(inter)
+                await _v2_edit_original(inter, components)
                 await inter.followup.send(f"{negativo} Não foi possível transformar o delay em minutos.", ephemeral=True, delete_after=3)
                 return
             
@@ -62,8 +146,8 @@ class Modals():
             with open("Database/Server/acoesauto.json", "w") as f:
                 json.dump(db, f, indent=4)
 
-            embed, components = Panels.ObterPainelLimpeza(inter)
-            await inter.edit_original_message(content=None, embed=embed, components=components)
+            components = Panels.ObterPainelLimpeza(inter)
+            await _v2_edit_original(inter, components)
 
     class AlterarMensagensModal(disnake.ui.Modal):
         def __init__(self):
@@ -99,7 +183,7 @@ class Modals():
             super().__init__(title="Configurar Mensagens Automáticas", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            await inter.response.edit_message(f"{carregarAnimado} Carregando informações", embed=None, components=None)
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
             canais = inter.text_values["idscanais"]
             delay = inter.text_values["delay"]
             content = inter.text_values["content"]
@@ -107,8 +191,8 @@ class Modals():
             try:
                 delay = int(delay) if delay else None
             except ValueError:
-                embed, components = Panels.ObterPainelLimpeza(inter)
-                await inter.edit_original_message(content=None, embed=embed, components=components)
+                components = Panels.ObterPainelMensagens(inter)
+                await _v2_edit_original(inter, components)
                 await inter.followup.send(f"{negativo} Não foi possível transformar o delay em minutos.", ephemeral=True, delete_after=3)
                 return
 
@@ -122,8 +206,8 @@ class Modals():
             with open("Database/Server/acoesauto.json", "w") as f:
                 json.dump(db, f, indent=4)
 
-            embed, components = Panels.ObterPainelMensagens(inter)
-            await inter.edit_original_message(content=None, embed=embed, components=components)
+            components = Panels.ObterPainelMensagens(inter)
+            await _v2_edit_original(inter, components)
 
     class AlterarReacaoModal(disnake.ui.Modal):
         def __init__(self):
@@ -151,7 +235,7 @@ class Modals():
             super().__init__(title="Configurar Reações Automáticas", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            await inter.response.edit_message(f"{carregarAnimado} Carregando informações", embed=None, components=None)
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
             
             canais = inter.text_values["idscanais"]
             emoji = inter.text_values["emoji"]
@@ -171,8 +255,8 @@ class Modals():
             with open("Database/Server/acoesauto.json", "w") as f:
                 json.dump(db, f, indent=4)
 
-            embed, components = Panels.ObterPainelReacoes(inter)
-            await inter.edit_original_message(content=None, embed=embed, components=components)
+            components = Panels.ObterPainelReacoes(inter)
+            await _v2_edit_original(inter, components)
 
 # para facilitar o processo
 def ObterDatabase():
@@ -181,182 +265,200 @@ def ObterDatabase():
     return db
 
 class Panels():
-    def ObterPainelRepostagem(inter: disnake.MessageInteraction):
+    @staticmethod
+    def ObterPainelInicial(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
         db = ObterDatabase()
-        repostagem = db["repostagem"]
-        sistema = repostagem["sistema"]
+        repostagem = db.get("repostagem", {})
+        limpeza = db.get("limpeza", {})
+        mensagens = db.get("mensagens", {})
+        reacoes = db.get("reacoes", {})
 
-        sistemaText = f"{positivo} ``Habilitado``" if sistema else f"{negativo} ``Desabilitado``"
-        Button = {
-            "Label": "Desabilitar" if sistema else "Habilitar",
-            "Style": disnake.ButtonStyle.red if sistema else disnake.ButtonStyle.green,
-        }
+        enabled = 0
+        for entry in (repostagem, limpeza, mensagens, reacoes):
+            if isinstance(entry, dict) and entry.get("sistema"):
+                enabled += 1
 
-        embed = disnake.Embed(
-            title="Repostagem | Ações Automáticas",
-            description=f"""
-    Seu EBot vai repostar seus produtos periodicamente (a cada 3 horas), apagando a mensagem antiga e enviando-a novamente, para evitar denúncias nas mensagens.
-    **Observação:** O sistema ajustará automaticamente o intervalo e a frequência dos reposts, considerando o fluxo de interações e a quantidade de produtos postados.
-        """,
-            timestamp=datetime.now(),
-            color=disnake.Color(0x00FFFF)
+        header = "**Acoes Automaticas**\n-# Configure automacoes do servidor e monitore os modulos ativos."
+        summary = (
+            f"{config2} **Sistemas ativos:** `{enabled}/4`\n"  # noqa: F403
+            f"{reload} **Repostagem:** {_status_text(bool(repostagem.get('sistema', False)))}\n"  # noqa: F403
+            f"{apagar} **Limpeza:** {_status_text(bool(limpeza.get('sistema', False)))}\n"  # noqa: F403
+            f"{mensagem} **Mensagens:** {_status_text(bool(mensagens.get('sistema', False)))}\n"  # noqa: F403
+            f"{cloud} **Reacoes:** {_status_text(bool(reacoes.get('sistema', False)))}"  # noqa: F403
         )
-        embed.set_footer(text=inter.guild.name, icon_url=inter.guild.icon)
-        embed.add_field(name="Sistema", value=sistemaText)
 
-        components = [
-            disnake.ui.Button(label=Button["Label"], style=Button["Style"], emoji=reload, custom_id="AtivarDesativarSistemaAcoesAuto_repostagem"),
-            disnake.ui.Button(label="Voltar", emoji=voltar, custom_id="GerenciarAcoesAutomaticas"),
+        return [
+            ui.Container(
+                _section_with_thumb(header, inter),
+                ui.Separator(),
+                ui.TextDisplay(summary),
+                ui.Separator(),
+                ui.ActionRow(
+                    ui.Button(style=disnake.ButtonStyle.primary, label="Repostagem", emoji=reload, custom_id="AcessarRepostagemAcoesAuto"),
+                    ui.Button(style=disnake.ButtonStyle.primary, label="Limpeza", emoji=apagar, custom_id="AcessarLimpezaAcoesAuto"),
+                    ui.Button(style=disnake.ButtonStyle.primary, label="Mensagens", emoji=mensagem, custom_id="AcessarMensagensAcoesAuto"),
+                    ui.Button(style=disnake.ButtonStyle.primary, label="Reacoes", emoji=cloud, custom_id="AcessarReacoesAcoesAuto"),
+                ),
+                ui.ActionRow(
+                    ui.Button(label="Voltar", emoji=voltar, custom_id="PainelInicial", style=disnake.ButtonStyle.secondary),
+                ),
+            )
         ]
 
-        return embed, components
-
-    def ObterPainelLimpeza(inter: disnake.MessageInteraction):
+    @staticmethod
+    def ObterPainelRepostagem(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
         db = ObterDatabase()
-        limpeza = db["limpeza"]
-        sistema = limpeza["sistema"]
-        canal = limpeza["canal"]
-        delay = limpeza["delay"]
+        repostagem = db.get("repostagem", {})
+        sistema = bool(repostagem.get("sistema")) if isinstance(repostagem, dict) else False
 
-        if canal:
-            canais_formatados = ""
-            for canal_id in canal:
-                channel = inter.guild.get_channel(int(canal_id))
-                if channel:
-                    canais_formatados += f"{channel.mention}\n"
-                else:
-                    canais_formatados += f"{negativo} ``Canal não encontrado``\n"
-        else:
-            canais_formatados = f"{negativo} ``Não definido``"
+        status = _status_text(sistema)
+        button_label = "Desabilitar" if sistema else "Habilitar"
+        button_style = disnake.ButtonStyle.danger if sistema else disnake.ButtonStyle.success
 
-        if delay: delay = f"{positivo} ``{delay} minutos``"
-        else: delay = f"{negativo} ``Não definido``"
-
-        sistemaText = f"{positivo} ``Habilitado``" if sistema else f"{negativo} ``Desabilitado``"
-        Button = {
-            "Label": "Desabilitar" if sistema else "Habilitar",
-            "Style": disnake.ButtonStyle.red if sistema else disnake.ButtonStyle.green,
-        }
-
-        embed = disnake.Embed(
-            title="Limpeza | Ações Automáticas",
-            description=f"""
-    Seu EBot realizará a limpeza automática das mensagens nos canais selecionados por você, conforme o horário estabelecido.
-        """,
-            timestamp=datetime.now(),
-            color=disnake.Color(0x00FFFF)
+        header = "**Repostagem**\n-# Acoes Automaticas"
+        desc = (
+            "Seu bot vai repostar produtos periodicamente para manter a visibilidade.\n"
+            "-# Intervalo base de 3 horas, ajustado automaticamente conforme o volume."
         )
-        embed.set_footer(text=inter.guild.name, icon_url=inter.guild.icon)
-        embed.add_field(name="Sistema", value=sistemaText, inline=True)
-        embed.add_field(name="Delay", value=delay, inline=True)
-        embed.add_field(name="Canais", value=canais_formatados, inline=False)
+        details = (
+            f"{reload} **Sistema:** {status}\n"  # noqa: F403
+            f"{clock} **Intervalo base:** `3 horas`"  # noqa: F403
+        )
 
-        components = [
-            disnake.ui.Button(label=Button["Label"], style=Button["Style"], emoji=reload, custom_id="AtivarDesativarSistemaAcoesAuto_limpeza"),
-            disnake.ui.Button(label="Configurar", style=disnake.ButtonStyle.blurple, emoji=editar, custom_id="ConfigurarSistemaLimpeza"),
-            disnake.ui.Button(label="Voltar", emoji=voltar, custom_id="GerenciarAcoesAutomaticas"),
+        return [
+            ui.Container(
+                _section_with_thumb(header, inter),
+                ui.Separator(),
+                ui.TextDisplay(desc),
+                ui.Separator(),
+                ui.TextDisplay(details),
+                ui.Separator(),
+                ui.ActionRow(
+                    ui.Button(label=button_label, style=button_style, emoji=reload, custom_id="AtivarDesativarSistemaAcoesAuto_repostagem"),
+                    ui.Button(label="Voltar", emoji=voltar, custom_id="GerenciarAcoesAutomaticas", style=disnake.ButtonStyle.secondary),
+                ),
+            )
         ]
 
-        return embed, components
-
-    def ObterPainelMensagens(inter: disnake.MessageInteraction):
+    @staticmethod
+    def ObterPainelLimpeza(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
         db = ObterDatabase()
-        mensagens = db["mensagens"]
-        sistema = mensagens["sistema"]
-        canal = mensagens["canal"]
-        delay = mensagens["delay"]
-        content = mensagens["content"]
+        limpeza = db.get("limpeza", {})
+        sistema = bool(limpeza.get("sistema")) if isinstance(limpeza, dict) else False
+        canais = limpeza.get("canal", []) if isinstance(limpeza, dict) else []
+        delay = limpeza.get("delay") if isinstance(limpeza, dict) else None
 
-        sistemaText = f"{positivo} ``Habilitado``" if sistema else f"{negativo} ``Desabilitado``"
-        Button = {
-            "Label": "Desabilitar" if sistema else "Habilitar",
-            "Style": disnake.ButtonStyle.red if sistema else disnake.ButtonStyle.green,
-        }
+        status = _status_text(sistema)
+        delay_text = _format_delay(delay)
+        canais_text = _format_channels(inter, canais)
 
-        if canal:
-            canais_formatados = ""
-            for canal_id in canal:
-                channel = inter.guild.get_channel(int(canal_id))
-                if channel:
-                    canais_formatados += f"{channel.mention}\n"
-                else:
-                    canais_formatados += f"{negativo} ``Canal não encontrado``\n"
-        else:
-            canais_formatados = f"{negativo} ``Não definido``"
+        button_label = "Desabilitar" if sistema else "Habilitar"
+        button_style = disnake.ButtonStyle.danger if sistema else disnake.ButtonStyle.success
 
-        if delay: delay = f"{positivo} ``{delay} minutos``"
-        else: delay = f"{negativo} ``Não definido``"
-
-        content = f"{negativo} ``Não definido``" if content == "" else f"```{content}```"
-
-        embed = disnake.Embed(
-            title="Mensagens | Ações Automáticas",
-            description=f"""
-    Seu DaftShore enviará mensagens automaticamente nos intervalos e no canal que você pré-definir.
-        """,
-            timestamp=datetime.now(),
-            color=disnake.Color(0x00FFFF)
+        header = "**Limpeza**\n-# Acoes Automaticas"
+        desc = "Limpeza automatica de mensagens nos canais definidos pela configuracao."
+        details = (
+            f"{reload} **Sistema:** {status}\n"  # noqa: F403
+            f"{clock} **Delay:** {delay_text}\n"  # noqa: F403
+            f"{canal} **Canais:**\n{canais_text}"  # noqa: F403
         )
-        embed.set_footer(text=inter.guild.name, icon_url=inter.guild.icon)
-        embed.add_field(name="Sistema", value=sistemaText, inline=True)
-        embed.add_field(name="Delay", value=delay, inline=True)
-        embed.add_field(name="Canais", value=canais_formatados, inline=False)
-        embed.add_field(name="Conteúdo", value=content, inline=False)
 
-        components = [
-            disnake.ui.Button(label=Button["Label"], style=Button["Style"], emoji=reload, custom_id="AtivarDesativarSistemaAcoesAuto_mensagens"),
-            disnake.ui.Button(label="Configurar", style=disnake.ButtonStyle.blurple, emoji=editar, custom_id="ConfigurarSistemaMensagens"),
-            disnake.ui.Button(label="Voltar", emoji=voltar, custom_id="GerenciarAcoesAutomaticas"),
+        return [
+            ui.Container(
+                _section_with_thumb(header, inter),
+                ui.Separator(),
+                ui.TextDisplay(desc),
+                ui.Separator(),
+                ui.TextDisplay(details),
+                ui.Separator(),
+                ui.ActionRow(
+                    ui.Button(label=button_label, style=button_style, emoji=reload, custom_id="AtivarDesativarSistemaAcoesAuto_limpeza"),
+                    ui.Button(label="Configurar", style=disnake.ButtonStyle.primary, emoji=editar, custom_id="ConfigurarSistemaLimpeza"),
+                    ui.Button(label="Voltar", emoji=voltar, custom_id="GerenciarAcoesAutomaticas", style=disnake.ButtonStyle.secondary),
+                ),
+            )
         ]
 
-        return embed, components
-
-    def ObterPainelReacoes(inter: disnake.MessageInteraction):
+    @staticmethod
+    def ObterPainelMensagens(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
         db = ObterDatabase()
-        reacoes = db["reacoes"]
-        sistema = reacoes["sistema"]
-        canal = reacoes["canal"]
-        emoji = reacoes["emoji"]
+        mensagens = db.get("mensagens", {})
+        sistema = bool(mensagens.get("sistema")) if isinstance(mensagens, dict) else False
+        canais = mensagens.get("canal", []) if isinstance(mensagens, dict) else []
+        delay = mensagens.get("delay") if isinstance(mensagens, dict) else None
+        content = mensagens.get("content", "") if isinstance(mensagens, dict) else ""
 
-        sistemaText = f"{positivo} ``Habilitado``" if sistema else f"{negativo} ``Desabilitado``"
-        Button = {
-            "Label": "Desabilitar" if sistema else "Habilitar",
-            "Style": disnake.ButtonStyle.red if sistema else disnake.ButtonStyle.green,
-        }
+        status = _status_text(sistema)
+        delay_text = _format_delay(delay)
+        canais_text = _format_channels(inter, canais)
+        content_text = _format_content(content)
 
-        if canal:
-            canais_formatados = ""
-            for canal_id in canal:
-                channel = inter.guild.get_channel(int(canal_id))
-                if channel:
-                    canais_formatados += f"{channel.mention}\n"
-                else:
-                    canais_formatados += f"{negativo} ``Canal não encontrado``\n"
-        else:
-            canais_formatados = f"{negativo} ``Não definido``"
+        button_label = "Desabilitar" if sistema else "Habilitar"
+        button_style = disnake.ButtonStyle.danger if sistema else disnake.ButtonStyle.success
 
-        emoji = f"{negativo} ``Não definido``" if emoji == "" else f"{emoji}"
-
-        embed = disnake.Embed(
-            title="Reações | Ações Automáticas",
-            description=f"""
-    Seu DaftShore reagirá a todas mensagens enviadas em um canal definido.
-        """,
-            timestamp=datetime.now(),
-            color=disnake.Color(0x00FFFF)
+        header = "**Mensagens**\n-# Acoes Automaticas"
+        desc = "Envio automatico de mensagens nos canais configurados."
+        details = (
+            f"{reload} **Sistema:** {status}\n"  # noqa: F403
+            f"{clock} **Delay:** {delay_text}\n"  # noqa: F403
+            f"{canal} **Canais:**\n{canais_text}\n"  # noqa: F403
+            f"{mensagem} **Conteudo:**\n{content_text}"  # noqa: F403
         )
-        embed.set_footer(text=inter.guild.name, icon_url=inter.guild.icon)
-        embed.add_field(name="Sistema", value=sistemaText, inline=True)
-        embed.add_field(name="Emoji", value=emoji, inline=True)
-        embed.add_field(name="Canais", value=canais_formatados, inline=False)
 
-        components = [
-            disnake.ui.Button(label=Button["Label"], style=Button["Style"], emoji=reload, custom_id="AtivarDesativarSistemaAcoesAuto_reacoes"),
-            disnake.ui.Button(label="Configurar", style=disnake.ButtonStyle.blurple, emoji=editar, custom_id="ConfigurarSistemaReacoes"),
-            disnake.ui.Button(label="Voltar", emoji=voltar, custom_id="GerenciarAcoesAutomaticas"),
+        return [
+            ui.Container(
+                _section_with_thumb(header, inter),
+                ui.Separator(),
+                ui.TextDisplay(desc),
+                ui.Separator(),
+                ui.TextDisplay(details),
+                ui.Separator(),
+                ui.ActionRow(
+                    ui.Button(label=button_label, style=button_style, emoji=reload, custom_id="AtivarDesativarSistemaAcoesAuto_mensagens"),
+                    ui.Button(label="Configurar", style=disnake.ButtonStyle.primary, emoji=editar, custom_id="ConfigurarSistemaMensagens"),
+                    ui.Button(label="Voltar", emoji=voltar, custom_id="GerenciarAcoesAutomaticas", style=disnake.ButtonStyle.secondary),
+                ),
+            )
         ]
 
-        return embed, components
+    @staticmethod
+    def ObterPainelReacoes(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
+        db = ObterDatabase()
+        reacoes = db.get("reacoes", {})
+        sistema = bool(reacoes.get("sistema")) if isinstance(reacoes, dict) else False
+        canais = reacoes.get("canal", []) if isinstance(reacoes, dict) else []
+        emoji = reacoes.get("emoji", "") if isinstance(reacoes, dict) else ""
+
+        status = _status_text(sistema)
+        canais_text = _format_channels(inter, canais)
+        emoji_text = _format_emoji(emoji)
+
+        button_label = "Desabilitar" if sistema else "Habilitar"
+        button_style = disnake.ButtonStyle.danger if sistema else disnake.ButtonStyle.success
+
+        header = "**Reacoes**\n-# Acoes Automaticas"
+        desc = "Reaja automaticamente as novas mensagens nos canais selecionados."
+        details = (
+            f"{reload} **Sistema:** {status}\n"  # noqa: F403
+            f"{mensagem} **Emoji:** {emoji_text}\n"  # noqa: F403
+            f"{canal} **Canais:**\n{canais_text}"  # noqa: F403
+        )
+
+        return [
+            ui.Container(
+                _section_with_thumb(header, inter),
+                ui.Separator(),
+                ui.TextDisplay(desc),
+                ui.Separator(),
+                ui.TextDisplay(details),
+                ui.Separator(),
+                ui.ActionRow(
+                    ui.Button(label=button_label, style=button_style, emoji=reload, custom_id="AtivarDesativarSistemaAcoesAuto_reacoes"),
+                    ui.Button(label="Configurar", style=disnake.ButtonStyle.primary, emoji=editar, custom_id="ConfigurarSistemaReacoes"),
+                    ui.Button(label="Voltar", emoji=voltar, custom_id="GerenciarAcoesAutomaticas", style=disnake.ButtonStyle.secondary),
+                ),
+            )
+        ]
 
 class AcoesAutoCommand(commands.Cog):
     def __init__(self, bot: commands.Bot):
@@ -365,44 +467,32 @@ class AcoesAutoCommand(commands.Cog):
     @commands.Cog.listener("on_button_click")
     async def AcoesAutoButtonListener(self, inter: disnake.MessageInteraction):
         if inter.component.custom_id == "GerenciarAcoesAutomaticas":
-            await inter.response.edit_message(f"{carregarAnimado} Carregando informações", embed=None, components=None)
-            msg = "Escolha uma ação para configurar"
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            components = Panels.ObterPainelInicial(inter)
+            await _v2_edit_original(inter, components)
 
-            components = [
-                [
-                    disnake.ui.Button(style=disnake.ButtonStyle.blurple, label="Repostagem", emoji=reload, custom_id="AcessarRepostagemAcoesAuto"),
-                    disnake.ui.Button(style=disnake.ButtonStyle.blurple, label="Limpeza", emoji=apagar, custom_id="AcessarLimpezaAcoesAuto"),
-                    disnake.ui.Button(style=disnake.ButtonStyle.blurple, label="Mensagens", emoji=mensagem, custom_id="AcessarMensagensAcoesAuto"),
-                    disnake.ui.Button(style=disnake.ButtonStyle.blurple, label="Reações", emoji=cloud, custom_id="AcessarReacoesAcoesAuto"),
-                ],
-                [
-                    disnake.ui.Button(label="Voltar", emoji=voltar, custom_id="PainelInicial"),
-                ]
-            ]
-            await inter.edit_original_message(content=msg, components=components)
-        
         elif inter.component.custom_id == "AcessarRepostagemAcoesAuto":
-            await inter.response.edit_message(f"{carregarAnimado} Carregando informações", embed=None, components=None)
-            embed, components = Panels.ObterPainelRepostagem(inter)
-            await inter.edit_original_message(content=None, embed=embed, components=components)
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            components = Panels.ObterPainelRepostagem(inter)
+            await _v2_edit_original(inter, components)
 
         elif inter.component.custom_id == "AcessarLimpezaAcoesAuto":
-            await inter.response.edit_message(f"{carregarAnimado} Carregando informações", embed=None, components=None)
-            embed, components = Panels.ObterPainelLimpeza(inter)
-            await inter.edit_original_message(content=None, embed=embed, components=components)
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            components = Panels.ObterPainelLimpeza(inter)
+            await _v2_edit_original(inter, components)
 
         elif inter.component.custom_id == "AcessarMensagensAcoesAuto":
-            await inter.response.edit_message(f"{carregarAnimado} Carregando informações", embed=None, components=None)
-            embed, components = Panels.ObterPainelMensagens(inter)
-            await inter.edit_original_message(content=None, embed=embed, components=components)
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            components = Panels.ObterPainelMensagens(inter)
+            await _v2_edit_original(inter, components)
 
         elif inter.component.custom_id == "AcessarReacoesAcoesAuto":
-            await inter.response.edit_message(f"{carregarAnimado} Carregando informações", embed=None, components=None)
-            embed, components = Panels.ObterPainelReacoes(inter)
-            await inter.edit_original_message(content=None, embed=embed, components=components)
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            components = Panels.ObterPainelReacoes(inter)
+            await _v2_edit_original(inter, components)
 
         elif inter.component.custom_id.startswith("AtivarDesativarSistemaAcoesAuto_"):
-            await inter.response.edit_message(f"{carregarAnimado} Carregando informações", embed=None, components=None)
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
             sistema = inter.component.custom_id.replace("AtivarDesativarSistemaAcoesAuto_", "")
 
             db = ObterDatabase()
@@ -412,17 +502,17 @@ class AcoesAutoCommand(commands.Cog):
                 newdb = json.dump(db, newf, indent=4)
             
             if sistema == "repostagem":
-                embed, components = Panels.ObterPainelRepostagem(inter)
-                await inter.edit_original_message(content=None, embed=embed, components=components)
+                components = Panels.ObterPainelRepostagem(inter)
+                await _v2_edit_original(inter, components)
             elif sistema == "limpeza":
-                embed, components = Panels.ObterPainelLimpeza(inter)
-                await inter.edit_original_message(content=None, embed=embed, components=components)
+                components = Panels.ObterPainelLimpeza(inter)
+                await _v2_edit_original(inter, components)
             elif sistema == "mensagens":
-                embed, components = Panels.ObterPainelMensagens(inter)
-                await inter.edit_original_message(content=None, embed=embed, components=components)
+                components = Panels.ObterPainelMensagens(inter)
+                await _v2_edit_original(inter, components)
             elif sistema == "reacoes":
-                embed, components = Panels.ObterPainelReacoes(inter)
-                await inter.edit_original_message(content=None, embed=embed, components=components)
+                components = Panels.ObterPainelReacoes(inter)
+                await _v2_edit_original(inter, components)
 
 
         elif inter.component.custom_id == "ConfigurarSistemaLimpeza": await inter.response.send_modal(Modals.AlterarLimpezaModal())

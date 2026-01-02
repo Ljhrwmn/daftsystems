@@ -1332,7 +1332,7 @@ class CarrinhoExtension(commands.Cog):
                 if embed == None:
                     return await inter.edit_original_message(f"{negativo} Venda `{vendaID}` não encontrada.")
 
-                await inter.edit_original_message("", embed=embed, components=components, file=disnake.File(f"Database/Vendas/entregas/{vendaID}.txt", filename="itens_comprados.txt"),)
+                await inter.edit_original_message("", embed=embed, components=components, file=disnake.File(f"Database/Vendas/entregas/{vendaID}.txt", filename="itens_comprados.txt"))
 
             else:
                 await inter.response.send_message(f"{negativo} Faltam permissões para executar essa ação", ephemeral=True)
