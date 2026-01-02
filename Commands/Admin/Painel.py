@@ -163,10 +163,10 @@ class ConfigurarCommand(commands.Cog):
         if inter.component.custom_id == "PainelInicial":
             await inter.response.edit_message(
                 content="",
-                embeds=[],
+                embed=None,
                 components=_loading_components(inter, "Carregando painel..."),
             )
-            await inter.edit_original_message(content="", embeds=[], components=ObterPainelInicial(inter))
+            await inter.edit_original_message(content="", embed=None, components=ObterPainelInicial(inter))
 
 
 def setup(bot: commands.Bot):

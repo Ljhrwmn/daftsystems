@@ -1083,7 +1083,7 @@ class Produto:
             super().__init__(title="Criar Produto", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            await inter.response.edit_message(content="", embeds=[], components=_loading_components(inter, "Criando produto..."))
+            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Criando produto..."))
 
             db = ObterDatabase()
             produtoID = GerarString()
@@ -1095,7 +1095,7 @@ class Produto:
             if not nome:
                 await inter.edit_original_message(
                     content="",
-                    embeds=[],
+                    embed=None,
                     components=_error_components(inter, "O nome do produto não pode ficar vazio."),
                 )
                 return
@@ -1112,7 +1112,7 @@ class Produto:
             }
             _save_json(_DB_PRODUTOS, db)
 
-            await inter.edit_original_message(content="", embeds=[], components=ObterPainelGerenciarProduto(inter, produtoID))
+            await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarProduto(inter, produtoID))
             await inter.followup.send(
                 components=_success_components(inter, f"Produto **{nome}** criado com sucesso."),
                 ephemeral=True,
@@ -1175,14 +1175,14 @@ class Produto:
             super().__init__(title=f"Editar Produto: {dbp.get('nome','')}", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            await inter.response.edit_message(content="", embeds=[], components=_loading_components(inter, "Salvando alterações..."))
+            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Salvando alterações..."))
 
             db = ObterDatabase()
             produto = db.get(self.produtoID)
             if not isinstance(produto, dict):
                 await inter.edit_original_message(
                     content="",
-                    embeds=[],
+                    embed=None,
                     components=_error_components(inter, "Produto não encontrado."),
                 )
                 return
@@ -1196,13 +1196,13 @@ class Produto:
             if not nome:
                 await inter.edit_original_message(
                     content="",
-                    embeds=[],
+                    embed=None,
                     components=_error_components(inter, "O nome do produto não pode ficar vazio."),
                 )
                 return
 
             if not _is_hex_color(hex_cor):
-                await inter.edit_original_message(content="", embeds=[], components=ObterPainelGerenciarProduto(inter, self.produtoID))
+                await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarProduto(inter, self.produtoID))
                 return await inter.followup.send(
                     components=_error_components(inter, "HEX inválido. Exemplo: `FFFFFF` (sem #)."),
                     ephemeral=True,
@@ -1225,7 +1225,7 @@ class Produto:
             db[self.produtoID] = produto
             _save_json(_DB_PRODUTOS, db)
 
-            await inter.edit_original_message(content="", embeds=[], components=ObterPainelGerenciarProduto(inter, self.produtoID))
+            await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarProduto(inter, self.produtoID))
             await inter.followup.send(
                 components=_success_components(inter, f"Produto **{nome}** editado com sucesso."),
                 ephemeral=True,
@@ -1276,12 +1276,12 @@ class Campo:
             super().__init__(title="Criar Campo", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            await inter.response.edit_message(content="", embeds=[], components=_loading_components(inter, "Criando campo..."))
+            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Criando campo..."))
 
             db = ObterDatabase()
             produto = ObterProduto(self.produtoID)
             if not produto:
-                await inter.edit_original_message(content="", embeds=[], components=_error_components(inter, "Produto não encontrado."))
+                await inter.edit_original_message(content="", embed=None, components=_error_components(inter, "Produto não encontrado."))
                 return
 
             campoID = GerarString()
@@ -1290,7 +1290,7 @@ class Campo:
             preco_raw = (inter.text_values.get("price") or "").strip()
 
             if not nome:
-                await inter.edit_original_message(content="", embeds=[], components=_error_components(inter, "O nome do campo não pode ficar vazio."))
+                await inter.edit_original_message(content="", embed=None, components=_error_components(inter, "O nome do campo não pode ficar vazio."))
                 return
 
             try:
@@ -1301,7 +1301,7 @@ class Campo:
             except Exception:
                 await inter.edit_original_message(
                     content="",
-                    embeds=[],
+                    embed=None,
                     components=_error_components(inter, "Preço inválido. Use números positivos (ex: 10, 5.50)."),
                 )
                 return
@@ -1325,7 +1325,7 @@ class Campo:
 
             _save_json(_DB_PRODUTOS, db)
 
-            await inter.edit_original_message(content="", embeds=[], components=ObterPainelGerenciarCampo(inter, self.produtoID, campoID))
+            await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarCampo(inter, self.produtoID, campoID))
             await SincronizarMensagens(inter, self.produtoID)
 
     class Editar(disnake.ui.Modal):
@@ -1364,17 +1364,17 @@ class Campo:
             super().__init__(title="Editar Campo", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            await inter.response.edit_message(content="", embeds=[], components=_loading_components(inter, "Salvando alterações..."))
+            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Salvando alterações..."))
 
             db = ObterDatabase()
             produto = ObterProduto(self.produtoID)
             if not produto:
-                await inter.edit_original_message(content="", embeds=[], components=_error_components(inter, "Produto não encontrado."))
+                await inter.edit_original_message(content="", embed=None, components=_error_components(inter, "Produto não encontrado."))
                 return
 
             campo = ObterCampo(self.produtoID, self.campoID)
             if not campo:
-                await inter.edit_original_message(content="", embeds=[], components=_error_components(inter, "Campo não encontrado."))
+                await inter.edit_original_message(content="", embed=None, components=_error_components(inter, "Campo não encontrado."))
                 return
 
             nome = (inter.text_values.get("name") or "").strip()
@@ -1382,7 +1382,7 @@ class Campo:
             preco_raw = (inter.text_values.get("price") or "").strip()
 
             if not nome:
-                await inter.edit_original_message(content="", embeds=[], components=_error_components(inter, "O nome do campo não pode ficar vazio."))
+                await inter.edit_original_message(content="", embed=None, components=_error_components(inter, "O nome do campo não pode ficar vazio."))
                 return
 
             try:
@@ -1393,7 +1393,7 @@ class Campo:
             except Exception:
                 await inter.edit_original_message(
                     content="",
-                    embeds=[],
+                    embed=None,
                     components=_error_components(inter, "Preço inválido. Use números positivos (ex: 10, 5.50)."),
                 )
                 return
@@ -1404,7 +1404,7 @@ class Campo:
 
             _save_json(_DB_PRODUTOS, db)
 
-            await inter.edit_original_message(content="", embeds=[], components=ObterPainelGerenciarCampo(inter, self.produtoID, self.campoID))
+            await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarCampo(inter, self.produtoID, self.campoID))
             await SincronizarMensagens(inter, self.produtoID)
 
     class Condicoes(disnake.ui.Modal):
@@ -1480,7 +1480,7 @@ class Campo:
 
             _save_json(_DB_PRODUTOS, db)
 
-            await inter.response.edit_message(content="", embeds=[], components=ObterPainelGerenciarCampo(inter, self.produtoID, self.campoID))
+            await inter.response.edit_message(content="", embed=None, components=ObterPainelGerenciarCampo(inter, self.produtoID, self.campoID))
             await SincronizarMensagens(inter, self.produtoID)
 
     class Cargos:
@@ -1591,7 +1591,7 @@ class Campo:
 
                 _save_json(_DB_PRODUTOS, db)
 
-                await inter.response.edit_message(content="", embeds=[], components=ObterPainelGerenciarCampo(inter, self.produtoID, self.campoID))
+                await inter.response.edit_message(content="", embed=None, components=ObterPainelGerenciarCampo(inter, self.produtoID, self.campoID))
                 await inter.followup.send(
                     f"{positivo} Estoque adicionado com sucesso.\nInformações: `{quantidade_texto}x {valor_fantasma}`",  # noqa: F403
                     ephemeral=True,
@@ -1615,18 +1615,18 @@ class Campo:
                 super().__init__(title="Adicionar Estoque", components=components)
 
             async def callback(self, inter: disnake.ModalInteraction):
-                await inter.response.edit_message(content="", embeds=[], components=_loading_components(inter, "Adicionando estoque..."))
+                await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Adicionando estoque..."))
 
                 estoque_texto = (inter.text_values.get("estoque") or "").strip()
                 estoque_itens = [item.strip() for item in estoque_texto.split("\n") if item.strip()]
 
                 if not estoque_itens:
-                    await inter.edit_original_message(content="", embeds=[], components=_error_components(inter, "Nenhum item válido detectado no estoque."))
+                    await inter.edit_original_message(content="", embed=None, components=_error_components(inter, "Nenhum item válido detectado no estoque."))
                     return
 
                 db = ObterDatabase()
                 if self.produtoID not in db or self.campoID not in db[self.produtoID].get("campos", {}):
-                    await inter.edit_original_message(content="", embeds=[], components=_error_components(inter, "Campo não encontrado."))
+                    await inter.edit_original_message(content="", embed=None, components=_error_components(inter, "Campo não encontrado."))
                     return
 
                 db[self.produtoID]["campos"][self.campoID].setdefault("estoque", [])
@@ -1636,7 +1636,7 @@ class Campo:
 
                 _save_json(_DB_PRODUTOS, db)
 
-                await inter.edit_original_message(content="", embeds=[], components=ObterPainelGerenciarCampo(inter, self.produtoID, self.campoID))
+                await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarCampo(inter, self.produtoID, self.campoID))
                 await inter.followup.send(f"{positivo} Estoque adicionado com sucesso.", ephemeral=True)  # noqa: F403
                 await SincronizarMensagens(inter, self.produtoID)
                 await NotificarUserEstoque(inter, self.produtoID, self.campoID)
@@ -1783,7 +1783,7 @@ class Cupom:
                 )
 
             Cupom.Criar(nome_cupom, porcentagem, self.produtoID)
-            await inter.response.edit_message(content="", embeds=[], components=ObterPainelCupom(inter, self.produtoID, nome_cupom))
+            await inter.response.edit_message(content="", embed=None, components=ObterPainelCupom(inter, self.produtoID, nome_cupom))
 
     class EditarModal(disnake.ui.Modal):
         def __init__(self, produtoID: str, nome: str):
@@ -1832,7 +1832,7 @@ class Cupom:
                 )
 
             Cupom.Editar(self.nome, nome_cupom, porcentagem, self.produtoID)
-            await inter.response.edit_message(content="", embeds=[], components=ObterPainelCupom(inter, self.produtoID, nome_cupom))
+            await inter.response.edit_message(content="", embed=None, components=ObterPainelCupom(inter, self.produtoID, nome_cupom))
 
     class AvancadosModal(disnake.ui.Modal):
         def __init__(self, produtoID: str, nome: str):
@@ -1894,7 +1894,7 @@ class Cupom:
             }
             _save_json(_DB_PRODUTOS, db)
 
-            await inter.response.edit_message(content="", embeds=[], components=ObterPainelCupom(inter, self.produtoID, self.nome))
+            await inter.response.edit_message(content="", embed=None, components=ObterPainelCupom(inter, self.produtoID, self.nome))
 
     @staticmethod
     def Criar(nome: str, porcentagem: float, produtoID: str) -> None:
@@ -1956,7 +1956,7 @@ class Cupom:
 async def SincronizarMensagens(inter_or_ctx: Any, produtoID: str) -> None:
     """
     Atualiza as mensagens de venda registradas em produto['ids'] com o painel da loja (components v2).
-    Também remove qualquer embed antigo da mensagem (embeds=[]).
+    Também remove qualquer embed antigo da mensagem (embed=None).
     """
     db = ObterDatabase()
     produto = db.get(produtoID)
@@ -1991,7 +1991,7 @@ async def SincronizarMensagens(inter_or_ctx: Any, produtoID: str) -> None:
 
         try:
             msg = await channel.fetch_message(msg_id)
-            await msg.edit(content="", embeds=[], components=components)
+            await msg.edit(content="", embed=None, components=components)
             changed = True
         except Exception:
             # message may have been deleted or no perms
@@ -2383,8 +2383,8 @@ class VendasCommand(commands.Cog):
         cid = inter.component.custom_id
 
         if cid == "GerenciarPainelVendas":
-            await inter.response.edit_message(content="", embeds=[], components=_loading_components(inter, "Carregando painel..."))
-            await inter.edit_original_message(content="", embeds=[], components=ObterPainelPrincipal(inter))
+            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Carregando painel..."))
+            await inter.edit_original_message(content="", embed=None, components=ObterPainelPrincipal(inter))
 
         elif cid == "DefinirInstrucoesVendas":
             await inter.response.send_modal(AlterarInstrucoesModal())
@@ -2396,8 +2396,8 @@ class VendasCommand(commands.Cog):
             await inter.response.send_modal(Produto.CriarProdutoModal())
 
         elif cid == "GerenciarProdutosVendas":
-            await inter.response.edit_message(content="", embeds=[], components=_loading_components(inter, "Carregando produtos..."))
-            await inter.edit_original_message(content="", embeds=[], components=ObterPainelGerenciarProdutos(inter))
+            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Carregando produtos..."))
+            await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarProdutos(inter))
 
         elif cid.startswith("EditarProduto_"):
             produtoID = cid.replace("EditarProduto_", "")
@@ -2405,14 +2405,14 @@ class VendasCommand(commands.Cog):
 
         elif cid.startswith("GerenciarProduto_"):
             produtoID = cid.replace("GerenciarProduto_", "")
-            await inter.response.edit_message(content="", embeds=[], components=_loading_components(inter, "Abrindo produto..."))
-            await inter.edit_original_message(content="", embeds=[], components=ObterPainelGerenciarProduto(inter, produtoID))
+            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Abrindo produto..."))
+            await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarProduto(inter, produtoID))
 
         elif cid.startswith("ApagarProduto_"):
             produtoID = cid.replace("ApagarProduto_", "")
             await inter.response.edit_message(
                 content="",
-                embeds=[],
+                embed=None,
                 components=_confirm_components(
                     inter,
                     "Excluir produto",
@@ -2427,14 +2427,14 @@ class VendasCommand(commands.Cog):
         elif cid.startswith("ConfirmarApagarProduto_"):
             produtoID = cid.replace("ConfirmarApagarProduto_", "")
             Produto.Apagar(produtoID)
-            await inter.response.edit_message(content="", embeds=[], components=_loading_components(inter, "Atualizando lista..."))
-            await inter.edit_original_message(content="", embeds=[], components=ObterPainelGerenciarProdutos(inter))
+            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Atualizando lista..."))
+            await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarProdutos(inter))
             await SincronizarMensagens(inter, produtoID)
 
         elif cid.startswith("GerenciarCupons_"):
             produtoID = cid.replace("GerenciarCupons_", "")
-            await inter.response.edit_message(content="", embeds=[], components=_loading_components(inter, "Carregando cupons..."))
-            await inter.edit_original_message(content="", embeds=[], components=ObterPainelGerenciarCupons(inter, produtoID))
+            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Carregando cupons..."))
+            await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarCupons(inter, produtoID))
 
         elif cid.startswith("AdicionarCupom_"):
             produtoID = cid.replace("AdicionarCupom_", "")
@@ -2455,7 +2455,7 @@ class VendasCommand(commands.Cog):
             produtoID, nome = payload.split(":", 1)
             await inter.response.edit_message(
                 content="",
-                embeds=[],
+                embed=None,
                 components=_confirm_components(
                     inter,
                     "Excluir cupom",
@@ -2471,18 +2471,18 @@ class VendasCommand(commands.Cog):
             payload = cid.replace("ConfirmarApagarCupom_", "")
             produtoID, nome = payload.split(":", 1)
             Cupom.Apagar(produtoID, nome)
-            await inter.response.edit_message(content="", embeds=[], components=_loading_components(inter, "Atualizando cupons..."))
-            await inter.edit_original_message(content="", embeds=[], components=ObterPainelGerenciarCupons(inter, produtoID))
+            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Atualizando cupons..."))
+            await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarCupons(inter, produtoID))
 
         elif cid.startswith("VoltarCupom_"):
             payload = cid.replace("VoltarCupom_", "")
             produtoID, nome = payload.split(":", 1)
-            await inter.response.edit_message(content="", embeds=[], components=ObterPainelCupom(inter, produtoID, nome))
+            await inter.response.edit_message(content="", embed=None, components=ObterPainelCupom(inter, produtoID, nome))
 
         elif cid.startswith("GerenciarCampos_"):
             produtoID = cid.replace("GerenciarCampos_", "")
-            await inter.response.edit_message(content="", embeds=[], components=_loading_components(inter, "Carregando campos..."))
-            await inter.edit_original_message(content="", embeds=[], components=ObterPainelGerenciarCampos(inter, produtoID))
+            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Carregando campos..."))
+            await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarCampos(inter, produtoID))
 
         elif cid.startswith("CriarCampo_"):
             produtoID = cid.replace("CriarCampo_", "")
@@ -2490,8 +2490,8 @@ class VendasCommand(commands.Cog):
 
         elif cid.startswith("GerenciarCampo_"):
             _, produtoID, campoID = cid.split("_", 2)
-            await inter.response.edit_message(content="", embeds=[], components=_loading_components(inter, "Abrindo campo..."))
-            await inter.edit_original_message(content="", embeds=[], components=ObterPainelGerenciarCampo(inter, produtoID, campoID))
+            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Abrindo campo..."))
+            await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarCampo(inter, produtoID, campoID))
 
         elif cid.startswith("EditarCampo_"):
             _, produtoID, campoID = cid.split("_", 2)
@@ -2501,7 +2501,7 @@ class VendasCommand(commands.Cog):
             _, produtoID, campoID = cid.split("_", 2)
             await inter.response.edit_message(
                 content="",
-                embeds=[],
+                embed=None,
                 components=_confirm_components(
                     inter,
                     "Excluir campo",
@@ -2516,8 +2516,8 @@ class VendasCommand(commands.Cog):
         elif cid.startswith("ConfirmarApagarCampo_"):
             _, produtoID, campoID = cid.split("_", 2)
             await Campo.Apagar(inter, produtoID, campoID)
-            await inter.response.edit_message(content="", embeds=[], components=_loading_components(inter, "Atualizando campos..."))
-            await inter.edit_original_message(content="", embeds=[], components=ObterPainelGerenciarCampos(inter, produtoID))
+            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Atualizando campos..."))
+            await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarCampos(inter, produtoID))
 
         elif cid.startswith("GerenciarCondicoes_"):
             _, produtoID, campoID = cid.split("_", 2)
@@ -2527,7 +2527,7 @@ class VendasCommand(commands.Cog):
             _, produtoID, campoID = cid.split("_", 2)
             produto = ObterProduto(produtoID)
             if not produto:
-                return await inter.response.edit_message(content="", embeds=[], components=_error_components(inter, "Produto não encontrado."))
+                return await inter.response.edit_message(content="", embed=None, components=_error_components(inter, "Produto não encontrado."))
 
             add_select, rem_select = Campo.Cargos.ObterRoleSelects(inter, produtoID, campoID)
             accent = _product_colour(produto, _brand_accent(inter))
@@ -2540,7 +2540,7 @@ class VendasCommand(commands.Cog):
 
             await inter.response.edit_message(
                 content="",
-                embeds=[],
+                embed=None,
                 components=[
                     ui.Container(
                         _section_with_optional_thumb(text, inter),
@@ -2565,17 +2565,17 @@ class VendasCommand(commands.Cog):
 
         elif cid.startswith("GerenciarEstoque_"):
             _, produtoID, campoID = cid.split("_", 2)
-            await inter.response.edit_message(content="", embeds=[], components=_loading_components(inter, "Carregando estoque..."))
+            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Carregando estoque..."))
             if verificar_permissao(inter.user.id):
-                await inter.edit_original_message(content="", embeds=[], components=ObterPainelGerenciarEstoque(inter, produtoID, campoID))
+                await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarEstoque(inter, produtoID, campoID))
             else:
-                await inter.edit_original_message(content="", embeds=[], components=_error_components(inter, "Você não tem permissão para executar essa função."))
+                await inter.edit_original_message(content="", embed=None, components=_error_components(inter, "Você não tem permissão para executar essa função."))
 
         elif cid.startswith("LimparEstoque_"):
             _, produtoID, campoID = cid.split("_", 2)
             await inter.response.edit_message(
                 content="",
-                embeds=[],
+                embed=None,
                 components=_confirm_components(
                     inter,
                     "Limpar estoque",
@@ -2590,8 +2590,8 @@ class VendasCommand(commands.Cog):
         elif cid.startswith("ConfirmarLimparEstoque_"):
             _, produtoID, campoID = cid.split("_", 2)
             Campo.Estoque.ApagarEstoque(produtoID, campoID)
-            await inter.response.edit_message(content="", embeds=[], components=_loading_components(inter, "Atualizando..."))
-            await inter.edit_original_message(content="", embeds=[], components=ObterPainelGerenciarCampo(inter, produtoID, campoID))
+            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Atualizando..."))
+            await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarCampo(inter, produtoID, campoID))
             await SincronizarMensagens(inter, produtoID)
 
         elif cid.startswith("AdicionarEstoqueFantasma_"):
@@ -2666,27 +2666,27 @@ class VendasCommand(commands.Cog):
             produtoID = cid.replace("SincronizarProduto_", "")
             await inter.response.send_message(components=_loading_components(inter, "Sincronizando mensagens..."), ephemeral=True)
             await SincronizarMensagens(inter, produtoID)
-            await inter.edit_original_message(content="", embeds=[], components=_success_components(inter, "Mensagens sincronizadas com sucesso."))
+            await inter.edit_original_message(content="", embed=None, components=_success_components(inter, "Mensagens sincronizadas com sucesso."))
 
         elif cid.startswith("AtivarDesativarEntregaAuto_"):
             produtoID = cid.replace("AtivarDesativarEntregaAuto_", "")
-            await inter.response.edit_message(content="", embeds=[], components=_loading_components(inter, "Atualizando..."))
+            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Atualizando..."))
             db = ObterDatabase()
             produto = db.get(produtoID)
             if not isinstance(produto, dict):
-                return await inter.edit_original_message(content="", embeds=[], components=_error_components(inter, "Produto não encontrado."))
+                return await inter.edit_original_message(content="", embed=None, components=_error_components(inter, "Produto não encontrado."))
 
             produto["entrega"] = not bool(produto.get("entrega", False))
             db[produtoID] = produto
             _save_json(_DB_PRODUTOS, db)
 
-            await inter.edit_original_message(content="", embeds=[], components=ObterPainelGerenciarProduto(inter, produtoID))
+            await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarProduto(inter, produtoID))
             await SincronizarMensagens(inter, produtoID)
 
         elif cid == "GerenciarPersonalizarLoja":
             await inter.response.edit_message(
                 content="",
-                embeds=[],
+                embed=None,
                 components=_info_components(
                     inter,
                     f"{wand} **Personalizar Loja**\n-# Em breve. Esta área está reservada para customizações avançadas da loja.",  # noqa: F403
@@ -2697,7 +2697,7 @@ class VendasCommand(commands.Cog):
             _, produtoID, campoID = cid.split("_", 2)
             await inter.response.edit_message(
                 content="",
-                embeds=[],
+                embed=None,
                 components=_build_loja_item_panel(inter, produtoID, campoID),
             )
 
@@ -2708,13 +2708,13 @@ class VendasCommand(commands.Cog):
             if not campo or len(estoque) == 0:
                 await inter.response.edit_message(
                     content="",
-                    embeds=[],
+                    embed=None,
                     components=_build_loja_item_panel(inter, produtoID, campoID),
                 )
                 return
             await inter.response.edit_message(
                 content="",
-                embeds=[],
+                embed=None,
                 components=_build_loja_confirm_panel(inter, produtoID, campoID),
             )
 
@@ -2741,7 +2741,7 @@ class VendasCommand(commands.Cog):
             )
 
         elif cid == "LojaFechar":
-            await inter.response.edit_message(content="", embeds=[], components=_success_components(inter, "Painel fechado."))
+            await inter.response.edit_message(content="", embed=None, components=_success_components(inter, "Painel fechado."))
 
         elif cid.startswith("LojaAlertar_"):
             _, produtoID, campoID = cid.split("_", 2)
@@ -2786,24 +2786,24 @@ class VendasCommand(commands.Cog):
             value = inter.values[0]
             if value == "__none__":
                 return await inter.response.send_message(f"{negativo} Nenhum produto para selecionar.", ephemeral=True)  # noqa: F403
-            await inter.response.edit_message(content="", embeds=[], components=_loading_components(inter, "Carregando produto..."))
-            await inter.edit_original_message(content="", embeds=[], components=ObterPainelGerenciarProduto(inter, value))
+            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Carregando produto..."))
+            await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarProduto(inter, value))
 
         elif cid == "SelecionarCampoDropdownVendas":
             value = inter.values[0]
             if value == "__none__":
                 return await inter.response.send_message(f"{negativo} Nenhum campo para selecionar.", ephemeral=True)  # noqa: F403
             produtoID, campoID = value.split(":", 1)
-            await inter.response.edit_message(content="", embeds=[], components=_loading_components(inter, "Carregando campo..."))
-            await inter.edit_original_message(content="", embeds=[], components=ObterPainelGerenciarCampo(inter, produtoID, campoID))
+            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Carregando campo..."))
+            await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarCampo(inter, produtoID, campoID))
 
         elif cid == "SelecionarCupomDropdownVendas":
             value = inter.values[0]
             if value == "__none__":
                 return await inter.response.send_message(f"{negativo} Nenhum cupom para selecionar.", ephemeral=True)  # noqa: F403
             produtoID, cupomID = value.split(":", 1)
-            await inter.response.edit_message(content="", embeds=[], components=_loading_components(inter, "Carregando cupom..."))
-            await inter.edit_original_message(content="", embeds=[], components=ObterPainelCupom(inter, produtoID, cupomID))
+            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Carregando cupom..."))
+            await inter.edit_original_message(content="", embed=None, components=ObterPainelCupom(inter, produtoID, cupomID))
 
         elif cid.startswith("EnviarProduto_"):
             produtoID = cid.replace("EnviarProduto_", "")
@@ -2824,7 +2824,7 @@ class VendasCommand(commands.Cog):
 
             await inter.response.edit_message(
                 content="",
-                embeds=[],
+                embed=None,
                 components=_success_components(inter, f"Mensagem enviada com sucesso: {msg.jump_url}"),
             )
 
@@ -2839,7 +2839,7 @@ class VendasCommand(commands.Cog):
                 cargosRem = [int(role_id) for role_id in inter.values] if inter.values else []
                 Campo.Cargos.atualizarDB(produtoID, campoID, cargosRem=cargosRem)
 
-            await inter.response.edit_message(content="", embeds=[], components=ObterPainelGerenciarCampo(inter, produtoID, campoID))
+            await inter.response.edit_message(content="", embed=None, components=ObterPainelGerenciarCampo(inter, produtoID, campoID))
             await SincronizarMensagens(inter, produtoID)
 
         elif cid.startswith("LojaSelecionarCampo_"):

@@ -322,7 +322,7 @@ async def SincronizarTicket(inter: disnake.MessageInteraction, ticketID: str):
         if not server:
             return await inter.edit_original_message(
                 content="",
-                embeds=[],
+                embed=None,
                 components=_error_components(inter, "Servidor não encontrado."),
             )
         
@@ -331,7 +331,7 @@ async def SincronizarTicket(inter: disnake.MessageInteraction, ticketID: str):
         if not db[ticketID]:
             return await inter.edit_original_message(
                 content="",
-                embeds=[],
+                embed=None,
                 components=_error_components(inter, "Ticket não encontrado."),
             )
 
@@ -363,7 +363,7 @@ async def SincronizarTicket(inter: disnake.MessageInteraction, ticketID: str):
         
         await inter.edit_original_message(
             content="",
-            embeds=[],
+            embed=None,
             components=_success_components(
                 inter, "Mensagens sincronizadas para todos os canais."
             ),
@@ -372,7 +372,7 @@ async def SincronizarTicket(inter: disnake.MessageInteraction, ticketID: str):
     except Exception as e:
         return await inter.edit_original_message(
             content="",
-            embeds=[],
+            embed=None,
             components=_error_components(
                 inter, f"Ocorreu um erro ao sincronizar os canais: {str(e)}"
             ),

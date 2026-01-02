@@ -1520,25 +1520,25 @@ class GiveawaysCommand(commands.Cog):
 
     async def _flash_error(self, inter: disnake.MessageInteraction, text: str, back_components) -> None:
         if inter.response.is_done():
-            await inter.edit_original_message(content="", embeds=[], components=_error_components(inter, text))
+            await inter.edit_original_message(content="", embed=None, components=_error_components(inter, text))
         else:
-            await inter.response.edit_message(content="", embeds=[], components=_error_components(inter, text))
+            await inter.response.edit_message(content="", embed=None, components=_error_components(inter, text))
         await asyncio.sleep(2)
         try:
             components = back_components() if callable(back_components) else back_components
-            await inter.edit_original_message(content="", embeds=[], components=components)
+            await inter.edit_original_message(content="", embed=None, components=components)
         except Exception:
             pass
 
     async def _flash_success(self, inter: disnake.MessageInteraction, text: str, back_components) -> None:
         if inter.response.is_done():
-            await inter.edit_original_message(content="", embeds=[], components=_success_components(inter, text))
+            await inter.edit_original_message(content="", embed=None, components=_success_components(inter, text))
         else:
-            await inter.response.edit_message(content="", embeds=[], components=_success_components(inter, text))
+            await inter.response.edit_message(content="", embed=None, components=_success_components(inter, text))
         await asyncio.sleep(2)
         try:
             components = back_components() if callable(back_components) else back_components
-            await inter.edit_original_message(content="", embeds=[], components=components)
+            await inter.edit_original_message(content="", embed=None, components=components)
         except Exception:
             pass
 
@@ -1904,8 +1904,8 @@ class GiveawaysCommand(commands.Cog):
                 return await inter.response.send_message(f"{negativo} Faltam permissoes.", ephemeral=True)  # noqa: F403
 
         if cid == "GerenciarPainelGiveaways" or cid == "GW_MAIN":
-            await inter.response.edit_message(content="", embeds=[], components=_loading_components(inter, "Carregando painel..."))
-            return await inter.edit_original_message(content="", embeds=[], components=ObterPainelPrincipal(inter))
+            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Carregando painel..."))
+            return await inter.edit_original_message(content="", embed=None, components=ObterPainelPrincipal(inter))
 
         if cid == "GW_MAIN_CREATE":
             cfg = _get_config()

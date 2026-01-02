@@ -177,6 +177,18 @@ def _success_link_components(inter_or_guild: Any, text: str, *, url: str, label:
     ]
 
 
+async def _v2_edit_response(inter: Any, components: Optional[List[ui.UIComponent]]) -> None:
+    await inter.response.edit_message(embeds=[], components=components)
+
+
+async def _v2_edit_original(inter: Any, components: Optional[List[ui.UIComponent]]) -> None:
+    await inter.edit_original_message(embeds=[], components=components)
+
+
+async def _v2_msg_edit(message: Any, components: Optional[List[ui.UIComponent]]) -> None:
+    await message.edit(embeds=[], components=components)
+
+
 def _read_json(path: str, default: Any) -> Any:
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -413,7 +425,7 @@ class CreateTicketModal(disnake.ui.Modal):
                 )
             hex_color = hex_raw.upper()
 
-        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Criando ticket..."))
+        await _v2_edit_response(inter, _loading_components(inter, "Criando ticket..."))
 
         created = await self.system.create_ticket(
             name=name,
@@ -423,14 +435,10 @@ class CreateTicketModal(disnake.ui.Modal):
             hex_color=hex_color,
         )
         if not created:
-            return await inter.edit_original_message(
-                content=None,
-                embeds=None,
-                components=_error_components(inter, "Não foi possível criar o ticket."),
-            )
+            return await _v2_edit_original(inter, _error_components(inter, "Não foi possível criar o ticket."))
 
         panel = await self.system.build_ticket_overview(inter, created)
-        await inter.edit_original_message(content=None, embeds=None, components=panel)
+        await _v2_edit_original(inter, panel)
 
 
 class EditTicketModal(disnake.ui.Modal):
@@ -501,7 +509,7 @@ class EditTicketModal(disnake.ui.Modal):
                 )
             hex_color = hex_raw.upper()
 
-        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Salvando..."))
+        await _v2_edit_response(inter, _loading_components(inter, "Salvando..."))
 
         ok = await self.system.update_ticket_meta(
             ticket_id=self.ticket_id,
@@ -512,14 +520,10 @@ class EditTicketModal(disnake.ui.Modal):
             hex_color=hex_color,
         )
         if not ok:
-            return await inter.edit_original_message(
-                content=None,
-                embeds=None,
-                components=_error_components(inter, "Não foi possível salvar as alterações."),
-            )
+            return await _v2_edit_original(inter, _error_components(inter, "Não foi possível salvar as alterações."))
 
         panel = await self.system.build_ticket_overview(inter, self.ticket_id)
-        await inter.edit_original_message(content=None, embeds=None, components=panel)
+        await _v2_edit_original(inter, panel)
 
 
 class GeneralConfigModal(disnake.ui.Modal):
@@ -557,14 +561,6 @@ class GeneralConfigModal(disnake.ui.Modal):
                 value=str(cfg.get("modo_criacao", "thread_privada")),
             ),
             ui.TextInput(
-                label="Categoria de canais (ID) - opcional",
-                custom_id="catid",
-                style=disnake.TextInputStyle.short,
-                max_length=30,
-                required=False,
-                value=str(cfg.get("categoria_canais_id") or ""),
-            ),
-            ui.TextInput(
                 label="Template do canal/thread",
                 custom_id="template",
                 style=disnake.TextInputStyle.short,
@@ -579,7 +575,6 @@ class GeneralConfigModal(disnake.ui.Modal):
         mention_raw = (inter.text_values.get("mention") or "").strip().lower()
         modo_raw = (inter.text_values.get("modo") or "").strip().lower()
         criar_raw = (inter.text_values.get("criar") or "").strip().lower()
-        catid_raw = (inter.text_values.get("catid") or "").strip()
         template_raw = (inter.text_values.get("template") or "").strip()
 
         try:
@@ -608,19 +603,14 @@ class GeneralConfigModal(disnake.ui.Modal):
                 ephemeral=True,
             )
 
-        cat_id: Optional[int] = None
-        if catid_raw:
-            cat_id = _as_int(catid_raw)
-            if not cat_id:
-                return await inter.response.send_message(
-                    components=_error_components(inter, "ID de categoria inválido."),
-                    ephemeral=True,
-                )
-
         if not template_raw:
             template_raw = "{categoria}・{usuario}・{id}"
+        cat_id: Optional[int] = None
+        ticket_data = await self.system._get_ticket(self.ticket_id)
+        if ticket_data and isinstance(ticket_data.get("config"), dict):
+            cat_id = _as_int(ticket_data["config"].get("categoria_canais_id"))
 
-        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Salvando..."))
+        await _v2_edit_response(inter, _loading_components(inter, "Salvando..."))
 
         ok = await self.system.update_ticket_general_config(
             ticket_id=self.ticket_id,
@@ -632,13 +622,9 @@ class GeneralConfigModal(disnake.ui.Modal):
             thread_template=template_raw,
         )
         if not ok:
-            return await inter.edit_original_message(
-                content=None,
-                embeds=None,
-                components=_error_components(inter, "Não foi possível salvar."),
-            )
+            return await _v2_edit_original(inter, _error_components(inter, "Não foi possível salvar."))
         panel = await self.system.build_ticket_config_panel(inter, self.ticket_id)
-        await inter.edit_original_message(content=None, embeds=None, components=panel)
+        await _v2_edit_original(inter, panel)
 
 
 class AutoCloseConfigModal(disnake.ui.Modal):
@@ -701,7 +687,7 @@ class AutoCloseConfigModal(disnake.ui.Modal):
         if action_raw not in ("arquivar", "deletar"):
             return await inter.response.send_message(components=_error_components(inter, "Ação inválida."), ephemeral=True)
 
-        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Salvando..."))
+        await _v2_edit_response(inter, _loading_components(inter, "Salvando..."))
         ok = await self.system.update_ticket_autoclose_config(
             ticket_id=self.ticket_id,
             enabled=(on_raw in ("sim", "true", "1")),
@@ -710,13 +696,9 @@ class AutoCloseConfigModal(disnake.ui.Modal):
             action=action_raw,
         )
         if not ok:
-            return await inter.edit_original_message(
-                content=None,
-                embeds=None,
-                components=_error_components(inter, "Não foi possível salvar."),
-            )
+            return await _v2_edit_original(inter, _error_components(inter, "Não foi possível salvar."))
         panel = await self.system.build_ticket_config_panel(inter, self.ticket_id)
-        await inter.edit_original_message(content=None, embeds=None, components=panel)
+        await _v2_edit_original(inter, panel)
 
 
 class PublicMessageModal(disnake.ui.Modal):
@@ -756,20 +738,16 @@ class PublicMessageModal(disnake.ui.Modal):
         subtitle = (inter.text_values.get("subtitle") or "").strip() or _DEFAULT_PUBLIC_MESSAGE["subtitulo"]
         footer = (inter.text_values.get("footer") or "").strip()
 
-        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Salvando..."))
+        await _v2_edit_response(inter, _loading_components(inter, "Salvando..."))
         ok = await self.system.update_ticket_message(
             ticket_id=self.ticket_id,
             key="mensagem_publica",
             value={"titulo": title, "subtitulo": subtitle, "rodape": footer},
         )
         if not ok:
-            return await inter.edit_original_message(
-                content=None,
-                embeds=None,
-                components=_error_components(inter, "Não foi possível salvar."),
-            )
+            return await _v2_edit_original(inter, _error_components(inter, "Não foi possível salvar."))
         panel = await self.system.build_ticket_messages_panel(inter, self.ticket_id)
-        await inter.edit_original_message(content=None, embeds=None, components=panel)
+        await _v2_edit_original(inter, panel)
 
 
 class OpenMessageModal(disnake.ui.Modal):
@@ -809,20 +787,16 @@ class OpenMessageModal(disnake.ui.Modal):
         desc = (inter.text_values.get("desc") or "").strip() or _DEFAULT_OPEN_MESSAGE["descricao"]
         footer = (inter.text_values.get("footer") or "").strip()
 
-        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Salvando..."))
+        await _v2_edit_response(inter, _loading_components(inter, "Salvando..."))
         ok = await self.system.update_ticket_message(
             ticket_id=self.ticket_id,
             key="mensagem_abertura",
             value={"titulo": title, "descricao": desc, "rodape": footer},
         )
         if not ok:
-            return await inter.edit_original_message(
-                content=None,
-                embeds=None,
-                components=_error_components(inter, "Não foi possível salvar."),
-            )
+            return await _v2_edit_original(inter, _error_components(inter, "Não foi possível salvar."))
         panel = await self.system.build_ticket_messages_panel(inter, self.ticket_id)
-        await inter.edit_original_message(content=None, embeds=None, components=panel)
+        await _v2_edit_original(inter, panel)
 
 
 class OpenLogMessageModal(disnake.ui.Modal):
@@ -853,20 +827,16 @@ class OpenLogMessageModal(disnake.ui.Modal):
         title = (inter.text_values.get("title") or "").strip() or _DEFAULT_LOG_OPEN_MESSAGE["titulo"]
         desc = (inter.text_values.get("desc") or "").strip() or _DEFAULT_LOG_OPEN_MESSAGE["descricao"]
 
-        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Salvando..."))
+        await _v2_edit_response(inter, _loading_components(inter, "Salvando..."))
         ok = await self.system.update_ticket_message(
             ticket_id=self.ticket_id,
             key="mensagem_logs",
             value={"titulo": title, "descricao": desc},
         )
         if not ok:
-            return await inter.edit_original_message(
-                content=None,
-                embeds=None,
-                components=_error_components(inter, "Não foi possível salvar."),
-            )
+            return await _v2_edit_original(inter, _error_components(inter, "Não foi possível salvar."))
         panel = await self.system.build_ticket_messages_panel(inter, self.ticket_id)
-        await inter.edit_original_message(content=None, embeds=None, components=panel)
+        await _v2_edit_original(inter, panel)
 
 
 class ReminderMessageModal(disnake.ui.Modal):
@@ -906,20 +876,16 @@ class ReminderMessageModal(disnake.ui.Modal):
         desc = (inter.text_values.get("desc") or "").strip() or _DEFAULT_REMINDER_MESSAGE["descricao"]
         footer = (inter.text_values.get("footer") or "").strip()
 
-        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Salvando..."))
+        await _v2_edit_response(inter, _loading_components(inter, "Salvando..."))
         ok = await self.system.update_ticket_message(
             ticket_id=self.ticket_id,
             key="mensagem_lembrete",
             value={"titulo": title, "descricao": desc, "rodape": footer},
         )
         if not ok:
-            return await inter.edit_original_message(
-                content=None,
-                embeds=None,
-                components=_error_components(inter, "Não foi possível salvar."),
-            )
+            return await _v2_edit_original(inter, _error_components(inter, "Não foi possível salvar."))
         panel = await self.system.build_ticket_messages_panel(inter, self.ticket_id)
-        await inter.edit_original_message(content=None, embeds=None, components=panel)
+        await _v2_edit_original(inter, panel)
 
 
 class CloseMessageModal(disnake.ui.Modal):
@@ -958,20 +924,16 @@ class CloseMessageModal(disnake.ui.Modal):
         desc = (inter.text_values.get("desc") or "").strip() or _DEFAULT_CLOSE_MESSAGE["descricao"]
         footer = (inter.text_values.get("footer") or "").strip() or _DEFAULT_CLOSE_MESSAGE["rodape"]
 
-        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Salvando..."))
+        await _v2_edit_response(inter, _loading_components(inter, "Salvando..."))
         ok = await self.system.update_ticket_message(
             ticket_id=self.ticket_id,
             key="mensagem_fechamento",
             value={"titulo": title, "descricao": desc, "rodape": footer},
         )
         if not ok:
-            return await inter.edit_original_message(
-                content=None,
-                embeds=None,
-                components=_error_components(inter, "Não foi possível salvar."),
-            )
+            return await _v2_edit_original(inter, _error_components(inter, "Não foi possível salvar."))
         panel = await self.system.build_ticket_messages_panel(inter, self.ticket_id)
-        await inter.edit_original_message(content=None, embeds=None, components=panel)
+        await _v2_edit_original(inter, panel)
 
 
 class CloseLogMessageModal(disnake.ui.Modal):
@@ -1004,20 +966,16 @@ class CloseLogMessageModal(disnake.ui.Modal):
         title = (inter.text_values.get("title") or "").strip() or _DEFAULT_CLOSE_LOG_MESSAGE["titulo"]
         desc = (inter.text_values.get("desc") or "").strip() or _DEFAULT_CLOSE_LOG_MESSAGE["descricao"]
 
-        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Salvando..."))
+        await _v2_edit_response(inter, _loading_components(inter, "Salvando..."))
         ok = await self.system.update_ticket_message(
             ticket_id=self.ticket_id,
             key="mensagem_fechamento_logs",
             value={"titulo": title, "descricao": desc},
         )
         if not ok:
-            return await inter.edit_original_message(
-                content=None,
-                embeds=None,
-                components=_error_components(inter, "Não foi possível salvar."),
-            )
+            return await _v2_edit_original(inter, _error_components(inter, "Não foi possível salvar."))
         panel = await self.system.build_ticket_messages_panel(inter, self.ticket_id)
-        await inter.edit_original_message(content=None, embeds=None, components=panel)
+        await _v2_edit_original(inter, panel)
 
 
 class AutoCloseWarningMessageModal(disnake.ui.Modal):
@@ -1059,20 +1017,16 @@ class AutoCloseWarningMessageModal(disnake.ui.Modal):
         desc = (inter.text_values.get("desc") or "").strip() or _DEFAULT_AUTOCLOSE_WARNING_MESSAGE["descricao"]
         footer = (inter.text_values.get("footer") or "").strip()
 
-        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Salvando..."))
+        await _v2_edit_response(inter, _loading_components(inter, "Salvando..."))
         ok = await self.system.update_ticket_message(
             ticket_id=self.ticket_id,
             key="mensagem_autoclose_aviso",
             value={"titulo": title, "descricao": desc, "rodape": footer},
         )
         if not ok:
-            return await inter.edit_original_message(
-                content=None,
-                embeds=None,
-                components=_error_components(inter, "Não foi possível salvar."),
-            )
+            return await _v2_edit_original(inter, _error_components(inter, "Não foi possível salvar."))
         panel = await self.system.build_ticket_messages_panel(inter, self.ticket_id)
-        await inter.edit_original_message(content=None, embeds=None, components=panel)
+        await _v2_edit_original(inter, panel)
 
 
 class CreateCategoryModal(disnake.ui.Modal):
@@ -1116,17 +1070,13 @@ class CreateCategoryModal(disnake.ui.Modal):
         if emoji and not _CUSTOM_EMOJI_RE.fullmatch(emoji) and len(emoji) > 32:
             emoji = ""
 
-        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Criando..."))
+        await _v2_edit_response(inter, _loading_components(inter, "Criando..."))
         cat_id = await self.system.create_category(ticket_id=self.ticket_id, name=name, pre_desc=pre, desc=desc, emoji=emoji or None)
         if not cat_id:
-            return await inter.edit_original_message(
-                content=None,
-                embeds=None,
-                components=_error_components(inter, "Não foi possível criar a categoria."),
-            )
+            return await _v2_edit_original(inter, _error_components(inter, "Não foi possível criar a categoria."))
 
         panel = await self.system.build_category_overview(inter, self.ticket_id, cat_id)
-        await inter.edit_original_message(content=None, embeds=None, components=panel)
+        await _v2_edit_original(inter, panel)
 
 
 class EditCategoryModal(disnake.ui.Modal):
@@ -1181,7 +1131,7 @@ class EditCategoryModal(disnake.ui.Modal):
         if emoji and not _CUSTOM_EMOJI_RE.fullmatch(emoji) and len(emoji) > 32:
             emoji = ""
 
-        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Salvando..."))
+        await _v2_edit_response(inter, _loading_components(inter, "Salvando..."))
         ok = await self.system.update_category(
             ticket_id=self.ticket_id,
             category_id=self.category_id,
@@ -1191,14 +1141,10 @@ class EditCategoryModal(disnake.ui.Modal):
             emoji=emoji or None,
         )
         if not ok:
-            return await inter.edit_original_message(
-                content=None,
-                embeds=None,
-                components=_error_components(inter, "Não foi possível salvar."),
-            )
+            return await _v2_edit_original(inter, _error_components(inter, "Não foi possível salvar."))
 
         panel = await self.system.build_category_overview(inter, self.ticket_id, self.category_id)
-        await inter.edit_original_message(content=None, embeds=None, components=panel)
+        await _v2_edit_original(inter, panel)
 
 
 class CloseTicketModal(disnake.ui.Modal):
@@ -1477,6 +1423,19 @@ class TicketSystem(commands.Cog):
         await self._save_ticket_db(db)
         return True
 
+    async def update_ticket_category_parent(self, ticket_id: str, categoria_canais_id: Optional[int]) -> bool:
+        db = await self._load_ticket_db()
+        ticket_data = db.get(ticket_id)
+        if not isinstance(ticket_data, dict):
+            return False
+        ticket_data = _normalize_ticket(ticket_data)
+        cfg = ticket_data.get("config", {})
+        cfg["categoria_canais_id"] = categoria_canais_id
+        ticket_data["config"] = cfg
+        db[ticket_id] = ticket_data
+        await self._save_ticket_db(db)
+        return True
+
     async def update_ticket_autoclose_config(
         self,
         *,
@@ -1579,15 +1538,15 @@ class TicketSystem(commands.Cog):
         if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
             return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
 
-        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Apagando..."))
+        await _v2_edit_response(inter, _loading_components(inter, "Apagando..."))
         db = await self._load_ticket_db()
         ticket_data = db.get(ticket_id)
         if not isinstance(ticket_data, dict):
-            return await inter.edit_original_message(content=None, embeds=None, components=_error_components(inter, "Ticket não encontrado."))
+            return await _v2_edit_original(inter, _error_components(inter, "Ticket não encontrado."))
         ticket_data = _normalize_ticket(ticket_data)
         cats = ticket_data.get("categorias", {})
         if not isinstance(cats, dict) or category_id not in cats:
-            return await inter.edit_original_message(content=None, embeds=None, components=_error_components(inter, "Categoria não encontrada."))
+            return await _v2_edit_original(inter, _error_components(inter, "Categoria não encontrada."))
 
         del cats[category_id]
         ticket_data["categorias"] = cats
@@ -1595,7 +1554,7 @@ class TicketSystem(commands.Cog):
         await self._save_ticket_db(db)
 
         panel = await self.build_categories_panel(inter, ticket_id)
-        await inter.edit_original_message(content=None, embeds=None, components=panel)
+        await _v2_edit_original(inter, panel)
 
     async def request_delete_ticket(self, inter: disnake.MessageInteraction, ticket_id: str) -> None:
         if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
@@ -1633,19 +1592,19 @@ class TicketSystem(commands.Cog):
                 accent_colour=_COLOR_ERROR,
             )
         ]
-        await inter.response.edit_message(content=None, embeds=None, components=panel)
+        await _v2_edit_response(inter, panel)
 
     async def confirm_delete_ticket(self, inter: disnake.MessageInteraction, ticket_id: str) -> None:
         if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
             return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
 
-        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Apagando..."))
+        await _v2_edit_response(inter, _loading_components(inter, "Apagando..."))
         db = await self._load_ticket_db()
         if ticket_id in db:
             del db[ticket_id]
             await self._save_ticket_db(db)
         panel = await self.build_admin_home(inter)
-        await inter.edit_original_message(content=None, embeds=None, components=panel)
+        await _v2_edit_original(inter, panel)
 
     async def update_ticket_permissions(self, ticket_id: str, *, staff_roles: List[int], allow_user_close: bool) -> bool:
         db = await self._load_ticket_db()
@@ -1866,13 +1825,14 @@ class TicketSystem(commands.Cog):
                 ui.TextDisplay(stats),
                 ui.Separator(),
                 ui.ActionRow(select),
-                ui.ActionRow(
-                    ui.Button(label="Criar ticket", emoji=mais2, custom_id="CriarTicket", style=disnake.ButtonStyle.success),  # noqa: F403
-                    ui.Button(label="Recarregar abertos", emoji=reload, custom_id="RecarregarPainelTickets", style=disnake.ButtonStyle.secondary),  # noqa: F403
-                ),
-                accent_colour=_COLOR_DEFAULT,
-            )
-        ]
+            ui.ActionRow(
+                ui.Button(label="Criar ticket", emoji=mais2, custom_id="CriarTicket", style=disnake.ButtonStyle.success),  # noqa: F403
+                ui.Button(label="Recarregar abertos", emoji=reload, custom_id="RecarregarPainelTickets", style=disnake.ButtonStyle.secondary),  # noqa: F403
+                ui.Button(label="Voltar", emoji=voltar, custom_id="PainelInicial", style=disnake.ButtonStyle.secondary),  # noqa: F403
+            ),
+            accent_colour=_COLOR_DEFAULT,
+        )
+    ]
 
     async def build_ticket_overview(self, inter: disnake.MessageInteraction, ticket_id: str) -> List[ui.UIComponent]:
         ticket_data = await self._get_ticket(ticket_id)
@@ -1971,11 +1931,56 @@ class TicketSystem(commands.Cog):
                     ui.Button(label="Permissões", emoji=users, custom_id=f"PermissoesTicket_{ticket_id}", style=disnake.ButtonStyle.secondary),  # noqa: F403
                     ui.Button(label="Mensagens", emoji=mensagem, custom_id=f"MensagensTicket_{ticket_id}", style=disnake.ButtonStyle.secondary),  # noqa: F403
                     ui.Button(label="Auto-close", emoji=clock, custom_id=f"EditarAutoClose_{ticket_id}", style=disnake.ButtonStyle.secondary),  # noqa: F403
+                    ui.Button(label="Categoria", emoji=canal, custom_id=f"CategoriaTicket_{ticket_id}", style=disnake.ButtonStyle.secondary),  # noqa: F403
                 ),
                 ui.ActionRow(
                     ui.Button(label="Voltar", emoji=voltar, custom_id=f"GerenciarTicket_{ticket_id}", style=disnake.ButtonStyle.secondary),  # noqa: F403
                 ),
                 accent_colour=_panel_accent(ticket_data.get("embed", {}).get("hex")),
+            )
+        ]
+
+    def build_category_channel_panel(
+        self,
+        inter: disnake.MessageInteraction,
+        ticket_id: str,
+        cfg: Dict[str, Any],
+    ) -> List[ui.UIComponent]:
+        cfg = cfg if isinstance(cfg, dict) else {}
+        current = cfg.get("categoria_canais_id")
+        current_text = f"<#{current}>" if current else f"{negativo} `auto`"  # noqa: F403
+
+        select = ui.ChannelSelect(
+            custom_id=f"SelecionarCategoriaTicket_{ticket_id}",
+            channel_types=[disnake.ChannelType.category],
+            placeholder="Selecione a categoria onde criar canais (modo canal_privado)",
+            min_values=1,
+            max_values=1,
+        )
+
+        return [
+            ui.Container(
+                _section_with_thumb(
+                    f"**Categoria de Canais**\n-# Atual: {current_text}\n-# Em `auto`, o bot tenta usar a categoria do canal atual.",
+                    inter,
+                ),
+                ui.Separator(),
+                ui.ActionRow(select),
+                ui.ActionRow(
+                    ui.Button(
+                        label="Usar AUTO (limpar)",
+                        emoji=apagar,  # noqa: F403
+                        custom_id=f"LimparCategoriaTicket_{ticket_id}",
+                        style=disnake.ButtonStyle.danger,
+                    ),
+                    ui.Button(
+                        label="Voltar",
+                        emoji=voltar,  # noqa: F403
+                        custom_id=f"ConfigTicket_{ticket_id}",
+                        style=disnake.ButtonStyle.secondary,
+                    ),
+                ),
+                accent_colour=_COLOR_DEFAULT,
             )
         ]
 
@@ -2110,9 +2115,9 @@ class TicketSystem(commands.Cog):
         allow_user_close = bool(perm.get("permitir_usuario_fechar", True))
 
         await self.update_ticket_permissions(ticket_id, staff_roles=role_ids, allow_user_close=allow_user_close)
-        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Atualizando..."))
+        await _v2_edit_response(inter, _loading_components(inter, "Atualizando..."))
         panel = await self.build_ticket_permissions_panel(inter, ticket_id)
-        await inter.edit_original_message(content=None, embeds=None, components=panel)
+        await _v2_edit_original(inter, panel)
 
     async def toggle_user_close(self, inter: disnake.MessageInteraction, ticket_id: str) -> None:
         if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
@@ -2127,9 +2132,9 @@ class TicketSystem(commands.Cog):
         staff_roles = perm.get("staff_roles", []) if isinstance(perm.get("staff_roles"), list) else []
         allow = bool(perm.get("permitir_usuario_fechar", True))
         await self.update_ticket_permissions(ticket_id, staff_roles=[int(x) for x in staff_roles], allow_user_close=(not allow))
-        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Atualizando..."))
+        await _v2_edit_response(inter, _loading_components(inter, "Atualizando..."))
         panel = await self.build_ticket_permissions_panel(inter, ticket_id)
-        await inter.edit_original_message(content=None, embeds=None, components=panel)
+        await _v2_edit_original(inter, panel)
 
     async def clear_staff_roles(self, inter: disnake.MessageInteraction, ticket_id: str) -> None:
         if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
@@ -2144,9 +2149,9 @@ class TicketSystem(commands.Cog):
         allow = bool(perm.get("permitir_usuario_fechar", True))
 
         await self.update_ticket_permissions(ticket_id, staff_roles=[], allow_user_close=allow)
-        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Limpando..."))
+        await _v2_edit_response(inter, _loading_components(inter, "Limpando..."))
         panel = await self.build_ticket_permissions_panel(inter, ticket_id)
-        await inter.edit_original_message(content=None, embeds=None, components=panel)
+        await _v2_edit_original(inter, panel)
 
     async def build_categories_panel(self, inter: disnake.MessageInteraction, ticket_id: str) -> List[ui.UIComponent]:
         ticket_data = await self._get_ticket(ticket_id)
@@ -2332,9 +2337,9 @@ class TicketSystem(commands.Cog):
                 role_ids.append(rid)
 
         await self.update_category_roles(ticket_id, category_id, allowed_roles=role_ids)
-        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Atualizando..."))
+        await _v2_edit_response(inter, _loading_components(inter, "Atualizando..."))
         panel = await self.build_category_permissions_panel(inter, ticket_id, category_id)
-        await inter.edit_original_message(content=None, embeds=None, components=panel)
+        await _v2_edit_original(inter, panel)
 
     async def set_category_mention_roles(self, inter: disnake.MessageInteraction, ticket_id: str, category_id: str, values: List[str]) -> None:
         if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
@@ -2347,25 +2352,25 @@ class TicketSystem(commands.Cog):
                 role_ids.append(rid)
 
         await self.update_category_roles(ticket_id, category_id, mention_roles=role_ids)
-        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Atualizando..."))
+        await _v2_edit_response(inter, _loading_components(inter, "Atualizando..."))
         panel = await self.build_category_permissions_panel(inter, ticket_id, category_id)
-        await inter.edit_original_message(content=None, embeds=None, components=panel)
+        await _v2_edit_original(inter, panel)
 
     async def clear_category_allowed_roles(self, inter: disnake.MessageInteraction, ticket_id: str, category_id: str) -> None:
         if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
             return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
         await self.update_category_roles(ticket_id, category_id, allowed_roles=[])
-        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Atualizando..."))
+        await _v2_edit_response(inter, _loading_components(inter, "Atualizando..."))
         panel = await self.build_category_permissions_panel(inter, ticket_id, category_id)
-        await inter.edit_original_message(content=None, embeds=None, components=panel)
+        await _v2_edit_original(inter, panel)
 
     async def clear_category_mention_roles(self, inter: disnake.MessageInteraction, ticket_id: str, category_id: str) -> None:
         if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
             return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
         await self.update_category_roles(ticket_id, category_id, mention_roles=[])
-        await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Atualizando..."))
+        await _v2_edit_response(inter, _loading_components(inter, "Atualizando..."))
         panel = await self.build_category_permissions_panel(inter, ticket_id, category_id)
-        await inter.edit_original_message(content=None, embeds=None, components=panel)
+        await _v2_edit_original(inter, panel)
 
     def build_send_prompt(self, inter: disnake.MessageInteraction, ticket_id: str) -> List[ui.UIComponent]:
         dropdown = ui.ChannelSelect(
@@ -2397,17 +2402,17 @@ class TicketSystem(commands.Cog):
 
         ticket_data = await self._get_ticket(ticket_id)
         if not ticket_data:
-            return await inter.edit_original_message(content=None, embeds=None, components=_error_components(inter, "Ticket não encontrado."))
+            return await _v2_edit_original(inter, _error_components(inter, "Ticket não encontrado."))
 
         channel = inter.guild.get_channel(channel_id)
         if not isinstance(channel, disnake.TextChannel):
-            return await inter.edit_original_message(content=None, embeds=None, components=_error_components(inter, "Canal inválido."))
+            return await _v2_edit_original(inter, _error_components(inter, "Canal inválido."))
 
         components = self.build_public_ticket_message(guild=inter.guild, ticket_id=ticket_id, ticket=ticket_data)
         try:
             msg = await channel.send(components=components)
         except Exception:
-            return await inter.edit_original_message(content=None, embeds=None, components=_error_components(inter, "Não foi possível enviar a mensagem."))
+            return await _v2_edit_original(inter, _error_components(inter, "Não foi possível enviar a mensagem."))
 
         db = await self._load_ticket_db()
         t = db.get(ticket_id)
@@ -2420,11 +2425,7 @@ class TicketSystem(commands.Cog):
             db[ticket_id] = t
             await self._save_ticket_db(db)
 
-        await inter.edit_original_message(
-            content=None,
-            embeds=None,
-            components=_success_link_components(inter, "Mensagem enviada com sucesso.", url=msg.jump_url, label="Abrir mensagem"),
-        )
+        await _v2_edit_original(inter, _success_link_components(inter, "Mensagem enviada com sucesso.", url=msg.jump_url, label="Abrir mensagem"))
 
     async def sync_ticket_panels(self, inter: disnake.MessageInteraction, ticket_id: str) -> None:
         if not inter.guild or not isinstance(inter.user, disnake.Member):
@@ -2436,12 +2437,12 @@ class TicketSystem(commands.Cog):
 
         ticket_data = await self._get_ticket(ticket_id)
         if not ticket_data:
-            return await inter.edit_original_message(content=None, embeds=None, components=_error_components(inter, "Ticket não encontrado."))
+            return await _v2_edit_original(inter, _error_components(inter, "Ticket não encontrado."))
 
         db = await self._load_ticket_db()
         t = db.get(ticket_id)
         if not isinstance(t, dict):
-            return await inter.edit_original_message(content=None, embeds=None, components=_error_components(inter, "Ticket não encontrado."))
+            return await _v2_edit_original(inter, _error_components(inter, "Ticket não encontrado."))
 
         ids = t.get("ids", [])
         if not isinstance(ids, list):
@@ -2463,7 +2464,7 @@ class TicketSystem(commands.Cog):
                 continue
             try:
                 msg = await channel.fetch_message(msg_id)
-                await msg.edit(content=None, embeds=None, components=components)
+                await _v2_msg_edit(msg, components)
                 new_ids.append(f"{ch_id}_{msg_id}")
                 updated += 1
             except Exception:
@@ -2473,7 +2474,7 @@ class TicketSystem(commands.Cog):
         db[ticket_id] = t
         await self._save_ticket_db(db)
 
-        await inter.edit_original_message(content=None, embeds=None, components=_success_components(inter, f"Sincronizado. Atualizados: {updated} • Falharam: {failed}"))
+        await _v2_edit_original(inter, _success_components(inter, f"Sincronizado. Atualizados: {updated} • Falharam: {failed}"))
 
     async def preview_ticket_panel(self, inter: disnake.MessageInteraction, ticket_id: str) -> None:
         ticket_data = await self._get_ticket(ticket_id)
@@ -2513,39 +2514,31 @@ class TicketSystem(commands.Cog):
             await inter.response.send_message(components=_loading_components(inter, "Abrindo seu ticket..."), ephemeral=True)
 
             if not inter.guild or not isinstance(inter.user, disnake.Member):
-                return await inter.edit_original_message(content=None, embeds=None, components=_error_components(inter, "Use este painel dentro de um servidor."))
+                return await _v2_edit_original(inter, _error_components(inter, "Use este painel dentro de um servidor."))
 
             ticket_data = await self._get_ticket(ticket_id)
             categoria = await self._get_category(ticket_id, category_id)
             if not ticket_data or not categoria:
-                return await inter.edit_original_message(content=None, embeds=None, components=_error_components(inter, "Ticket ou categoria não encontrados."))
+                return await _v2_edit_original(inter, _error_components(inter, "Ticket ou categoria não encontrados."))
 
             cfg = ticket_data.get("config", {})
             roles_permitidos = categoria.get("roles_permitidos", []) if isinstance(categoria.get("roles_permitidos"), list) else []
             if roles_permitidos and not self._is_staff(inter.user, cfg) and not self._has_any_role(inter.user, [str(r) for r in roles_permitidos]):
                 roles_mentions = " ".join(f"<@&{rid}>" for rid in roles_permitidos[:8])
-                return await inter.edit_original_message(
-                    content=None,
-                    embeds=None,
-                    components=_error_components(inter, f"Você não pode abrir esta categoria. Cargos necessários: {roles_mentions or '`Não disponível`'}"),
-                )
+                return await _v2_edit_original(inter, _error_components(inter, f"Você não pode abrir esta categoria. Cargos necessários: {roles_mentions or '`Não disponível`'}"))
 
             max_open = int(cfg.get("max_abertos_por_usuario", 1))
             open_count = await self._count_open_for_user(inter.user.id, ticket_id=ticket_id)
             if open_count >= max_open:
-                return await inter.edit_original_message(
-                    content=None,
-                    embeds=None,
-                    components=_error_components(inter, f"Você já possui {open_count} ticket(s) aberto(s) neste painel. Limite: {max_open}."),
-                )
+                return await _v2_edit_original(inter, _error_components(inter, f"Você já possui {open_count} ticket(s) aberto(s) neste painel. Limite: {max_open}."))
 
             open_id = _gen_id()
             channel, first_message = await self._create_ticket_destination(inter=inter, ticket=ticket_data, categoria=categoria, open_id=open_id)
             if not channel or not first_message:
-                return await inter.edit_original_message(content=None, embeds=None, components=_error_components(inter, "Não foi possível criar o ticket."))
+                return await _v2_edit_original(inter, _error_components(inter, "Não foi possível criar o ticket."))
 
             url = first_message.jump_url
-            await inter.edit_original_message(content=None, embeds=None, components=_success_link_components(inter, "Ticket criado com sucesso.", url=url, label="Acessar ticket"))
+            await _v2_edit_original(inter, _success_link_components(inter, "Ticket criado com sucesso.", url=url, label="Acessar ticket"))
 
             record: Dict[str, Any] = {
                 "ticketID": ticket_id,
@@ -2895,7 +2888,7 @@ class TicketSystem(commands.Cog):
 
         member = await self._resolve_member(guild, int(record["user_id"]))
         if not member:
-            return await inter.edit_original_message(content=None, embeds=None, components=_error_components(inter, "Usuário não encontrado."))
+            return await _v2_edit_original(inter, _error_components(inter, "Usuário não encontrado."))
 
         msg_cfg = cfg.get("mensagem_lembrete", {}) if isinstance(cfg.get("mensagem_lembrete"), dict) else dict(_DEFAULT_REMINDER_MESSAGE)
         url = await self._record_ticket_url(record, guild=guild)
@@ -2917,9 +2910,9 @@ class TicketSystem(commands.Cog):
         try:
             await member.send(components=components, allowed_mentions=disnake.AllowedMentions(users=True, roles=False, everyone=False))
         except Exception:
-            return await inter.edit_original_message(content=None, embeds=None, components=_error_components(inter, "Não foi possível enviar DM."))
+            return await _v2_edit_original(inter, _error_components(inter, "Não foi possível enviar DM."))
 
-        await inter.edit_original_message(content=None, embeds=None, components=_success_components(inter, "Lembrete enviado."))
+        await _v2_edit_original(inter, _success_components(inter, "Lembrete enviado."))
 
     async def claim_ticket(self, inter: disnake.MessageInteraction, open_id: str) -> None:
         record = self._open_tickets.get(open_id)
@@ -2992,7 +2985,7 @@ class TicketSystem(commands.Cog):
         mention_line = " ".join([mention_user] + mentions).strip()
         components_to_edit = ([ui.TextDisplay(mention_line)] + panel) if mention_line else panel
         try:
-            await msg.edit(content=None, embeds=None, components=components_to_edit)
+            await _v2_msg_edit(msg, components_to_edit)
         except Exception:
             pass
 
@@ -3027,7 +3020,7 @@ class TicketSystem(commands.Cog):
             self._channel_to_open.pop(int(record["channel_id"]), None)
             self._mark_open_dirty()
 
-        await inter.edit_original_message(content=None, embeds=None, components=_success_components(inter, "Ticket fechado."))
+        await _v2_edit_original(inter, _success_components(inter, "Ticket fechado."))
 
     async def _close_ticket_internal(
         self,
@@ -3339,17 +3332,17 @@ class TicketSystem(commands.Cog):
         if cid == "GerenciarPainelTicket":
             if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
                 return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
-            await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Carregando..."))
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando..."))
             panel = await self.build_admin_home(inter)
-            return await inter.edit_original_message(content=None, embeds=None, components=panel)
+            return await _v2_edit_original(inter, panel)
 
         if cid == "RecarregarPainelTickets":
             if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
                 return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
-            await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Recarregando..."))
+            await _v2_edit_response(inter, _loading_components(inter, "Recarregando..."))
             await self._reload_open_cache()
             panel = await self.build_admin_home(inter)
-            return await inter.edit_original_message(content=None, embeds=None, components=panel)
+            return await _v2_edit_original(inter, panel)
 
         if cid == "CriarTicket":
             if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
@@ -3360,9 +3353,9 @@ class TicketSystem(commands.Cog):
             if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
                 return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
             ticket_id = cid.split("_", 1)[1]
-            await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Carregando..."))
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando..."))
             panel = await self.build_ticket_overview(inter, ticket_id)
-            return await inter.edit_original_message(content=None, embeds=None, components=panel)
+            return await _v2_edit_original(inter, panel)
 
         if cid.startswith("EditarTicket_"):
             if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
@@ -3377,9 +3370,30 @@ class TicketSystem(commands.Cog):
             if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
                 return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
             ticket_id = cid.split("_", 1)[1]
-            await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Carregando..."))
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando..."))
             panel = await self.build_ticket_config_panel(inter, ticket_id)
-            return await inter.edit_original_message(content=None, embeds=None, components=panel)
+            return await _v2_edit_original(inter, panel)
+
+        if cid.startswith("CategoriaTicket_"):
+            if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+                return await inter.response.send_message(components=_error_components(inter, "Faltam permissoes."), ephemeral=True)
+            ticket_id = cid.split("_", 1)[1]
+            ticket_data = await self._get_ticket(ticket_id)
+            if not ticket_data:
+                return await inter.response.send_message(components=_error_components(inter, "Ticket nao encontrado."), ephemeral=True)
+            cfg = ticket_data.get("config", {})
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando..."))
+            panel = self.build_category_channel_panel(inter, ticket_id, cfg)
+            return await _v2_edit_original(inter, panel)
+
+        if cid.startswith("LimparCategoriaTicket_"):
+            if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+                return await inter.response.send_message(components=_error_components(inter, "Faltam permissoes."), ephemeral=True)
+            ticket_id = cid.split("_", 1)[1]
+            await _v2_edit_response(inter, _loading_components(inter, "Salvando..."))
+            await self.update_ticket_category_parent(ticket_id, None)
+            panel = await self.build_ticket_config_panel(inter, ticket_id)
+            return await _v2_edit_original(inter, panel)
 
         if cid.startswith("EditarConfigGeral_"):
             if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
@@ -3405,9 +3419,9 @@ class TicketSystem(commands.Cog):
             if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
                 return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
             ticket_id = cid.split("_", 1)[1]
-            await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Carregando..."))
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando..."))
             panel = await self.build_ticket_messages_panel(inter, ticket_id)
-            return await inter.edit_original_message(content=None, embeds=None, components=panel)
+            return await _v2_edit_original(inter, panel)
 
         if cid.startswith("EditarMsgPublica_"):
             if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
@@ -3476,9 +3490,9 @@ class TicketSystem(commands.Cog):
             if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
                 return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
             ticket_id = cid.split("_", 1)[1]
-            await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Carregando..."))
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando..."))
             panel = await self.build_ticket_permissions_panel(inter, ticket_id)
-            return await inter.edit_original_message(content=None, embeds=None, components=panel)
+            return await _v2_edit_original(inter, panel)
 
         if cid.startswith("ToggleUserClose_"):
             ticket_id = cid.split("_", 1)[1]
@@ -3492,9 +3506,9 @@ class TicketSystem(commands.Cog):
             if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
                 return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
             ticket_id = cid.split("_", 1)[1]
-            await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Carregando..."))
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando..."))
             panel = await self.build_categories_panel(inter, ticket_id)
-            return await inter.edit_original_message(content=None, embeds=None, components=panel)
+            return await _v2_edit_original(inter, panel)
 
         if cid.startswith("CriarCategoria_"):
             if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
@@ -3523,9 +3537,9 @@ class TicketSystem(commands.Cog):
                 return
             ticket_id = parts[1]
             category_id = parts[2]
-            await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Carregando..."))
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando..."))
             panel = await self.build_category_permissions_panel(inter, ticket_id, category_id)
-            return await inter.edit_original_message(content=None, embeds=None, components=panel)
+            return await _v2_edit_original(inter, panel)
 
         if cid.startswith("ClearCatAllowed_"):
             parts = cid.split("_")
@@ -3609,9 +3623,9 @@ class TicketSystem(commands.Cog):
             ticket_id = inter.values[0]
             if ticket_id == "__none__":
                 return await inter.response.send_message(components=_error_components(inter, "Nenhum ticket disponível."), ephemeral=True)
-            await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Carregando..."))
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando..."))
             panel = await self.build_ticket_overview(inter, ticket_id)
-            return await inter.edit_original_message(content=None, embeds=None, components=panel)
+            return await _v2_edit_original(inter, panel)
 
         if cid.startswith("GerenciarCategoriasTicket_"):
             if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
@@ -3620,9 +3634,9 @@ class TicketSystem(commands.Cog):
             category_id = inter.values[0]
             if category_id == "__none__":
                 return await inter.response.send_message(components=_error_components(inter, "Nenhuma categoria disponível."), ephemeral=True)
-            await inter.response.edit_message(content=None, embeds=None, components=_loading_components(inter, "Carregando..."))
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando..."))
             panel = await self.build_category_overview(inter, ticket_id, category_id)
-            return await inter.edit_original_message(content=None, embeds=None, components=panel)
+            return await _v2_edit_original(inter, panel)
 
         if cid.startswith("SelecionarCanalTicket_"):
             ticket_id = cid.split("_", 1)[1]
@@ -3632,6 +3646,19 @@ class TicketSystem(commands.Cog):
                 return await inter.response.send_message(components=_error_components(inter, "Canal inválido."), ephemeral=True)
             return await self.send_ticket_panel(inter, ticket_id, channel_id)
 
+
+        if cid.startswith("SelecionarCategoriaTicket_"):
+            if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
+                return await inter.response.send_message(components=_error_components(inter, "Faltam permissoes."), ephemeral=True)
+            ticket_id = cid.split("_", 1)[1]
+            try:
+                categoria_id = int(inter.values[0])
+            except Exception:
+                return await inter.response.send_message(components=_error_components(inter, "Categoria invalida."), ephemeral=True)
+            await _v2_edit_response(inter, _loading_components(inter, "Salvando..."))
+            await self.update_ticket_category_parent(ticket_id, categoria_id)
+            panel = await self.build_ticket_config_panel(inter, ticket_id)
+            return await _v2_edit_original(inter, panel)
         if cid.startswith("PermStaffRoles_"):
             ticket_id = cid.split("_", 1)[1]
             return await self.set_staff_roles(inter, ticket_id, list(inter.values))
