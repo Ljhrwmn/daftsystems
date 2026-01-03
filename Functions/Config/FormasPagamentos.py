@@ -127,6 +127,23 @@ class MercadoPagoPagamento():
         qrcodeURL = criar_qr_code(qr_code)
 
         return qr_code, qrcodeURL, payment
+
+    def CancelarPagamento(payment_id: str) -> bool:
+        db = ObterFormasPagamento()
+        mp = db["mercadopago"]
+        access_token = mp.get("access_key")
+        if not access_token:
+            return False
+        url = f"https://api.mercadopago.com/v1/payments/{payment_id}"
+        headers = {
+            "Authorization": f"Bearer {access_token}"
+        }
+        payload = {"status": "cancelled"}
+        try:
+            response = requests.put(url=url, headers=headers, json=payload, timeout=15)
+            return response.status_code in (200, 201)
+        except Exception:
+            return False
     
     def ReembolsarBanco(paymantData):
         db = ObterFormasPagamento()

@@ -4,6 +4,14 @@ from datetime import *
 from Functions.CarregarEmojis import *
 from Functions.VerificarPerms import *
 
+def _format_currency(value: float) -> str:
+    try:
+        value = float(value)
+    except Exception:
+        value = 0.0
+    return f"R${value:,.2f}".replace(",", "_").replace(".", ",").replace("_", ".")
+
+
 def ObterDatabase():
     with open("Database/Vendas/historicos.json") as f:
         db = json.load(f)
@@ -77,14 +85,36 @@ def ObterVendaPainel(inter: disnake.MessageInteraction, id: str):
         inline=True
     )
 
-    pagamento_tipo = "Mercado Pago" if db[id]["info"]["pagamento"]["paymentID"] else "EFI Bank" if db[id]["info"]["pagamento"]["txid"] else "Semi Automático"
-    pagamento_id = db[id]["info"]["pagamento"]["paymentID"] if pagamento_tipo == "Mercado Pago" else db[id]["info"]["pagamento"]["txid"] if pagamento_tipo == "EFI Bank" else "Não disponível"
+    pagamento = db[id]["info"].get("pagamento", {})
+    metodo = pagamento.get("metodo")
+    try:
+        saldo_usado = float(pagamento.get("saldo_usado", 0.0))
+    except Exception:
+        saldo_usado = 0.0
+    saldo_line = ""
+    if saldo_usado > 0:
+        saldo_line = f"\nSaldo usado: {_format_currency(saldo_usado)}"
+    if metodo == "Saldo":
+        pagamento_tipo = "Saldo"
+        pagamento_id = "Saldo interno"
+    elif pagamento.get("paymentID"):
+        pagamento_tipo = "Mercado Pago"
+        pagamento_id = pagamento.get("paymentID")
+    elif pagamento.get("txid"):
+        pagamento_tipo = "EFI Bank"
+        pagamento_id = pagamento.get("txid")
+    elif pagamento.get("copiacola"):
+        pagamento_tipo = "Semi Automatico"
+        pagamento_id = "Nao disponivel"
+    else:
+        pagamento_tipo = "Nao definido"
+        pagamento_id = "Nao disponivel"
     embed.add_field(
         name="Informações do pagamento",
         value=f"""
 ```
-🏧 Pagamento: PIX - {pagamento_tipo}
-🧾 ID do pagamento: {pagamento_id}
+🏧 Pagamento: {pagamento_tipo}
+🧾 ID do pagamento: {pagamento_id}{saldo_line}
 🛒 Reembolsado: {"Sim" if db[id]["info"]["reembolso"] == True else "Não"}
 ```""",
         inline=False
@@ -111,13 +141,15 @@ def ObterVendaPainel(inter: disnake.MessageInteraction, id: str):
         inline=True
     )
 
+    supports_refund = bool(pagamento.get("paymentID")) or metodo == "Saldo"
+
     components = [
         disnake.ui.Button(
             style=disnake.ButtonStyle.red,
             label="Reembolsar",
             emoji=bancoBloqueado,
             custom_id=f"ReembolsarProduto_{id}",
-            disabled = not db[id]["info"]["pagamento"]["paymentID"] or db[id]["info"]["reembolso"]
+            disabled = (not supports_refund) or db[id]["info"]["reembolso"]
         )
     ]
 

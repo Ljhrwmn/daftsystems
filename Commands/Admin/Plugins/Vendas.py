@@ -312,7 +312,7 @@ def ObterPainelPrincipal(inter: disnake.MessageInteraction) -> List[ui.UICompone
                     label="Sistema de Saldo",
                     emoji=dollar,  # noqa: F403
                     custom_id="GerenciarSistemaDeSaldo",
-                    disabled=True,
+                    disabled=False,
                 ),
                 ui.Button(
                     style=disnake.ButtonStyle.success,

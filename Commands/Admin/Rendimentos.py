@@ -11,12 +11,22 @@ from Functions.CarregarEmojis import *  # noqa: F403
 from Functions.VerificarPerms import *  # noqa: F403
 
 _DB_PATH = "Database/Vendas/historicos.json"
+_TOPUPS_PATH = "Database/Saldo/topups.json"
 
 
 def ObterDatabase() -> Dict[str, Any]:
     with open(_DB_PATH) as f:
         db = json.load(f)
         return db if isinstance(db, dict) else {}
+
+
+def _load_topups() -> Dict[str, Any]:
+    try:
+        with open(_TOPUPS_PATH) as f:
+            data = json.load(f)
+            return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
 
 
 def _thumb_url(inter_or_guild: Any) -> str:
@@ -91,6 +101,15 @@ def _parse_timestamp(timestamp_str: Optional[str]) -> Optional[datetime]:
         return None
 
 
+def _parse_iso_timestamp(timestamp_str: Optional[str]) -> Optional[datetime]:
+    if not timestamp_str:
+        return None
+    try:
+        return datetime.fromisoformat(timestamp_str)
+    except Exception:
+        return None
+
+
 def _sale_value(dados_venda: Dict[str, Any]) -> Optional[float]:
     try:
         quantidade = float(dados_venda["info"].get("quantidade", 0))
@@ -106,6 +125,8 @@ def calcular_rendimentos(periodo: str = "total") -> Dict[str, Any]:
     total_vendas = 0
     total_ganho = 0.0
     total_produtos_entregues = 0
+    saldo_recarregado = 0.0
+    saldo_usado = 0.0
 
     hoje = datetime.now()
     if periodo == "hoje":
@@ -133,18 +154,45 @@ def calcular_rendimentos(periodo: str = "total") -> Dict[str, Any]:
 
             quantidade = dados_venda["info"].get("quantidade", 0)
             valor = dados_venda["info"].get("valorFinal", 0.0)
+            pagamento = dados_venda["info"].get("pagamento", {})
 
             total_vendas += 1
             total_ganho += float(quantidade) * float(valor)
             total_produtos_entregues += quantidade
+            if isinstance(pagamento, dict):
+                if pagamento.get("metodo") == "Saldo":
+                    saldo_usado += float(quantidade) * float(valor)
+                else:
+                    try:
+                        saldo_usado += float(pagamento.get("saldo_usado", 0.0))
+                    except Exception:
+                        pass
         except (KeyError, ValueError) as e:
             print(f"Erro ao processar a venda {venda_id}: {e}")
+            continue
+
+    topups = _load_topups()
+    for entry in topups.values():
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("status") != "paid":
+            continue
+        ts = _parse_iso_timestamp(entry.get("paid_at") or entry.get("created_at"))
+        if not ts:
+            continue
+        if data_inicial and ts < data_inicial:
+            continue
+        try:
+            saldo_recarregado += float(entry.get("amount", 0.0))
+        except Exception:
             continue
 
     return {
         "total_vendas": total_vendas,
         "total_ganho": total_ganho,
         "total_produtos_entregues": total_produtos_entregues,
+        "saldo_recarregado": saldo_recarregado,
+        "saldo_usado": saldo_usado,
     }
 
 
@@ -279,18 +327,31 @@ def _render_rendimentos_panel(
     total_vendas = resultados.get("total_vendas", 0)
     total_ganho = float(resultados.get("total_ganho", 0.0))
     total_produtos = resultados.get("total_produtos_entregues", 0)
+    saldo_recarregado = float(resultados.get("saldo_recarregado", 0.0))
+    saldo_usado = float(resultados.get("saldo_usado", 0.0))
 
     header = "**Rendimentos**\n-# Painel financeiro com visao geral."
     summary = (
         f"{caixa} **Vendas:** `{total_vendas}`\n"  # noqa: F403
         f"{dollar} **Receita:** `{_format_currency(total_ganho)}`\n"  # noqa: F403
+        f"{carteira} **Saldo recarregado:** `{_format_currency(saldo_recarregado)}`\n"  # noqa: F403
+        f"{carteira} **Pagos com saldo:** `{_format_currency(saldo_usado)}`\n"  # noqa: F403
         f"{produtoEntregue} **Itens entregues:** `{total_produtos}`"  # noqa: F403
     )
 
-    max_value = max(float(total_vendas), float(total_ganho), float(total_produtos), 1.0)
+    max_value = max(
+        float(total_vendas),
+        float(total_ganho),
+        float(total_produtos),
+        float(saldo_recarregado),
+        float(saldo_usado),
+        1.0,
+    )
     chart_lines = [
         f"Vendas       | {_bar(float(total_vendas), max_value)} {total_vendas}",
         f"Receita      | {_bar(float(total_ganho), max_value)} {_format_currency(total_ganho)}",
+        f"Saldo +      | {_bar(float(saldo_recarregado), max_value)} {_format_currency(saldo_recarregado)}",
+        f"Saldo usado  | {_bar(float(saldo_usado), max_value)} {_format_currency(saldo_usado)}",
         f"Itens        | {_bar(float(total_produtos), max_value)} {total_produtos}",
     ]
     chart_text = "```\n" + "\n".join(chart_lines) + "\n```"
@@ -329,6 +390,14 @@ def _render_rendimentos_panel(
             style=disnake.ButtonStyle.success if periodo == "total" else disnake.ButtonStyle.secondary,
         ),
     )
+    back_row = ui.ActionRow(
+        ui.Button(
+            label="Voltar",
+            emoji=voltar,  # noqa: F403
+            custom_id="PainelInicial",
+            style=disnake.ButtonStyle.secondary,
+        ),
+    )
 
     chart_title = f"Receita - {period_label}"
     chart_url = _chart_url(chart_title, labels, values) if labels else None
@@ -348,6 +417,7 @@ def _render_rendimentos_panel(
             ui.TextDisplay(footer),
             ui.Separator(),
             buttons,
+            back_row,
         ),
     ]
 
@@ -385,7 +455,8 @@ class RendimentosCommand(commands.Cog):
         if inter.component.custom_id == "GerenciarPainelRendimento":
             resultados = calcular_rendimentos(periodo="total")
             components = _render_rendimentos_panel(inter, "total", resultados)
-            await inter.response.send_message(components=components, ephemeral=True)
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando painel..."))
+            await _v2_edit_original(inter, components)
 
         elif inter.component.custom_id.startswith("VisualizarRendimento"):
             periodo_map = {

@@ -76,6 +76,172 @@ def ObterVenda(vendaID):
         venda = db[vendaID]
         return venda
 
+
+_SALDO_PATH = "Database/Saldo/saldos.json"
+
+
+def _saldo_load():
+    try:
+        with open(_SALDO_PATH) as f:
+            data = json.load(f)
+            return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _saldo_save(data):
+    os.makedirs(os.path.dirname(_SALDO_PATH), exist_ok=True)
+    with open(_SALDO_PATH, "w") as f:
+        json.dump(data, f, indent=4)
+
+
+def _saldo_get_balance(guild_id, user_id) -> float:
+    data = _saldo_load()
+    guild = data.get(str(guild_id), {})
+    entry = guild.get(str(user_id), {})
+    try:
+        return float(entry.get("saldo", 0.0))
+    except Exception:
+        return 0.0
+
+
+def _saldo_set_balance(guild_id, user_id, balance: float) -> float:
+    data = _saldo_load()
+    guild = data.setdefault(str(guild_id), {})
+    guild[str(user_id)] = {
+        "saldo": round(float(balance), 2),
+        "updated_at": datetime.utcnow().isoformat(),
+    }
+    _saldo_save(data)
+    return float(guild[str(user_id)]["saldo"])
+
+
+def _saldo_deduct(guild_id, user_id, amount: float):
+    amount = float(amount)
+    data = _saldo_load()
+    guild = data.get(str(guild_id), {})
+    entry = guild.get(str(user_id), {})
+    try:
+        balance = float(entry.get("saldo", 0.0))
+    except Exception:
+        balance = 0.0
+    if balance < amount:
+        return False, balance
+    new_balance = round(balance - amount, 2)
+    guild[str(user_id)] = {
+        "saldo": new_balance,
+        "updated_at": datetime.utcnow().isoformat(),
+    }
+    data[str(guild_id)] = guild
+    _saldo_save(data)
+    return True, new_balance
+
+
+def _saldo_add(guild_id, user_id, amount: float) -> float:
+    amount = float(amount)
+    data = _saldo_load()
+    guild = data.get(str(guild_id), {})
+    entry = guild.get(str(user_id), {})
+    try:
+        balance = float(entry.get("saldo", 0.0))
+    except Exception:
+        balance = 0.0
+    new_balance = round(balance + amount, 2)
+    guild[str(user_id)] = {
+        "saldo": new_balance,
+        "updated_at": datetime.utcnow().isoformat(),
+    }
+    data[str(guild_id)] = guild
+    _saldo_save(data)
+    return new_balance
+
+
+def _saldo_format(value: float) -> str:
+    try:
+        value = float(value)
+    except Exception:
+        value = 0.0
+    return f"R${value:,.2f}".replace(",", "_").replace(".", ",").replace("_", ".")
+
+def _saldo_discount_applied(carrinho) -> bool:
+    info = carrinho.get("info", {}).get("saldo", {})
+    return isinstance(info, dict) and bool(info.get("aplicado"))
+
+
+def _saldo_discount_value(carrinho) -> float:
+    info = carrinho.get("info", {}).get("saldo", {})
+    if not isinstance(info, dict) or not info.get("aplicado"):
+        return 0.0
+    try:
+        return float(info.get("valor", 0.0))
+    except Exception:
+        return 0.0
+
+
+def _saldo_apply_discount(carrinho, guild_id, user_id):
+    if _saldo_discount_applied(carrinho):
+        return False, 0.0, "Saldo ja aplicado."
+    try:
+        valor_final = float(carrinho["info"]["valorFinal"])
+    except Exception:
+        valor_final = 0.0
+    if valor_final <= 0:
+        return False, 0.0, "Valor do carrinho invalido."
+    saldo = _saldo_get_balance(guild_id, user_id)
+    if saldo <= 0:
+        return False, 0.0, "Saldo indisponivel."
+    if saldo >= valor_final:
+        return False, 0.0, "Saldo suficiente para pagamento total."
+    desconto = min(saldo, valor_final)
+    ok, _ = _saldo_deduct(guild_id, user_id, desconto)
+    if not ok:
+        return False, 0.0, "Saldo insuficiente."
+    carrinho["info"].setdefault("saldo", {})
+    carrinho["info"]["saldo"]["aplicado"] = True
+    carrinho["info"]["saldo"]["valor"] = round(desconto, 2)
+    carrinho["info"]["valorFinal"] = "{:.2f}".format(valor_final - desconto)
+    pagamento = carrinho["info"].setdefault("pagamento", {})
+    pagamento["saldo_usado"] = round(desconto, 2)
+    return True, round(desconto, 2), ""
+
+
+def _saldo_release_discount(carrinho, guild_id, user_id) -> float:
+    if not _saldo_discount_applied(carrinho):
+        return 0.0
+    desconto = _saldo_discount_value(carrinho)
+    if desconto <= 0:
+        carrinho["info"]["saldo"]["aplicado"] = False
+        carrinho["info"]["saldo"]["valor"] = 0.0
+        return 0.0
+    _saldo_add(guild_id, user_id, desconto)
+    try:
+        valor_final = float(carrinho["info"]["valorFinal"])
+    except Exception:
+        valor_final = 0.0
+    carrinho["info"]["valorFinal"] = "{:.2f}".format(valor_final + desconto)
+    carrinho["info"]["saldo"]["aplicado"] = False
+    carrinho["info"]["saldo"]["valor"] = 0.0
+    pagamento = carrinho["info"].get("pagamento", {})
+    if isinstance(pagamento, dict):
+        pagamento.pop("saldo_usado", None)
+    return desconto
+
+
+def _registrar_reembolso(venda_id: str) -> None:
+    try:
+        with open("Database/Vendas/historicos.json") as f:
+            historicos = json.load(f)
+    except Exception:
+        return
+    if venda_id not in historicos:
+        return
+    historicos[venda_id]["info"]["reembolso"] = True
+    try:
+        with open("Database/Vendas/historicos.json", "w") as f:
+            json.dump(historicos, f, indent=4)
+    except Exception:
+        return
+
 class Logs():
     async def EnviarLogs(inter: disnake.MessageInteraction, content: str, embed: disnake.Embed, components: tuple, files=None):
         with open("Database/Server/canais.json") as f:
@@ -178,6 +344,7 @@ class Carrinho():
                     db = json.load(f)
 
                 carrinho = ObterCarrinho(self.carrinhoID)
+                _saldo_release_discount(carrinho, inter.guild.id, carrinho["server"]["usuario"])
                 campo = ObterCampo(carrinho["produtoID"], carrinho["campoID"])
                 valor_total = round(int(quant) * float(campo["preco"]), 2)
 
@@ -214,6 +381,7 @@ class Carrinho():
             carrinho = ObterCarrinho(self.carrinhoID)
             produtoID = carrinho["produtoID"]
             cupomInserido = inter.text_values["cupom"]
+            _saldo_release_discount(carrinho, inter.guild.id, carrinho["server"]["usuario"])
 
             with open("Database/Vendas/produtos.json") as f:
                 produtos = json.load(f)
@@ -268,6 +436,14 @@ class Carrinho():
             carrinho = ObterCarrinho(carrinhoID)
             produto = ObterProduto(carrinho["produtoID"])
             campo = ObterCampo(carrinho["produtoID"], carrinho["campoID"])
+            saldo = _saldo_get_balance(inter.guild.id, inter.user.id)
+            try:
+                valor_final = float(carrinho["info"]["valorFinal"])
+            except Exception:
+                valor_final = 0.0
+            saldo_aplicado = _saldo_discount_applied(carrinho)
+            saldo_desconto = _saldo_discount_value(carrinho)
+            saldo_ok = saldo >= valor_final
 
             embed = disnake.Embed(
                 description="## Revisão do pedido",
@@ -282,14 +458,36 @@ class Carrinho():
 
             embed.add_field(name="Quantidade", value=f"``{carrinho["info"]["quantidade"]}``", inline=True)
             embed.add_field(name="Em estoque", value=f"``{len(campo["estoque"])}``", inline=True)
+            embed.add_field(
+                name="Saldo disponivel",
+                value=f"`{_saldo_format(saldo)}` | {positivo if saldo_ok else negativo} {('Suficiente' if saldo_ok else 'Insuficiente')}",  # noqa: F403
+                inline=True,
+            )
+            if saldo_aplicado and saldo_desconto > 0:
+                embed.add_field(
+                    name="Saldo aplicado",
+                    value=f"`-{_saldo_format(saldo_desconto)}`",
+                    inline=True,
+                )
             embed.add_field(name="Informações do pedido", value=f"``{carrinho["info"]["quantidade"]}x {produto["nome"]} - {campo["nome"]}``", inline=False)
             embed.set_footer(text=inter.guild.name, icon_url=inter.guild.icon)
 
+            row1 = [
+                disnake.ui.Button(style=disnake.ButtonStyle.green, label="Prosseguir para pagamento", emoji=arrow, custom_id=f"ProsseguirPagamento_{carrinhoID}"),
+                disnake.ui.Button(style=disnake.ButtonStyle.blurple, label="Pagar com saldo", emoji=carteira, custom_id=f"PagarSaldo_{carrinhoID}", disabled=not saldo_ok),
+                disnake.ui.Button(style=disnake.ButtonStyle.blurple, label="Editar", emoji=editar, custom_id=f"EditarQuantidade_{carrinhoID}")
+            ]
+            if saldo_aplicado:
+                row1.append(
+                    disnake.ui.Button(style=disnake.ButtonStyle.secondary, label="Remover desconto", emoji=apagar, custom_id=f"SaldoDescontoRemover_{carrinhoID}")
+                )
+            elif saldo > 0 and not saldo_ok:
+                row1.append(
+                    disnake.ui.Button(style=disnake.ButtonStyle.secondary, label="Usar saldo como desconto", emoji=carteira, custom_id=f"SaldoDesconto_{carrinhoID}")
+                )
+
             components = [
-                [
-                    disnake.ui.Button(style=disnake.ButtonStyle.green, label="Prosseguir para pagamento", emoji=arrow, custom_id=f"ProsseguirPagamento_{carrinhoID}"),
-                    disnake.ui.Button(style=disnake.ButtonStyle.blurple, label="Editar", emoji=editar, custom_id=f"EditarQuantidade_{carrinhoID}")
-                ],
+                row1,
                 [
                     disnake.ui.Button(label="Utilizar Cupom", emoji=cupom, custom_id=f"UsarCupom_{carrinhoID}"),
                     disnake.ui.Button(style=disnake.ButtonStyle.red, label="Cancelar pedido", emoji=apagar, custom_id=f"CancelarCarrinho_{carrinhoID}")
@@ -423,6 +621,13 @@ class Carrinho():
     async def Cancelar(inter: disnake.MessageInteraction, carrinhoID: str, send=True):
         carrinho = ObterCarrinho(carrinhoID)
         await Carrinho.CancelarPagamento(carrinhoID)
+        try:
+            pagamento = carrinho.get("info", {}).get("pagamento", {})
+            pago = isinstance(pagamento, dict) and pagamento.get("status") == "paid"
+        except Exception:
+            pago = False
+        if not pago:
+            _saldo_release_discount(carrinho, inter.guild.id, carrinho["server"]["usuario"])
         produto = ObterProduto(carrinho["produtoID"])
         campo = ObterCampo(carrinho["produtoID"], carrinho["campoID"])
 
@@ -570,6 +775,10 @@ class Carrinho():
                 "cupom": {
                     "usado": None,
                     "valorAntes": round(float(campo["preco"]), 2),
+                },
+                "saldo": {
+                    "aplicado": False,
+                    "valor": 0.0
                 }
             }
         }
@@ -650,11 +859,78 @@ class Carrinho():
             pass
 
         try:
+            try:
+                pagamento = carrinho.get("info", {}).get("pagamento", {})
+                pago = isinstance(pagamento, dict) and pagamento.get("status") == "paid"
+            except Exception:
+                pago = False
+            if not pago:
+                _saldo_release_discount(carrinho, inter.guild.id, carrinho["server"]["usuario"])
             del carrinhos_db[carrinho_id]
             with open("Database/Vendas/carrinhos.json", "w") as carrinhos_file:
                 json.dump(carrinhos_db, carrinhos_file, indent=4)
         except:
             pass
+
+    @staticmethod
+    async def AplicarDescontoSaldo(inter: disnake.MessageInteraction, carrinhoID: str):
+        carrinho = ObterCarrinho(carrinhoID)
+        if not carrinho:
+            return await inter.response.send_message(f"{negativo} Carrinho nao encontrado.", ephemeral=True)
+        await inter.response.edit_message(f"{carregarAnimado} Aplicando saldo...", embed=None, components=None)
+
+        try:
+            ok, desconto, motivo = _saldo_apply_discount(carrinho, inter.guild.id, carrinho["server"]["usuario"])
+            if not ok:
+                embed, components = Carrinho.Mensagens.ObterMensagemCarrinho(inter, carrinhoID)
+                await inter.edit_original_message("", embed=embed, components=components)
+                return await inter.followup.send(f"{negativo} {motivo}", ephemeral=True)
+
+            with open("Database/Vendas/carrinhos.json") as f:
+                db = json.load(f)
+            db[carrinhoID] = carrinho
+            with open("Database/Vendas/carrinhos.json", "w") as f:
+                json.dump(db, f, indent=4)
+
+            embed, components = Carrinho.Mensagens.ObterMensagemCarrinho(inter, carrinhoID)
+            await inter.edit_original_message("", embed=embed, components=components)
+            await inter.followup.send(f"{positivo} Saldo aplicado ao carrinho.", ephemeral=True)
+        except Exception as e:
+            embed, components = Carrinho.Mensagens.ObterMensagemCarrinho(inter, carrinhoID)
+            await inter.edit_original_message("", embed=embed, components=components)
+            print(e)
+            await inter.followup.send(f"{negativo} Ocorreu um erro, tente novamente.", ephemeral=True)
+        return
+
+    @staticmethod
+    async def RemoverDescontoSaldo(inter: disnake.MessageInteraction, carrinhoID: str):
+        carrinho = ObterCarrinho(carrinhoID)
+        if not carrinho:
+            return await inter.response.send_message(f"{negativo} Carrinho nao encontrado.", ephemeral=True)
+        await inter.response.edit_message(f"{carregarAnimado} Removendo saldo...", embed=None, components=None)
+
+        try:
+            desconto = _saldo_release_discount(carrinho, inter.guild.id, carrinho["server"]["usuario"])
+            if desconto <= 0:
+                embed, components = Carrinho.Mensagens.ObterMensagemCarrinho(inter, carrinhoID)
+                await inter.edit_original_message("", embed=embed, components=components)
+                return await inter.followup.send(f"{negativo} Nenhum desconto aplicado.", ephemeral=True)
+
+            with open("Database/Vendas/carrinhos.json") as f:
+                db = json.load(f)
+            db[carrinhoID] = carrinho
+            with open("Database/Vendas/carrinhos.json", "w") as f:
+                json.dump(db, f, indent=4)
+
+            embed, components = Carrinho.Mensagens.ObterMensagemCarrinho(inter, carrinhoID)
+            await inter.edit_original_message("", embed=embed, components=components)
+            await inter.followup.send(f"{positivo} Desconto removido e saldo devolvido.", ephemeral=True)
+        except Exception as e:
+            embed, components = Carrinho.Mensagens.ObterMensagemCarrinho(inter, carrinhoID)
+            await inter.edit_original_message("", embed=embed, components=components)
+            print(e)
+            await inter.followup.send(f"{negativo} Ocorreu um erro, tente novamente.", ephemeral=True)
+        return
 
     @staticmethod
     async def ProsseguirPagamento(inter: disnake.MessageInteraction, carrinhoID: str):
@@ -688,6 +964,11 @@ class Carrinho():
             if float(carrinho["info"]["valorFinal"]) == 0:
                 await Carrinho.EntregarPedido(inter, carrinhoID)
                 return
+            saldo_desconto = _saldo_discount_value(carrinho)
+            if saldo_desconto > 0:
+                pagamento = carrinho["info"].setdefault("pagamento", {})
+                pagamento["saldo_usado"] = round(saldo_desconto, 2)
+                Pagamentos.SalvarPagamento(carrinho, carrinhoID)
 
             # gerar pagamento -> pega a melhor chave encontrada (MP, Efi ou Semi)
 
@@ -697,6 +978,12 @@ class Carrinho():
             if not FormaPagamento:
                 embed, components = Carrinho.Mensagens.ObterMensagemCarrinho(inter, carrinhoID)
                 await inter.edit_original_message("", embed=embed, components=components)
+                _saldo_release_discount(carrinho, inter.guild.id, carrinho["server"]["usuario"])
+                with open("Database/Vendas/carrinhos.json") as f:
+                    db = json.load(f)
+                db[carrinhoID] = carrinho
+                with open("Database/Vendas/carrinhos.json", "w") as f:
+                    json.dump(db, f, indent=4)
                 await Carrinho.CancelarPagamento(carrinhoID)
                 await inter.followup.send(f"{negativo} Ocorreu um erro, nenhum método de pagamento implementado.", ephemeral=True)
                 await Logs.EnviarLogs(inter, f"{negativo} Ocorreu um erro: Não há formas de pagamento disponíveis!\n-# @everyone", None, None)
@@ -726,6 +1013,89 @@ class Carrinho():
             elif FormaPagamento == "EfiBank":
                 verificarPagamento = asyncio.create_task(Carrinho.VerificarPagamentoEfiBank(inter, carrinhoID))
                 tasksPagamento[carrinhoID] = verificarPagamento
+
+        except Exception as e:
+            embed, components = Carrinho.Mensagens.ObterMensagemCarrinho(inter, carrinhoID)
+            await inter.edit_original_message("", embed=embed, components=components)
+            print(e)
+            await inter.followup.send(f"{negativo} Ocorreu um erro, tente novamente.", ephemeral=True)
+            return
+
+    @staticmethod
+    async def ProsseguirPagamentoSaldo(inter: disnake.MessageInteraction, carrinhoID: str):
+        carrinho = ObterCarrinho(carrinhoID)
+        await Carrinho.CancelarCarrinho(carrinhoID)
+        await inter.response.edit_message(f"{carregarAnimado} Processando saldo...", embed=None, components=None)
+
+        try:
+            if not Carrinho.VerificarQuantidade(carrinhoID, carrinho["info"]["quantidade"]):
+                embed, components = Carrinho.Mensagens.ObterMensagemCarrinho(inter, carrinhoID)
+                await inter.edit_original_message("", embed=embed, components=components)
+                await inter.followup.send(
+                    f"{negativo} A quantidade excede/nAœo alcanAa o limite definido para o produto.",
+                    ephemeral=True,
+                )
+                return
+
+            if not Carrinho.VerificarValores(carrinhoID):
+                embed, components = Carrinho.Mensagens.ObterMensagemCarrinho(inter, carrinhoID)
+                await inter.edit_original_message("", embed=embed, components=components)
+                await inter.followup.send(
+                    f"{negativo} O valor do carrinho excede/nAœo alcanAa o limite definido para o produto.",
+                    ephemeral=True,
+                )
+                return
+
+            try:
+                valor_final = float(carrinho["info"]["valorFinal"])
+            except Exception:
+                valor_final = 0.0
+
+            if valor_final == 0:
+                await Carrinho.EntregarPedido(inter, carrinhoID)
+                return
+
+            saldo = _saldo_get_balance(inter.guild.id, inter.user.id)
+            if saldo < valor_final:
+                embed, components = Carrinho.Mensagens.ObterMensagemCarrinho(inter, carrinhoID)
+                await inter.edit_original_message("", embed=embed, components=components)
+                await inter.followup.send(
+                    f"{negativo} Saldo insuficiente. Use /saldo para adicionar creditos.",
+                    ephemeral=True,
+                )
+                return
+
+            ok, _ = _saldo_deduct(inter.guild.id, inter.user.id, valor_final)
+            if not ok:
+                embed, components = Carrinho.Mensagens.ObterMensagemCarrinho(inter, carrinhoID)
+                await inter.edit_original_message("", embed=embed, components=components)
+                await inter.followup.send(
+                    f"{negativo} Saldo insuficiente. Tente novamente.",
+                    ephemeral=True,
+                )
+                return
+
+            carrinho["info"]["pagamento"]["copiacola"] = None
+            carrinho["info"]["pagamento"]["txid"] = None
+            carrinho["info"]["pagamento"]["url"] = None
+            carrinho["info"]["pagamento"]["paymentID"] = None
+            saldo_desconto = _saldo_discount_value(carrinho)
+            total_saldo = round(valor_final + saldo_desconto, 2)
+            carrinho["info"]["pagamento"]["metodo"] = "Saldo"
+            carrinho["info"]["pagamento"]["saldo_usado"] = total_saldo
+
+            with open("Database/Vendas/carrinhos.json") as f:
+                db = json.load(f)
+            db[carrinhoID] = carrinho
+            with open("Database/Vendas/carrinhos.json", "w") as f:
+                json.dump(db, f, indent=4)
+
+            await inter.edit_original_message(
+                f"{positivo} Pagamento confirmado com saldo. Separando pedido...",
+                embed=None,
+                components=None,
+            )
+            await Carrinho.EntregarPedido(inter, carrinhoID)
 
         except Exception as e:
             embed, components = Carrinho.Mensagens.ObterMensagemCarrinho(inter, carrinhoID)
@@ -853,6 +1223,9 @@ class Carrinho():
         carrinho = ObterCarrinho(carrinhoID)
         produto = ObterProduto(carrinho["produtoID"])
         campo = ObterCampo(carrinho["produtoID"], carrinho["campoID"])
+        pagamento = carrinho["info"].setdefault("pagamento", {})
+        pagamento["status"] = "paid"
+        Pagamentos.SalvarPagamento(carrinho, carrinhoID)
 
         await inter.edit_original_message(f"**Produto pago com sucesso.**\nAguarde um momento enquanto separamos seu pedido.", embed=None, components=None)
         user = inter.guild.get_member(int(carrinho["server"]["usuario"]))
@@ -914,13 +1287,24 @@ class Carrinho():
             embed.description = f"Usuário {user.mention} teve seu dinheiro devolvido se o método usado for extornável, poís está fora de estoque."
             await Logs.EnviarLogs(inter, content=None, embed=embed, components=None)
 
-            if carrinho["info"]["pagamento"]["paymentID"]: # falta o do txid
+            pagamento = carrinho["info"].get("pagamento", {})
+            try:
+                saldo_usado = float(pagamento.get("saldo_usado", 0.0))
+            except Exception:
+                saldo_usado = 0.0
+            if pagamento.get("paymentID"):
                 MercadoPagoPagamento.ReembolsarBanco(
                     paymantData={
-                        "id": carrinho["info"]["pagamento"]["paymentID"]
+                        "id": pagamento.get("paymentID")
                     }
                 )
-            
+                if saldo_usado > 0:
+                    _saldo_add(inter.guild.id, carrinho["server"]["usuario"], saldo_usado)
+            elif pagamento.get("metodo") == "Saldo":
+                valor_reembolso = saldo_usado if saldo_usado > 0 else float(carrinho["info"]["valorFinal"])
+                _saldo_add(inter.guild.id, carrinho["server"]["usuario"], valor_reembolso)
+            elif saldo_usado > 0:
+                _saldo_add(inter.guild.id, carrinho["server"]["usuario"], saldo_usado)
             content = f"O estoque do produto `{produto["nome"]} -> {campo["nome"]}` esgotou.\n-# @everyone"
             await Logs.EnviarLogs(inter, content, None, components)
             vendaID = await Entrega.RegistrarEntrega(inter, carrinhoID)
@@ -947,6 +1331,9 @@ class Carrinho():
             await inter.channel.send(content="**Não foi possível enviar seu produto na sua DM**\nSalve o produto entregue. O carrinho fecha em `120 segundos`", file=disnake.File(arquivo, filename="itens_comprados.txt"), embed=embed, components=components)
 
         vendaID = await Entrega.RegistrarEntrega(inter, carrinhoID, arquivo)
+        pagamento = carrinho["info"].get("pagamento", {})
+        reembolso_disponivel = bool(pagamento.get("paymentID")) or pagamento.get("metodo") == "Saldo"
+
 
         components = [
             disnake.ui.Button(
@@ -959,7 +1346,7 @@ class Carrinho():
                 label="Reembolsar",
                 emoji=bancoBloqueado,
                 custom_id=f"ReembolsarProduto_{vendaID}",
-                disabled=False if carrinho["info"]["pagamento"]["paymentID"] else True
+                disabled=not reembolso_disponivel
             )
         ]
 
@@ -1098,6 +1485,17 @@ class Entrega():
             db = json.load(f)
         
         db[carrinhoID] = carrinho
+        pagamento = db[carrinhoID].get("info", {}).get("pagamento", {})
+        if isinstance(pagamento, dict) and "metodo" not in pagamento:
+            if pagamento.get("paymentID"):
+                pagamento["metodo"] = "MercadoPago"
+            elif pagamento.get("txid"):
+                pagamento["metodo"] = "EfiBank"
+            elif pagamento.get("copiacola"):
+                pagamento["metodo"] = "SemiAuto"
+            else:
+                pagamento["metodo"] = "Gratis"
+            db[carrinhoID]["info"]["pagamento"] = pagamento
         db[carrinhoID]["info"]["timestamp"] = datetime.now().strftime("%d/%m/%Y %H:%M")
         db[carrinhoID]["info"]["reembolso"] = False
 
@@ -1228,9 +1626,21 @@ class CarrinhoExtension(commands.Cog):
             carrinhoID = inter.component.custom_id.replace("UsarCupom_", "")
             await inter.response.send_modal(Carrinho.AlterarCupom(carrinhoID))
 
+        elif inter.component.custom_id.startswith("SaldoDescontoRemover_"):
+            carrinhoID = inter.component.custom_id.replace("SaldoDescontoRemover_", "")
+            await Carrinho.RemoverDescontoSaldo(inter, carrinhoID)
+
+        elif inter.component.custom_id.startswith("SaldoDesconto_"):
+            carrinhoID = inter.component.custom_id.replace("SaldoDesconto_", "")
+            await Carrinho.AplicarDescontoSaldo(inter, carrinhoID)
+
         elif inter.component.custom_id.startswith("ProsseguirPagamento_"):
             carrinhoID = inter.component.custom_id.replace("ProsseguirPagamento_", "")
             await Carrinho.ProsseguirPagamento(inter, carrinhoID)
+
+        elif inter.component.custom_id.startswith("PagarSaldo_"):
+            carrinhoID = inter.component.custom_id.replace("PagarSaldo_", "")
+            await Carrinho.ProsseguirPagamentoSaldo(inter, carrinhoID)
         
         elif inter.component.custom_id.startswith("CodigoCopiaCola_"):
             carrinhoID = inter.component.custom_id.replace("CodigoCopiaCola_", "")
@@ -1260,17 +1670,32 @@ class CarrinhoExtension(commands.Cog):
             )
 
             if verificar_permissao(inter.user.id):
-                if venda["info"]["pagamento"]["paymentID"]:
+                if venda["info"].get("reembolso"):
+                    return await inter.edit_original_message(
+                        f"{negativo} Este pedido ja foi reembolsado."
+                    )
+                pagamento = venda["info"].get("pagamento", {})
+                metodo = pagamento.get("metodo")
+                try:
+                    saldo_usado = float(pagamento.get("saldo_usado", 0.0))
+                except Exception:
+                    saldo_usado = 0.0
+                if pagamento.get("paymentID"):
                     paymentData = {
-                        "id": venda["info"]["pagamento"]["paymentID"]
+                        "id": pagamento.get("paymentID")
                     }
                     MercadoPagoPagamento.ReembolsarBanco(paymentData)
+                    if saldo_usado > 0:
+                        _saldo_add(inter.guild.id, venda["server"]["usuario"], saldo_usado)
                     await inter.edit_original_message(f"{positivo} Reembolsado com sucesso.")
+                    _registrar_reembolso(vendaID)
 
                     try:
-                        member = inter.guild.get_channel(venda["server"]["usuario"])
-                        await member.send(embed=embed)
-                    except: pass
+                        member = inter.guild.get_member(int(venda["server"]["usuario"]))
+                        if member:
+                            await member.send(embed=embed)
+                    except:
+                        pass
 
                     embed.description = f'Um moderador executou um reembolso e todo o valor (`R${venda["info"]["valorFinal"]}`) foi reembolsado.\nVeja as informações sobre o reembolso abaixo.'
                     embed.add_field(
@@ -1279,7 +1704,30 @@ class CarrinhoExtension(commands.Cog):
                         inline=True
                     )
                     await Logs.EnviarLogs(inter, content=None, components=None, embed=embed)
-                else: return await inter.edit_original_message(f"{negativo} Esse método de pagamento é incompativel com o reembolso.")
+                elif metodo == "Saldo":
+                    valor_reembolso = saldo_usado if saldo_usado > 0 else float(venda["info"]["valorFinal"])
+                    _saldo_add(inter.guild.id, venda["server"]["usuario"], valor_reembolso)
+                    await inter.edit_original_message(f"{positivo} Reembolsado com sucesso.")
+                    _registrar_reembolso(vendaID)
+
+                    try:
+                        member = inter.guild.get_member(int(venda["server"]["usuario"]))
+                        if member:
+                            await member.send(embed=embed)
+                    except:
+                        pass
+
+                    embed.description = f'Um moderador executou um reembolso e todo o valor (`R${venda["info"]["valorFinal"]}`) foi reembolsado.\nVeja as informacoes sobre o reembolso abaixo.'
+                    embed.add_field(
+                        name="Moderador",
+                        value=f"{inter.user.mention}",
+                        inline=True
+                    )
+                    await Logs.EnviarLogs(inter, content=None, components=None, embed=embed)
+                else:
+                    return await inter.edit_original_message(
+                        f"{negativo} Esse metodo de pagamento e incompativel com o reembolso."
+                    )
 
             else: await inter.edit_original_message(f"{negativo} Faltam permissões para executar essa ação para executar essa ação")
 
