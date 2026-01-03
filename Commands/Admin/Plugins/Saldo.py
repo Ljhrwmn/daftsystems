@@ -1,10 +1,10 @@
-﻿import asyncio
+import asyncio
 import json
 import os
 import random
 import string
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 import disnake
@@ -21,11 +21,29 @@ from Functions.Config.FormasPagamentos import (  # noqa: F403
 )
 from Functions.VerificarPerms import *  # noqa: F403
 
+
+# =========================
+# Arquivos / Configurações
+# =========================
+
 _DB_SALDOS = "Database/Saldo/saldos.json"
 _DB_TOPUPS = "Database/Saldo/topups.json"
 _DB_CONFIG = "Database/Saldo/config.json"
-_MAX_BALANCE = 1000.0
-_PAYMENT_TIMEOUT = 10 * 60
+
+_DEFAULT_MAX_BALANCE = 1000.0
+_DEFAULT_PAYMENT_TIMEOUT = 10 * 60  # 10 minutos
+
+_ADMIN_PAGE_SIZE = 12
+_USER_HISTORY_SIZE = 10
+
+# Atualização ao vivo do painel do admin (lista)
+_DEFAULT_ADMIN_LIVE_INTERVAL = 5  # segundos
+_DEFAULT_ADMIN_LIVE_DURATION = 2 * 60  # 2 minutos
+
+
+# =========================
+# Utilidades de persistência
+# =========================
 
 
 def _ensure_parent(path: str) -> None:
@@ -34,20 +52,30 @@ def _ensure_parent(path: str) -> None:
 
 def _load_json(path: str, default: Any) -> Any:
     try:
-        with open(path) as f:
+        with open(path, "r", encoding="utf-8") as f:
             return json.load(f)
     except Exception:
         return default
 
 
 def _save_json(path: str, payload: Any) -> None:
+    """
+    Escrita atômica: escreve em arquivo temporário e faz replace.
+    Evita ler JSON quebrado em leituras concorrentes.
+    """
     _ensure_parent(path)
-    with open(path, "w") as f:
-        json.dump(payload, f, indent=4)
+    tmp = f"{path}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=4, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def _now_utc() -> datetime:
+    return datetime.utcnow()
 
 
 def _now_iso() -> str:
-    return datetime.utcnow().isoformat()
+    return _now_utc().replace(microsecond=0).isoformat()
 
 
 def _parse_dt(value: Optional[str]) -> datetime:
@@ -64,13 +92,150 @@ def _new_id(prefix: str = "sd") -> str:
     return f"{prefix}_{suffix}"
 
 
+def _safe_float(value: Any, default: float = 0.0) -> float:
+    try:
+        return float(value)
+    except Exception:
+        return default
+
+
 def _format_currency(value: float) -> str:
     return f"R${value:,.2f}".replace(",", "_").replace(".", ",").replace("_", ".")
 
 
+def _fmt_short_dt(iso: Optional[str]) -> str:
+    dt = _parse_dt(iso)
+    if dt == datetime.min:
+        return "-"
+    return dt.strftime("%d/%m %H:%M")
+
+
+def _fmt_long_dt(iso: Optional[str]) -> str:
+    dt = _parse_dt(iso)
+    if dt == datetime.min:
+        return "-"
+    return dt.strftime("%d/%m/%Y %H:%M:%S")
+
+
+def _human_ttl(seconds: int) -> str:
+    if seconds <= 0:
+        return "00:00"
+    m, s = divmod(seconds, 60)
+    h, m = divmod(m, 60)
+    if h > 0:
+        return f"{h:02d}:{m:02d}:{s:02d}"
+    return f"{m:02d}:{s:02d}"
+
+
+# =========================
+# Banco: Saldo / Recargas
+# =========================
+
+
+def _load_saldos() -> Dict[str, Dict[str, Dict[str, Any]]]:
+    data = _load_json(_DB_SALDOS, {})
+    return data if isinstance(data, dict) else {}
+
+
+def _save_saldos(data: Dict[str, Dict[str, Dict[str, Any]]]) -> None:
+    _save_json(_DB_SALDOS, data)
+
+
+def _load_topups() -> Dict[str, Dict[str, Any]]:
+    data = _load_json(_DB_TOPUPS, {})
+    return data if isinstance(data, dict) else {}
+
+
+def _save_topups(data: Dict[str, Dict[str, Any]]) -> None:
+    _save_json(_DB_TOPUPS, data)
+
+
+def _load_config() -> Dict[str, Any]:
+    data = _load_json(_DB_CONFIG, {})
+    if not isinstance(data, dict):
+        data = {}
+    data.setdefault("enabled", True)
+    data.setdefault("max_balance", _DEFAULT_MAX_BALANCE)
+    data.setdefault("payment_timeout", _DEFAULT_PAYMENT_TIMEOUT)
+    data.setdefault("admin_live_interval", _DEFAULT_ADMIN_LIVE_INTERVAL)
+    data.setdefault("admin_live_duration", _DEFAULT_ADMIN_LIVE_DURATION)
+    return data
+
+
+def _save_config(data: Dict[str, Any]) -> None:
+    _save_json(_DB_CONFIG, data)
+
+
+def _saldo_enabled() -> bool:
+    return bool(_load_config().get("enabled", True))
+
+
+def _max_balance() -> float:
+    return _safe_float(_load_config().get("max_balance", _DEFAULT_MAX_BALANCE), _DEFAULT_MAX_BALANCE)
+
+
+def _payment_timeout() -> int:
+    try:
+        return int(_load_config().get("payment_timeout", _DEFAULT_PAYMENT_TIMEOUT))
+    except Exception:
+        return _DEFAULT_PAYMENT_TIMEOUT
+
+
+def _admin_live_interval() -> int:
+    try:
+        return int(_load_config().get("admin_live_interval", _DEFAULT_ADMIN_LIVE_INTERVAL))
+    except Exception:
+        return _DEFAULT_ADMIN_LIVE_INTERVAL
+
+
+def _admin_live_duration() -> int:
+    try:
+        return int(_load_config().get("admin_live_duration", _DEFAULT_ADMIN_LIVE_DURATION))
+    except Exception:
+        return _DEFAULT_ADMIN_LIVE_DURATION
+
+
+def _get_balance(data: Dict[str, Dict[str, Dict[str, Any]]], guild_id: str, user_id: str) -> float:
+    guild = data.get(guild_id, {})
+    entry = guild.get(user_id, {})
+    return _safe_float(entry.get("saldo", 0.0), 0.0)
+
+
+def _set_balance(
+    data: Dict[str, Dict[str, Dict[str, Any]]],
+    guild_id: str,
+    user_id: str,
+    balance: float,
+) -> None:
+    guild = data.setdefault(guild_id, {})
+    guild[user_id] = {"saldo": round(balance, 2), "updated_at": _now_iso()}
+
+
+def _available_methods() -> List[str]:
+    forms = ObterFormasPagamento()
+    methods: List[str] = []
+
+    mp = forms.get("mercadopago", {}) if isinstance(forms, dict) else {}
+    efi = forms.get("efi", {}) if isinstance(forms, dict) else {}
+    semi = forms.get("semiauto", {}) if isinstance(forms, dict) else {}
+
+    if mp.get("habilitado") and mp.get("configurado"):
+        methods.append("mercadopago")
+    if efi.get("habilitado") and efi.get("configurado"):
+        methods.append("efi")
+    if semi.get("habilitado") and semi.get("configurado") and semi.get("chavePix"):
+        methods.append("semiauto")
+    return methods
+
+
+# =========================
+# Formatação: método / status
+# =========================
+
+
 def _status_text(status: str) -> str:
     mapping = {
-        "draft": f"{reload} `Escolha forma`",  # noqa: F403
+        "draft": f"{reload} `Aguardando método`",  # noqa: F403
         "pending": f"{clock} `Pendente`",  # noqa: F403
         "paid": f"{positivo} `Pago`",  # noqa: F403
         "cancelled": f"{negativo} `Cancelado`",  # noqa: F403
@@ -86,11 +251,7 @@ def _gateway_status(enabled: bool) -> str:
 
 
 def _method_label(method: Optional[str]) -> str:
-    labels = {
-        "mercadopago": "Mercado Pago",
-        "efi": "Efi Bank",
-        "semiauto": "Semi Auto",
-    }
+    labels = {"mercadopago": "Mercado Pago", "efi": "Efi Bank", "semiauto": "Semi Auto"}
     return labels.get(method or "", "-")
 
 
@@ -102,74 +263,26 @@ def _method_emoji(method: Optional[str]) -> str:
     }
     return mapping.get(method or "", carteira)  # noqa: F403
 
-def _load_saldos() -> Dict[str, Dict[str, Dict[str, Any]]]:
-    return _load_json(_DB_SALDOS, {})
+
+def _expires_at(topup: Dict[str, Any]) -> Optional[datetime]:
+    created = _parse_dt(topup.get("created_at"))
+    if created == datetime.min:
+        return None
+    return created + timedelta(seconds=_payment_timeout())
 
 
-def _save_saldos(data: Dict[str, Dict[str, Dict[str, Any]]]) -> None:
-    _save_json(_DB_SALDOS, data)
+def _expires_in_seconds(topup: Dict[str, Any]) -> Optional[int]:
+    if topup.get("status") != "pending":
+        return None
+    exp = _expires_at(topup)
+    if not exp:
+        return None
+    return int((exp - _now_utc()).total_seconds())
 
 
-def _load_topups() -> Dict[str, Dict[str, Any]]:
-    return _load_json(_DB_TOPUPS, {})
-
-
-def _save_topups(data: Dict[str, Dict[str, Any]]) -> None:
-    _save_json(_DB_TOPUPS, data)
-
-
-def _load_config() -> Dict[str, Any]:
-    data = _load_json(_DB_CONFIG, {})
-    if not isinstance(data, dict):
-        data = {}
-    if "enabled" not in data:
-        data["enabled"] = True
-    return data
-
-
-def _save_config(data: Dict[str, Any]) -> None:
-    _save_json(_DB_CONFIG, data)
-
-
-def _saldo_enabled() -> bool:
-    return bool(_load_config().get("enabled", True))
-
-
-def _get_balance(data: Dict[str, Dict[str, Dict[str, Any]]], guild_id: str, user_id: str) -> float:
-    guild = data.get(guild_id, {})
-    entry = guild.get(user_id, {})
-    try:
-        return float(entry.get("saldo", 0.0))
-    except Exception:
-        return 0.0
-
-
-def _set_balance(
-    data: Dict[str, Dict[str, Dict[str, Any]]],
-    guild_id: str,
-    user_id: str,
-    balance: float,
-) -> None:
-    guild = data.setdefault(guild_id, {})
-    guild[user_id] = {
-        "saldo": round(balance, 2),
-        "updated_at": _now_iso(),
-    }
-
-
-def _available_methods() -> List[str]:
-    forms = ObterFormasPagamento()
-    methods = []
-    mp = forms.get("mercadopago", {})
-    efi = forms.get("efi", {})
-    semi = forms.get("semiauto", {})
-    if mp.get("habilitado") and mp.get("configurado"):
-        methods.append("mercadopago")
-    if efi.get("habilitado") and efi.get("configurado"):
-        methods.append("efi")
-    if semi.get("habilitado") and semi.get("configurado") and semi.get("chavePix"):
-        methods.append("semiauto")
-    return methods
+# =========================
+# UI helpers (Components v2)
+# =========================
 
 
 def _thumb_url(inter_or_guild: Any) -> str:
@@ -184,9 +297,9 @@ def _thumb_url(inter_or_guild: Any) -> str:
     bot_ref = getattr(inter_or_guild, "bot", None) or getattr(inter_or_guild, "client", None)
     if bot_ref and getattr(bot_ref, "user", None):
         return bot_ref.user.display_avatar.url
-    user = getattr(inter_or_guild, "user", None)
-    if user and getattr(user, "display_avatar", None):
-        return user.display_avatar.url
+    user_obj = getattr(inter_or_guild, "user", None)
+    if user_obj and getattr(user_obj, "display_avatar", None):
+        return user_obj.display_avatar.url
     return "https://cdn.discordapp.com/embed/avatars/0.png"
 
 
@@ -197,78 +310,157 @@ def _section_with_thumb(text: str, inter_or_guild: Any) -> ui.UIComponent:
     return ui.TextDisplay(text)
 
 
-def _loading_components(inter_or_guild: Any, text: str) -> List[ui.UIComponent]:
-    return [
-        ui.Container(
-            _section_with_thumb(f"{carregarAnimado} **{text}**", inter_or_guild),  # noqa: F403
-        )
-    ]
+def _ui_header(inter: Any, title: str, subtitle: str = "") -> ui.UIComponent:
+    if subtitle:
+        return _section_with_thumb(f"**{title}**\n-# {subtitle}", inter)
+    return _section_with_thumb(f"**{title}**", inter)
 
 
-def _error_components(inter_or_guild: Any, text: str) -> List[ui.UIComponent]:
-    return [
-        ui.Container(
-            _section_with_thumb(f"{negativo} **{text}**", inter_or_guild),  # noqa: F403
-        )
-    ]
+def _loading_components(inter: Any, text: str) -> List[ui.UIComponent]:
+    return [ui.Container(_ui_header(inter, f"{carregarAnimado} {text}"))]  # noqa: F403
 
 
-def _success_components(inter_or_guild: Any, text: str) -> List[ui.UIComponent]:
-    return [
-        ui.Container(
-            _section_with_thumb(f"{positivo} **{text}**", inter_or_guild),  # noqa: F403
-        )
-    ]
+def _error_components(inter: Any, text: str) -> List[ui.UIComponent]:
+    return [ui.Container(_ui_header(inter, f"{negativo} {text}"))]  # noqa: F403
 
 
-async def _v2_edit_response(inter: Any, components: List[ui.UIComponent]) -> None:
+def _success_components(inter: Any, text: str) -> List[ui.UIComponent]:
+    return [ui.Container(_ui_header(inter, f"{positivo} {text}"))]  # noqa: F403
+
+
+async def _v2_edit_response(inter: disnake.MessageInteraction, components: List[ui.UIComponent]) -> None:
     await inter.response.edit_message(embeds=[], components=components)
 
 
-async def _v2_edit_original(inter: Any, components: List[ui.UIComponent]) -> None:
+async def _v2_edit_original(inter: disnake.MessageInteraction, components: List[ui.UIComponent]) -> None:
     await inter.edit_original_message(embeds=[], components=components)
 
-def _render_admin_panel(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
+
+async def _toast(inter: disnake.MessageInteraction, content: str) -> None:
+    try:
+        await inter.followup.send(content=content, ephemeral=True)
+    except Exception:
+        pass
+
+
+# =========================
+# UI: Admin (Dashboard / Lista / Detalhes)
+# =========================
+
+
+def _sum_balances_for_guild(saldos: Dict[str, Dict[str, Dict[str, Any]]], guild_id: str) -> Tuple[float, int]:
+    total = 0.0
+    users = 0
+    guild = saldos.get(guild_id, {})
+    if not isinstance(guild, dict):
+        return 0.0, 0
+    for entry in guild.values():
+        if not isinstance(entry, dict):
+            continue
+        val = _safe_float(entry.get("saldo", 0.0), 0.0)
+        if val > 0:
+            users += 1
+        total += val
+    return total, users
+
+
+def _count_topups_for_guild(
+    topups: Dict[str, Dict[str, Any]],
+    guild_id: str,
+) -> Dict[str, int]:
+    counts: Dict[str, int] = {
+        "draft": 0,
+        "pending": 0,
+        "paid": 0,
+        "cancelled": 0,
+        "expired": 0,
+        "blocked": 0,
+        "error": 0,
+        "total": 0,
+    }
+    for entry in topups.values():
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("guild_id") != guild_id:
+            continue
+        status = entry.get("status", "pending")
+        counts["total"] += 1
+        if status in counts:
+            counts[status] += 1
+        else:
+            counts["error"] += 1
+    return counts
+
+
+def _render_admin_dashboard(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
+    cfg = _load_config()
+    enabled = bool(cfg.get("enabled", True))
+
+    guild_id = str(inter.guild.id) if inter.guild else "0"
+
     saldos = _load_saldos()
     topups = _load_topups()
-    enabled = _saldo_enabled()
 
-    total = 0.0
-    for guild in saldos.values():
-        for entry in guild.values():
-            try:
-                total += float(entry.get("saldo", 0.0))
-            except Exception:
-                continue
-
-    pending = 0
-    for entry in topups.values():
-        if entry.get("status") == "pending":
-            pending += 1
+    total_balance, users_with_balance = _sum_balances_for_guild(saldos, guild_id)
+    counts = _count_topups_for_guild(topups, guild_id)
 
     forms = ObterFormasPagamento()
-    mp = forms.get("mercadopago", {})
-    efi = forms.get("efi", {})
-    semi = forms.get("semiauto", {})
+    mp = forms.get("mercadopago", {}) if isinstance(forms, dict) else {}
+    efi = forms.get("efi", {}) if isinstance(forms, dict) else {}
+    semi = forms.get("semiauto", {}) if isinstance(forms, dict) else {}
 
-    header = "**Sistema de Saldo**\n-# Creditos para usuarios com PIX e controle de recargas."
+    mp_on = bool(mp.get("habilitado") and mp.get("configurado"))
+    efi_on = bool(efi.get("habilitado") and efi.get("configurado"))
+    semi_on = bool(semi.get("habilitado") and semi.get("configurado") and semi.get("chavePix"))
+
     summary = (
         f"{carteira} **Sistema:** {_gateway_status(enabled)}\n"  # noqa: F403
-        f"{carteira} **Saldo total:** `{_format_currency(total)}`\n"  # noqa: F403
-        f"{clock} **Recargas pendentes:** `{pending}`\n"  # noqa: F403
-        f"{mercadopagoE} **Mercado Pago:** {_gateway_status(bool(mp.get('habilitado') and mp.get('configurado')))}\n"  # noqa: F403
-        f"{efibankE} **Efi Bank:** {_gateway_status(bool(efi.get('habilitado') and efi.get('configurado')))}\n"  # noqa: F403
-        f"{recibo} **Semi Auto:** {_gateway_status(bool(semi.get('habilitado') and semi.get('configurado')))}"  # noqa: F403
+        f"{carteira} **Saldo total (servidor):** `{_format_currency(total_balance)}`\n"  # noqa: F403
+        f"{user} **Usuários com saldo:** `{users_with_balance}`\n"  # noqa: F403
+        f"{clock} **Pendentes:** `{counts['pending']}` | "  # noqa: F403
+        f"{positivo} **Pagas:** `{counts['paid']}` | "  # noqa: F403
+        f"{negativo} **Finalizadas:** `{counts['cancelled'] + counts['expired'] + counts['blocked']}`\n"  # noqa: F403
+        f"{mercadopagoE} **Mercado Pago:** {_gateway_status(mp_on)}\n"  # noqa: F403
+        f"{efibankE} **Efi Bank:** {_gateway_status(efi_on)}\n"  # noqa: F403
+        f"{recibo} **Semi Auto:** {_gateway_status(semi_on)}\n"  # noqa: F403
+        f"⚙️ **Limites:** Max `{_format_currency(_max_balance())}` • Timeout `{int(_payment_timeout()/60)}min`"
     )
+
     toggle_label = "Desativar sistema" if enabled else "Ativar sistema"
     toggle_style = disnake.ButtonStyle.danger if enabled else disnake.ButtonStyle.success
 
     return [
         ui.Container(
-            _section_with_thumb(header, inter),
+            _ui_header(inter, "Painel do Saldo (Admin)", "Monitoramento e gestão de recargas em tempo real."),
             ui.Separator(),
             ui.TextDisplay(summary),
             ui.Separator(),
+            ui.ActionRow(
+                ui.Button(
+                    label=f"Pendentes ({counts['pending']})",
+                    emoji=clock,  # noqa: F403
+                    custom_id="SaldoAdminList_pending_0",
+                    style=disnake.ButtonStyle.primary,
+                ),
+                ui.Button(
+                    label="Todas",
+                    emoji=reload,  # noqa: F403
+                    custom_id="SaldoAdminList_all_0",
+                    style=disnake.ButtonStyle.secondary,
+                ),
+                ui.Button(
+                    label="Pagas",
+                    emoji=positivo,  # noqa: F403
+                    custom_id="SaldoAdminList_paid_0",
+                    style=disnake.ButtonStyle.secondary,
+                ),
+                ui.Button(
+                    label="Finalizadas",
+                    emoji=negativo,  # noqa: F403
+                    custom_id="SaldoAdminList_final_0",
+                    style=disnake.ButtonStyle.secondary,
+                ),
+            ),
             ui.ActionRow(
                 ui.Button(
                     label=toggle_label,
@@ -277,13 +469,11 @@ def _render_admin_panel(inter: disnake.MessageInteraction) -> List[ui.UIComponen
                     style=toggle_style,
                 ),
                 ui.Button(
-                    label="Ver recargas",
+                    label="Atualizar",
                     emoji=reload,  # noqa: F403
-                    custom_id="SaldoAdminList",
-                    style=disnake.ButtonStyle.primary,
+                    custom_id="GerenciarSistemaDeSaldo",
+                    style=disnake.ButtonStyle.secondary,
                 ),
-            ),
-            ui.ActionRow(
                 ui.Button(
                     label="Voltar",
                     emoji=voltar,  # noqa: F403
@@ -295,58 +485,209 @@ def _render_admin_panel(inter: disnake.MessageInteraction) -> List[ui.UIComponen
     ]
 
 
-def _render_admin_list(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
+def _filter_topups_for_admin(
+    topups: Dict[str, Dict[str, Any]],
+    guild_id: str,
+    filter_key: str,
+) -> List[Tuple[str, Dict[str, Any]]]:
+    # filter_key: pending / all / paid / final / draft
+    filtered: List[Tuple[str, Dict[str, Any]]] = []
+    for topup_id, entry in topups.items():
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("guild_id") != guild_id:
+            continue
+        status = entry.get("status", "pending")
+        if filter_key == "all":
+            pass
+        elif filter_key == "final":
+            if status not in ("cancelled", "expired", "blocked"):
+                continue
+        else:
+            if status != filter_key:
+                continue
+        clone = dict(entry)
+        clone["id"] = topup_id
+        filtered.append((topup_id, clone))
+
+    filtered.sort(key=lambda item: _parse_dt(item[1].get("created_at")), reverse=True)
+    return filtered
+
+
+def _render_admin_list(
+    inter: disnake.MessageInteraction,
+    filter_key: str = "pending",
+    page: int = 0,
+    live: bool = False,
+    live_until_iso: Optional[str] = None,
+) -> List[ui.UIComponent]:
     topups = _load_topups()
-    ordered = sorted(topups.items(), key=lambda item: _parse_dt(item[1].get("created_at")), reverse=True)
-    recent = ordered[:25]
+    guild_id = str(inter.guild.id) if inter.guild else "0"
 
-    lines = []
-    for topup_id, entry in recent:
-        user_id = entry.get("user_id")
-        amount = entry.get("amount", 0.0)
+    items = _filter_topups_for_admin(topups, guild_id, filter_key)
+    total = len(items)
+
+    page_size = _ADMIN_PAGE_SIZE
+    total_pages = max(1, (total + page_size - 1) // page_size)
+    page = max(0, min(page, total_pages - 1))
+    start = page * page_size
+    end = start + page_size
+    page_items = items[start:end]
+
+    # Header / summary
+    filter_name_map = {
+        "pending": "Pendentes",
+        "paid": "Pagas",
+        "final": "Finalizadas",
+        "draft": "Rascunhos",
+        "all": "Todas",
+    }
+    filter_name = filter_name_map.get(filter_key, filter_key)
+
+    live_tag = ""
+    if live:
+        live_tag = "🟢 **LIVE**"
+        if live_until_iso:
+            live_tag += f" • até `{_fmt_short_dt(live_until_iso)}`"
+    else:
+        live_tag = "⚫ Live desligado"
+
+    counts = _count_topups_for_guild(topups, guild_id)
+    summary = (
+        f"{clock} **Pendentes:** `{counts['pending']}` • "  # noqa: F403
+        f"{positivo} **Pagas:** `{counts['paid']}` • "  # noqa: F403
+        f"{negativo} **Finalizadas:** `{counts['cancelled'] + counts['expired'] + counts['blocked']}`\n"  # noqa: F403
+        f"📄 **Lista:** `{filter_name}` • Página `{page + 1}/{total_pages}` • Itens `{total}`\n"
+        f"{live_tag}\n"
+        f"-# Dica: ative o LIVE para atualizar automaticamente."
+    )
+
+    # Body
+    if not page_items:
+        body = "```\nSem recargas neste filtro.\n```"
+    else:
+        lines: List[str] = []
+        header = f"{'#':<2} {'Data':<11} {'TTL':<5} {'St':<9} {'Valor':<12} {'Método':<11} {'Usuário':<18} {'ID':<12}"
+        lines.append(header)
+        lines.append("-" * len(header))
+        for idx, (topup_id, entry) in enumerate(page_items, start=1 + start):
+            created = _fmt_short_dt(entry.get("created_at"))
+            status = entry.get("status", "pending")
+            ttl = _expires_in_seconds(entry)
+            ttl_txt = _human_ttl(ttl) if isinstance(ttl, int) else "--:--"
+            amount = _format_currency(_safe_float(entry.get("amount", 0.0), 0.0))
+            method = _method_label(entry.get("method"))
+            user_id = str(entry.get("user_id") or "-")
+            user_txt = user_id
+            if user_id.isdigit():
+                user_txt = f"<@{user_id}>"
+            short_id = topup_id[:12]
+            status_short = status.upper()[:9]
+            line = (
+                f"{idx:<2} {created:<11} {ttl_txt:<5} {status_short:<9} "
+                f"{amount:<12} {method:<11} {user_txt:<18} {short_id:<12}"
+            )
+            lines.append(line)
+        body = "```\n" + "\n".join(lines) + "\n```"
+
+    # Select options
+    options: List[disnake.SelectOption] = []
+    for topup_id, entry in page_items[:25]:
+        amount = _format_currency(_safe_float(entry.get("amount", 0.0), 0.0))
         status = entry.get("status", "pending")
-        method = _method_label(entry.get("method"))
-        lines.append(
-            f"`{topup_id}` | `{_format_currency(float(amount))}` | {method} | <@{user_id}> | {_status_text(status)}"
-        )
-
-    description = "```\nSem recargas cadastradas.\n```" if not lines else "```\n" + "\n".join(lines) + "\n```"
-
-    options = []
-    for topup_id, entry in recent:
-        amount = entry.get("amount", 0.0)
-        user_id = entry.get("user_id")
-        status = entry.get("status", "pending")
-        label = f"{topup_id} - {_format_currency(float(amount))}"
-        desc = f"{_method_label(entry.get('method'))} | {status} | {user_id}"
+        user_id = str(entry.get("user_id") or "-")
+        label = f"{amount} • {user_id}"
+        desc = f"{_method_label(entry.get('method'))} • {status} • {_fmt_short_dt(entry.get('created_at'))}"
         options.append(disnake.SelectOption(label=label[:100], value=topup_id, description=desc[:100]))
 
     select = ui.StringSelect(
-        custom_id="SaldoSelecionarTopup",
-        placeholder="Selecione uma recarga para ver detalhes",
+        custom_id=f"SaldoAdminSelect_{filter_key}_{page}",
+        placeholder="Abrir detalhes de uma recarga...",
         options=options if options else [disnake.SelectOption(label="Sem recargas", value="none")],
         min_values=1,
         max_values=1,
-        disabled=not options,
+        disabled=not bool(options),
     )
+
+    # Buttons
+    prev_disabled = page <= 0
+    next_disabled = page >= total_pages - 1
+
+    live_label = "LIVE: ON" if live else "LIVE: OFF"
+    live_style = disnake.ButtonStyle.success if live else disnake.ButtonStyle.secondary
 
     return [
         ui.Container(
-            _section_with_thumb("**Recargas recentes**\n-# Selecione uma recarga para detalhes.", inter),
+            _ui_header(inter, f"Recargas • {filter_name}", "Gerencie, verifique e cancele recargas."),
             ui.Separator(),
-            ui.TextDisplay(description),
+            ui.TextDisplay(summary),
+            ui.Separator(),
+            ui.ActionRow(
+                ui.Button(
+                    label=f"Pendentes ({counts['pending']})",
+                    emoji=clock,  # noqa: F403
+                    custom_id="SaldoAdminList_pending_0",
+                    style=disnake.ButtonStyle.primary if filter_key == "pending" else disnake.ButtonStyle.secondary,
+                ),
+                ui.Button(
+                    label=f"Pagas ({counts['paid']})",
+                    emoji=positivo,  # noqa: F403
+                    custom_id="SaldoAdminList_paid_0",
+                    style=disnake.ButtonStyle.primary if filter_key == "paid" else disnake.ButtonStyle.secondary,
+                ),
+                ui.Button(
+                    label=f"Finalizadas ({counts['cancelled'] + counts['expired'] + counts['blocked']})",
+                    emoji=negativo,  # noqa: F403
+                    custom_id="SaldoAdminList_final_0",
+                    style=disnake.ButtonStyle.primary if filter_key == "final" else disnake.ButtonStyle.secondary,
+                ),
+                ui.Button(
+                    label=f"Rascunhos ({counts['draft']})",
+                    emoji=reload,  # noqa: F403
+                    custom_id="SaldoAdminList_draft_0",
+                    style=disnake.ButtonStyle.primary if filter_key == "draft" else disnake.ButtonStyle.secondary,
+                ),
+                ui.Button(
+                    label=f"Todas ({counts['total']})",
+                    emoji=carteira,  # noqa: F403
+                    custom_id="SaldoAdminList_all_0",
+                    style=disnake.ButtonStyle.primary if filter_key == "all" else disnake.ButtonStyle.secondary,
+                ),
+            ),
+            ui.Separator(),
+            ui.TextDisplay(body),
             ui.Separator(),
             ui.ActionRow(select),
             ui.ActionRow(
                 ui.Button(
-                    label="Atualizar",
-                    emoji=reload,  # noqa: F403
-                    custom_id="SaldoAdminList",
+                    label="◀",
+                    emoji=voltar,  # noqa: F403
+                    custom_id=f"SaldoAdminList_{filter_key}_{page-1}",
                     style=disnake.ButtonStyle.secondary,
+                    disabled=prev_disabled,
                 ),
                 ui.Button(
-                    label="Voltar",
-                    emoji=voltar,  # noqa: F403
+                    label="▶",
+                    emoji=reload,  # noqa: F403
+                    custom_id=f"SaldoAdminList_{filter_key}_{page+1}",
+                    style=disnake.ButtonStyle.secondary,
+                    disabled=next_disabled,
+                ),
+                ui.Button(
+                    label="Atualizar",
+                    emoji=reload,  # noqa: F403
+                    custom_id=f"SaldoAdminList_{filter_key}_{page}",
+                    style=disnake.ButtonStyle.primary,
+                ),
+                ui.Button(
+                    label=live_label,
+                    emoji=clock,  # noqa: F403
+                    custom_id=f"SaldoAdminLive_{filter_key}_{page}",
+                    style=live_style,
+                ),
+                ui.Button(
+                    label="Dashboard",
+                    emoji=carteira,  # noqa: F403
                     custom_id="GerenciarSistemaDeSaldo",
                     style=disnake.ButtonStyle.secondary,
                 ),
@@ -354,31 +695,68 @@ def _render_admin_list(inter: disnake.MessageInteraction) -> List[ui.UIComponent
         )
     ]
 
-def _render_admin_detail(inter: disnake.MessageInteraction, topup: Dict[str, Any]) -> List[ui.UIComponent]:
-    amount = float(topup.get("amount", 0.0))
-    status = topup.get("status", "pending")
+
+def _render_admin_detail(
+    inter: disnake.MessageInteraction,
+    topup: Dict[str, Any],
+    back_filter: str = "pending",
+    back_page: int = 0,
+) -> List[ui.UIComponent]:
+    amount = _safe_float(topup.get("amount", 0.0), 0.0)
+    status = str(topup.get("status", "pending"))
     method = topup.get("method")
-    user_id = topup.get("user_id")
+    user_id = str(topup.get("user_id") or "-")
+
     created = topup.get("created_at")
-    pix_code = (topup.get("payment") or {}).get("copiacola", "")
-    qr_url = (topup.get("payment") or {}).get("qr_url", "")
+    paid_at = topup.get("paid_at")
+    cancelled_at = topup.get("cancelled_at")
+    credited = _safe_float(topup.get("credited", 0.0), 0.0)
 
-    header = "**Detalhes da recarga**\n-# Visualize e aprove recargas."
+    payment = topup.get("payment") or {}
+    pix_code = str(payment.get("copiacola") or "")
+    qr_url = str(payment.get("qr_url") or "")
+    payment_id = payment.get("payment_id")
+    txid = payment.get("txid")
+
+    ttl = _expires_in_seconds(topup)
+    ttl_txt = _human_ttl(ttl) if isinstance(ttl, int) else "--:--"
+
+    # Histórico
+    history = topup.get("history")
+    history_lines: List[str] = []
+    if isinstance(history, list):
+        for h in history[-6:][::-1]:
+            if not isinstance(h, dict):
+                continue
+            at = _fmt_short_dt(h.get("at"))
+            ev = h.get("event") or "update"
+            if ev == "status":
+                history_lines.append(f"{at} • {h.get('from')} -> {h.get('to')} ({h.get('by')})")
+            else:
+                history_lines.append(f"{at} • {ev} ({h.get('by')})")
+    history_block = "```\nSem histórico.\n```" if not history_lines else "```\n" + "\n".join(history_lines) + "\n```"
+
+    header_title = f"Admin • Recarga {topup.get('id', '-')}"
+    header_sub = "Detalhes, ações e auditoria."
     info = (
-        f"{user} **Usuario:** <@{user_id}>\n"  # noqa: F403
+        f"{user} **Usuário:** <@{user_id}> (`{user_id}`)\n"  # noqa: F403
         f"{carteira} **Valor:** `{_format_currency(amount)}`\n"  # noqa: F403
-        f"{_method_emoji(method)} **Metodo:** `{_method_label(method)}`\n"
+        f"{_method_emoji(method)} **Método:** `{_method_label(method)}`\n"
         f"{clock} **Status:** {_status_text(status)}\n"  # noqa: F403
-        f"{reload} **Criado em:** `{created or '-'}`"  # noqa: F403
+        f"⏱️ **Tempo restante:** `{ttl_txt}`\n"
+        f"{reload} **Criado em:** `{_fmt_long_dt(created)}`\n"  # noqa: F403
+        f"{positivo} **Pago em:** `{_fmt_long_dt(paid_at)}` • **Crédito:** `{_format_currency(credited)}`\n"  # noqa: F403
+        f"{negativo} **Cancelado em:** `{_fmt_long_dt(cancelled_at)}`\n"  # noqa: F403
+        f"🔎 **Meta:** payment_id `{payment_id or '-'}` • txid `{txid or '-'}`"
     )
-    pix_block = "```\nSem copia e cola.\n```" if not pix_code else f"```\n{pix_code}\n```"
 
-    actions = []
+    # Ações
+    actions: List[ui.Button] = []
     if status == "pending":
         actions.append(
             ui.Button(
                 label="Verificar",
-                emoji=reload,  # noqa: F403
+                emoji=lupa,  # noqa: F403
                 custom_id=f"SaldoAdminCheck_{topup.get('id')}",
                 style=disnake.ButtonStyle.secondary,
             )
@@ -401,35 +779,54 @@ def _render_admin_detail(inter: disnake.MessageInteraction, topup: Dict[str, Any
             )
         )
 
+    if pix_code:
+        actions.append(
+            ui.Button(
+                label="Mostrar PIX",
+                emoji=carteira,  # noqa: F403
+                custom_id=f"SaldoAdminShowPix_{topup.get('id')}",
+                style=disnake.ButtonStyle.secondary,
+            )
+        )
+
+    if qr_url:
+        actions.append(
+            ui.Button(
+                label="Abrir QR",
+                style=disnake.ButtonStyle.link,
+                url=qr_url,
+            )
+        )
+
     actions.append(
         ui.Button(
             label="Voltar",
             emoji=voltar,  # noqa: F403
-            custom_id="SaldoAdminList",
+            custom_id=f"SaldoAdminList_{back_filter}_{back_page}",
             style=disnake.ButtonStyle.secondary,
         )
     )
 
-    rows = []
-    if actions:
-        row = ui.ActionRow(*actions[:5])
-        rows.append(row)
+    rows: List[ui.UIComponent] = []
+    for i in range(0, len(actions), 5):
+        rows.append(ui.ActionRow(*actions[i : i + 5]))
 
-    components: List[ui.UIComponent] = []
-    if qr_url:
-        components.append(ui.MediaGallery(disnake.MediaGalleryItem(qr_url)))
-    components.append(
+    return [
         ui.Container(
-            _section_with_thumb(header, inter),
+            _ui_header(inter, header_title, header_sub),
             ui.Separator(),
             ui.TextDisplay(info),
             ui.Separator(),
-            ui.TextDisplay("**PIX copia e cola**\n" + pix_block),
+            ui.TextDisplay(f"**Histórico (últimos eventos)**\n{history_block}"),
             ui.Separator(),
             *rows,
         )
-    )
-    return components
+    ]
+
+
+# =========================
+# UI: Usuário (Fluxo /saldo)
+# =========================
 
 
 def _render_user_method_select(
@@ -438,15 +835,23 @@ def _render_user_method_select(
     methods: List[str],
     balance: float,
 ) -> List[ui.UIComponent]:
-    amount = float(topup.get("amount", 0.0))
-    header = "**Adicionar saldo**\n-# Escolha a forma de pagamento."
+    amount = _safe_float(topup.get("amount", 0.0), 0.0)
+    max_bal = _max_balance()
+
+    after = min(max_bal, balance + amount)
+    ttl = int(_payment_timeout() / 60)
+
+    header = "Carteira • Adicionar saldo"
+    subtitle = "Escolha a forma de pagamento para gerar o PIX."
+
     details = (
         f"{carteira} **Saldo atual:** `{_format_currency(balance)}`\n"  # noqa: F403
-        f"{dollar} **Valor da recarga:** `{_format_currency(amount)}`\n"  # noqa: F403
-        f"{clock} **Limite maximo:** `{_format_currency(_MAX_BALANCE)}`"  # noqa: F403
+        f"{dollar} **Recarga:** `{_format_currency(amount)}`\n"  # noqa: F403
+        f"📌 **Após crédito:** `{_format_currency(after)}`\n"
+        f"⚙️ **Limite máximo:** `{_format_currency(max_bal)}` • ⏱️ **Expira em:** `{ttl}min`"
     )
 
-    method_buttons = []
+    method_buttons: List[ui.Button] = []
     if "mercadopago" in methods:
         method_buttons.append(
             ui.Button(
@@ -475,54 +880,87 @@ def _render_user_method_select(
             )
         )
 
-    rows = []
+    action_rows: List[ui.UIComponent] = []
     if method_buttons:
-        rows.append(ui.ActionRow(*method_buttons[:5]))
-    rows.append(
+        action_rows.append(ui.ActionRow(*method_buttons[:5]))
+
+    action_rows.append(
         ui.ActionRow(
             ui.Button(
                 label="Cancelar",
-                emoji=voltar,  # noqa: F403
+                emoji=apagar,  # noqa: F403
                 custom_id=f"SaldoCancelar_{topup['id']}",
                 style=disnake.ButtonStyle.secondary,
-            )
+            ),
+            ui.Button(
+                label="Minhas recargas",
+                emoji=reload,  # noqa: F403
+                custom_id=f"SaldoUserHistory_{topup['id']}",
+                style=disnake.ButtonStyle.secondary,
+            ),
         )
     )
 
     return [
         ui.Container(
-            _section_with_thumb(header, inter),
+            _ui_header(inter, header, subtitle),
             ui.Separator(),
             ui.TextDisplay(details),
             ui.Separator(),
-            *rows,
+            ui.TextDisplay(
+                "💡 **Dicas**\n"
+                "-# • Pagamentos aprovados liberam o saldo automaticamente.\n"
+                "-# • Caso o pagamento não caia, clique em **Verificar pagamento**."
+            ),
+            ui.Separator(),
+            *action_rows,
         )
     ]
 
-def _render_user_payment(inter: disnake.MessageInteraction, topup: Dict[str, Any]) -> List[ui.UIComponent]:
-    amount = float(topup.get("amount", 0.0))
-    status = topup.get("status", "pending")
-    method = topup.get("method")
-    pix_code = (topup.get("payment") or {}).get("copiacola", "")
-    qr_url = (topup.get("payment") or {}).get("qr_url", "")
-    created = topup.get("created_at")
 
-    header = "**Recarga de saldo**\n-# Pix gerado com sucesso."
+def _render_user_payment(inter: disnake.MessageInteraction, topup: Dict[str, Any]) -> List[ui.UIComponent]:
+    amount = _safe_float(topup.get("amount", 0.0), 0.0)
+    status = str(topup.get("status", "pending"))
+    method = topup.get("method")
+
+    payment = topup.get("payment") or {}
+    pix_code = str(payment.get("copiacola") or "")
+    qr_url = str(payment.get("qr_url") or "")
+
+    created = topup.get("created_at")
+    paid_at = topup.get("paid_at")
+    credited = _safe_float(topup.get("credited", 0.0), 0.0)
+
+    ttl = _expires_in_seconds(topup)
+    ttl_txt = _human_ttl(ttl) if isinstance(ttl, int) else "--:--"
+
+    title_map = {
+        "pending": "PIX gerado",
+        "paid": "Recarga aprovada",
+        "cancelled": "Recarga cancelada",
+        "expired": "Recarga expirada",
+        "blocked": "Pagamento bloqueado",
+        "error": "Falha na recarga",
+        "draft": "Escolha a forma de pagamento",
+    }
+    header = f"Carteira • {title_map.get(status, 'Recarga')}"
+    subtitle = "Use o QR Code ou o PIX copia e cola."
+
     info = (
-        f"{_method_emoji(method)} **Metodo:** `{_method_label(method)}`\n"
+        f"{_method_emoji(method)} **Método:** `{_method_label(method)}`\n"
         f"{carteira} **Valor:** `{_format_currency(amount)}`\n"  # noqa: F403
         f"{clock} **Status:** {_status_text(status)}\n"  # noqa: F403
-        f"{reload} **Criado em:** `{created or '-'}`"  # noqa: F403
-    )
-    pix_block = "```\nSem copia e cola.\n```" if not pix_code else f"```\n{pix_code}\n```"
-    help_text = (
-        "Use o QR Code ou o PIX copia e cola.\n"
-        "-# Pagamentos aprovados liberam o saldo automaticamente."
+        f"⏱️ **Tempo restante:** `{ttl_txt}`\n"
+        f"{reload} **Criado em:** `{_fmt_long_dt(created)}`\n"  # noqa: F403
+        f"{positivo} **Pago em:** `{_fmt_long_dt(paid_at)}` • **Crédito:** `{_format_currency(credited)}`"  # noqa: F403
     )
 
-    action_row = []
-    if method in ("mercadopago", "efi"):
-        action_row.append(
+    pix_block = "```\nSem copia e cola.\n```" if not pix_code else f"```\n{pix_code}\n```"
+
+    buttons: List[ui.Button] = []
+
+    if status == "pending" and method in ("mercadopago", "efi"):
+        buttons.append(
             ui.Button(
                 label="Verificar pagamento",
                 emoji=lupa,  # noqa: F403
@@ -531,7 +969,7 @@ def _render_user_payment(inter: disnake.MessageInteraction, topup: Dict[str, Any
             )
         )
 
-    action_row.append(
+    buttons.append(
         ui.Button(
             label="Atualizar",
             emoji=reload,  # noqa: F403
@@ -539,48 +977,169 @@ def _render_user_payment(inter: disnake.MessageInteraction, topup: Dict[str, Any
             style=disnake.ButtonStyle.secondary,
         )
     )
-    if status == "pending":
-        action_row.append(
+
+    if status in ("draft", "pending"):
+        buttons.append(
             ui.Button(
-                label="Cancelar pagamento",
+                label="Cancelar",
                 emoji=apagar,  # noqa: F403
                 custom_id=f"SaldoCancelar_{topup['id']}",
                 style=disnake.ButtonStyle.danger,
             )
         )
 
+    buttons.append(
+        ui.Button(
+            label="Minhas recargas",
+            emoji=reload,  # noqa: F403
+            custom_id=f"SaldoUserHistory_{topup['id']}",
+            style=disnake.ButtonStyle.secondary,
+        )
+    )
+
+    if qr_url:
+        buttons.append(
+            ui.Button(
+                label="Abrir QR",
+                style=disnake.ButtonStyle.link,
+                url=qr_url,
+            )
+        )
+
+    rows: List[ui.UIComponent] = []
+    for i in range(0, len(buttons), 5):
+        rows.append(ui.ActionRow(*buttons[i : i + 5]))
+
     components: List[ui.UIComponent] = []
+
     if qr_url:
         components.append(ui.MediaGallery(disnake.MediaGalleryItem(qr_url)))
+
     components.append(
         ui.Container(
-            _section_with_thumb(header, inter),
+            _ui_header(inter, header, subtitle),
             ui.Separator(),
             ui.TextDisplay(info),
             ui.Separator(),
             ui.TextDisplay("**PIX copia e cola**\n" + pix_block),
             ui.Separator(),
-            ui.TextDisplay(help_text),
+            ui.TextDisplay(
+                "🧾 **Precisa de ajuda?**\n"
+                "-# • Se você pagou e ainda está pendente, aguarde 1-2 minutos e clique em **Verificar pagamento**.\n"
+                "-# • Em caso de erro, gere um novo PIX com `/saldo`."
+            ),
             ui.Separator(),
-            ui.ActionRow(*action_row[:5]),
+            *rows,
         )
     )
-    if method == "semiauto":
+
+    if method == "semiauto" and status == "pending":
         components.append(
             ui.Container(
                 ui.TextDisplay(
-                    f"{recibo} **Pagamento Semi Auto**\n-# Envie o comprovante para a equipe aprovar sua recarga."  # noqa: F403
+                    f"{recibo} **Pagamento Semi Auto**\n"
+                    "-# Envie o comprovante para a equipe aprovar sua recarga."  # noqa: F403
                 )
             )
         )
+
     return components
+
+
+def _render_user_history(
+    inter: disnake.MessageInteraction,
+    user_id: str,
+    back_topup_id: str,
+) -> List[ui.UIComponent]:
+    topups = _load_topups()
+    guild_id = str(inter.guild.id) if inter.guild else "0"
+
+    items: List[Tuple[str, Dict[str, Any]]] = []
+    for topup_id, entry in topups.items():
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("guild_id") != guild_id:
+            continue
+        if str(entry.get("user_id")) != str(user_id):
+            continue
+        clone = dict(entry)
+        clone["id"] = topup_id
+        items.append((topup_id, clone))
+
+    items.sort(key=lambda it: _parse_dt(it[1].get("created_at")), reverse=True)
+    items = items[:_USER_HISTORY_SIZE]
+
+    if not items:
+        body = "```\nVocê ainda não tem recargas neste servidor.\n```"
+    else:
+        lines = []
+        header = f"{'#':<2} {'Data':<11} {'Status':<9} {'Valor':<12} {'Método':<11} {'ID':<12}"
+        lines.append(header)
+        lines.append("-" * len(header))
+        for idx, (topup_id, entry) in enumerate(items, start=1):
+            created = _fmt_short_dt(entry.get("created_at"))
+            status = str(entry.get("status", "pending")).upper()[:9]
+            amount = _format_currency(_safe_float(entry.get("amount", 0.0), 0.0))
+            method = _method_label(entry.get("method"))
+            short_id = topup_id[:12]
+            lines.append(f"{idx:<2} {created:<11} {status:<9} {amount:<12} {method:<11} {short_id:<12}")
+        body = "```\n" + "\n".join(lines) + "\n```"
+
+    options: List[disnake.SelectOption] = []
+    for topup_id, entry in items[:25]:
+        amount = _format_currency(_safe_float(entry.get("amount", 0.0), 0.0))
+        status = str(entry.get("status", "pending"))
+        label = f"{amount} • {status}"
+        desc = f"{_method_label(entry.get('method'))} • {_fmt_short_dt(entry.get('created_at'))}"
+        options.append(disnake.SelectOption(label=label[:100], value=topup_id, description=desc[:100]))
+
+    select = ui.StringSelect(
+        custom_id=f"SaldoUserSelect_{back_topup_id}",
+        placeholder="Abrir uma recarga do histórico...",
+        options=options if options else [disnake.SelectOption(label="Sem recargas", value="none")],
+        min_values=1,
+        max_values=1,
+        disabled=not bool(options),
+    )
+
+    return [
+        ui.Container(
+            _ui_header(inter, "Carteira • Minhas recargas", "Histórico resumido das suas recargas."),
+            ui.Separator(),
+            ui.TextDisplay(body),
+            ui.Separator(),
+            ui.ActionRow(select),
+            ui.ActionRow(
+                ui.Button(
+                    label="Voltar",
+                    emoji=voltar,  # noqa: F403
+                    custom_id=f"SaldoUserBack_{back_topup_id}",
+                    style=disnake.ButtonStyle.secondary,
+                )
+            ),
+        )
+    ]
+
+
+# =========================
+# Cog
+# =========================
 
 
 class SaldoCommand(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self._payment_tasks: Dict[str, asyncio.Task] = {}
+
+        # admin live: message_id -> task/state
+        self._admin_live_tasks: Dict[int, asyncio.Task] = {}
+        self._admin_live_state: Dict[int, Dict[str, Any]] = {}
+
         self.bot.loop.create_task(self._resume_pending_topups())
+
+    # -----------------
+    # Tasks management
+    # -----------------
 
     def _track_task(self, topup_id: str) -> None:
         if topup_id in self._payment_tasks:
@@ -588,26 +1147,71 @@ class SaldoCommand(commands.Cog):
         task = self.bot.loop.create_task(self._monitor_payment(topup_id))
         self._payment_tasks[topup_id] = task
 
+    def _stop_track(self, topup_id: str) -> None:
+        task = self._payment_tasks.pop(topup_id, None)
+        if task:
+            task.cancel()
+
+    def _stop_admin_live(self, message_id: int) -> None:
+        task = self._admin_live_tasks.pop(message_id, None)
+        if task:
+            task.cancel()
+        self._admin_live_state.pop(message_id, None)
+
     def cog_unload(self) -> None:
         for task in self._payment_tasks.values():
             task.cancel()
         self._payment_tasks.clear()
 
+        for task in self._admin_live_tasks.values():
+            task.cancel()
+        self._admin_live_tasks.clear()
+        self._admin_live_state.clear()
+
     async def _resume_pending_topups(self) -> None:
         await self.bot.wait_until_ready()
         topups = _load_topups()
+        timeout = _payment_timeout()
+
         for topup_id, entry in topups.items():
+            if not isinstance(entry, dict):
+                continue
             if entry.get("status") != "pending":
                 continue
             if entry.get("method") not in ("mercadopago", "efi"):
                 continue
+
+            created = _parse_dt(entry.get("created_at"))
+            if created != datetime.min:
+                if (_now_utc() - created).total_seconds() >= timeout:
+                    # Expira no boot se já passou do tempo
+                    self._update_topup(
+                        topup_id,
+                        {"status": "expired", "expired_at": _now_iso()},
+                        actor="system",
+                    )
+                    await self._notify_user(
+                        int(entry.get("user_id", 0)),
+                        f"{negativo} Sua recarga expirou. Use /saldo novamente para gerar outro PIX.",  # noqa: F403
+                    )
+                    continue
+
             self._track_task(topup_id)
 
+    # -----------------
+    # Topups helpers
+    # -----------------
+
     def _find_user_pending_topup(
-        self, topups: Dict[str, Dict[str, Any]], guild_id: str, user_id: str
+        self,
+        topups: Dict[str, Dict[str, Any]],
+        guild_id: str,
+        user_id: str,
     ) -> Optional[Dict[str, Any]]:
-        matches = []
+        matches: List[Dict[str, Any]] = []
         for topup_id, entry in topups.items():
+            if not isinstance(entry, dict):
+                continue
             if entry.get("guild_id") != guild_id:
                 continue
             if entry.get("user_id") != user_id:
@@ -616,6 +1220,7 @@ class SaldoCommand(commands.Cog):
                 clone = dict(entry)
                 clone["id"] = topup_id
                 matches.append(clone)
+
         if not matches:
             return None
         matches.sort(key=lambda item: _parse_dt(item.get("created_at")), reverse=True)
@@ -633,19 +1238,44 @@ class SaldoCommand(commands.Cog):
             "method": None,
             "payment": {},
             "created_at": _now_iso(),
+            "updated_at": _now_iso(),
+            "history": [
+                {
+                    "at": _now_iso(),
+                    "by": "system",
+                    "event": "created",
+                    "status": "draft",
+                    "amount": round(amount, 2),
+                }
+            ],
         }
         topups[topup_id] = payload
         _save_topups(topups)
         return payload
 
-    def _update_topup(self, topup_id: str, updates: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    def _update_topup(self, topup_id: str, updates: Dict[str, Any], actor: str = "system") -> Optional[Dict[str, Any]]:
         topups = _load_topups()
         entry = topups.get(topup_id)
         if not isinstance(entry, dict):
             return None
+
+        old_status = str(entry.get("status", "pending"))
+        new_status = str(updates.get("status", old_status))
+
+        if not isinstance(entry.get("history"), list):
+            entry["history"] = []
+
         entry.update(updates)
+        entry["updated_at"] = _now_iso()
+
+        if new_status != old_status:
+            entry["history"].append(
+                {"at": _now_iso(), "by": actor, "event": "status", "from": old_status, "to": new_status}
+            )
+
         topups[topup_id] = entry
         _save_topups(topups)
+
         entry["id"] = topup_id
         return entry
 
@@ -656,82 +1286,113 @@ class SaldoCommand(commands.Cog):
         reason: str,
         notify_user: bool,
         notify_text: str,
+        actor: str,
     ) -> Dict[str, Any]:
         method = topup.get("method")
         payment = topup.get("payment") or {}
+
         if method == "mercadopago":
             payment_id = payment.get("payment_id")
             if payment_id:
-                MercadoPagoPagamento.CancelarPagamento(str(payment_id))
+                try:
+                    MercadoPagoPagamento.CancelarPagamento(str(payment_id))
+                except Exception:
+                    pass
+
         updates = {
             "status": "cancelled",
             "cancelled_at": _now_iso(),
             "cancel_reason": reason,
         }
-        updated = self._update_topup(topup_id, updates) or {"id": topup_id, **topup}
-        self._payment_tasks.pop(topup_id, None)
+        updated = self._update_topup(topup_id, updates, actor=actor) or {"id": topup_id, **topup}
+
+        self._stop_track(topup_id)
+
         if notify_user:
-            await self._notify_user(int(topup["user_id"]), notify_text)
+            await self._notify_user(int(topup.get("user_id", 0)), notify_text)
+
         return updated
 
-    def _apply_credit(self, topup: Dict[str, Any]) -> float:
+    def _apply_credit(self, topup: Dict[str, Any], actor: str = "system") -> float:
         guild_id = str(topup.get("guild_id"))
         user_id = str(topup.get("user_id"))
-        amount = float(topup.get("amount", 0.0))
+        amount = _safe_float(topup.get("amount", 0.0), 0.0)
+
+        max_bal = _max_balance()
+
         saldos = _load_saldos()
         current = _get_balance(saldos, guild_id, user_id)
-        new_balance = min(_MAX_BALANCE, current + amount)
+        new_balance = min(max_bal, current + amount)
         credited = round(new_balance - current, 2)
+
         _set_balance(saldos, guild_id, user_id, new_balance)
         _save_saldos(saldos)
+
         self._update_topup(
-            topup["id"],
-            {
-                "status": "paid",
-                "credited": credited,
-                "paid_at": _now_iso(),
-            },
+            str(topup.get("id")),
+            {"status": "paid", "credited": credited, "paid_at": _now_iso()},
+            actor=actor,
         )
         return credited
+
     async def _notify_user(self, user_id: int, message: str) -> None:
+        if not user_id:
+            return
         try:
-            user = self.bot.get_user(user_id) or await self.bot.fetch_user(user_id)
+            user_obj = self.bot.get_user(user_id) or await self.bot.fetch_user(user_id)
         except Exception:
             return
         try:
-            await user.send(message)
+            await user_obj.send(message)
         except Exception:
             return
+
+    # -----------------
+    # Gateways
+    # -----------------
 
     async def _check_payment_status(self, topup: Dict[str, Any]) -> str:
         method = topup.get("method")
         payment = topup.get("payment") or {}
+
         if method == "mercadopago":
             payment_id = payment.get("payment_id")
             if not payment_id:
                 return "error"
+
             forms = ObterFormasPagamento()
-            access_key = forms.get("mercadopago", {}).get("access_key")
+            access_key = forms.get("mercadopago", {}).get("access_key") if isinstance(forms, dict) else None
             if not access_key:
                 return "error"
+
             sdk = mercadopago.SDK(str(access_key))
             try:
                 payment_info = sdk.payment().get(payment_id)["response"]
             except Exception:
                 return "pending"
+
             status = payment_info.get("status")
             if status == "approved":
-                if MercadoPagoPagamento.VerificarBancoBloqueado(payment_info):
-                    return "blocked"
+                try:
+                    if MercadoPagoPagamento.VerificarBancoBloqueado(payment_info):
+                        return "blocked"
+                except Exception:
+                    pass
                 return "approved"
+
             if status in ("pending", "in_process"):
                 return "pending"
             return "cancelled"
+
         if method == "efi":
             txid = payment.get("txid")
             if not txid:
                 return "error"
-            status = EfiBankPagamento.VerificarPagamento(txid, "saldo")
+            try:
+                status = EfiBankPagamento.VerificarPagamento(txid, "saldo")
+            except Exception:
+                return "pending"
+
             if status is True:
                 return "approved"
             if status == "Bloqueado":
@@ -739,56 +1400,71 @@ class SaldoCommand(commands.Cog):
             if status == "Cancelled":
                 return "cancelled"
             return "pending"
+
         return "pending"
 
     async def _monitor_payment(self, topup_id: str) -> None:
-        started = time.monotonic()
+        interval = 5
+        timeout = _payment_timeout()
+
         while True:
             topups = _load_topups()
             topup = topups.get(topup_id)
+
             if not isinstance(topup, dict):
                 self._payment_tasks.pop(topup_id, None)
                 return
+
             if topup.get("status") != "pending":
                 self._payment_tasks.pop(topup_id, None)
                 return
-            if time.monotonic() - started > _PAYMENT_TIMEOUT:
-                self._update_topup(topup_id, {"status": "expired"})
+
+            created = _parse_dt(topup.get("created_at"))
+            if created == datetime.min:
+                created = _now_utc()
+
+            if (_now_utc() - created).total_seconds() >= timeout:
+                self._update_topup(topup_id, {"status": "expired", "expired_at": _now_iso()}, actor="system")
                 await self._notify_user(
-                    int(topup["user_id"]),
+                    int(topup.get("user_id", 0)),
                     f"{negativo} Sua recarga expirou. Use /saldo novamente para gerar outro PIX.",  # noqa: F403
                 )
                 self._payment_tasks.pop(topup_id, None)
                 return
+
             status = await self._check_payment_status(topup)
+
             if status == "approved":
-                credited = self._apply_credit({"id": topup_id, **topup})
+                credited = self._apply_credit({"id": topup_id, **topup}, actor="system")
                 await self._notify_user(
-                    int(topup["user_id"]),
-                    f"{positivo} Recarga aprovada! Creditos adicionados: `{_format_currency(credited)}`.",  # noqa: F403
+                    int(topup.get("user_id", 0)),
+                    f"{positivo} Recarga aprovada! Créditos adicionados: `{_format_currency(credited)}`.",  # noqa: F403
                 )
                 self._payment_tasks.pop(topup_id, None)
                 return
+
             if status == "blocked":
-                self._update_topup(topup_id, {"status": "blocked"})
+                self._update_topup(topup_id, {"status": "blocked", "blocked_at": _now_iso()}, actor="system")
                 await self._notify_user(
-                    int(topup["user_id"]),
+                    int(topup.get("user_id", 0)),
                     f"{negativo} Pagamento bloqueado. Seu PIX foi recusado.",  # noqa: F403
                 )
                 self._payment_tasks.pop(topup_id, None)
                 return
+
             if status == "cancelled":
-                self._update_topup(topup_id, {"status": "expired"})
+                self._update_topup(topup_id, {"status": "expired", "expired_at": _now_iso()}, actor="system")
                 await self._notify_user(
-                    int(topup["user_id"]),
+                    int(topup.get("user_id", 0)),
                     f"{negativo} Pagamento expirado ou cancelado.",  # noqa: F403
                 )
                 self._payment_tasks.pop(topup_id, None)
                 return
-            await asyncio.sleep(5)
+
+            await asyncio.sleep(interval)
 
     def _generate_payment(self, topup: Dict[str, Any], method: str) -> Tuple[Optional[str], Optional[str], Dict[str, Any]]:
-        amount = float(topup.get("amount", 0.0))
+        amount = _safe_float(topup.get("amount", 0.0), 0.0)
         try:
             if method == "mercadopago":
                 qr_code, qr_url, payment_id = MercadoPagoPagamento.GerarPagamento(amount)
@@ -803,368 +1479,652 @@ class SaldoCommand(commands.Cog):
             return None, None, {}
         return None, None, {}
 
+    # -----------------
+    # Slash command
+    # -----------------
+
     @commands.slash_command(name="saldo", description="Adicionar saldo via PIX")
-    async def saldo(self, inter: disnake.MessageCommandInteraction, valor: float):
+    async def saldo(self, inter: disnake.ApplicationCommandInteraction, valor: float):
         if not VerificarDM(inter):
             return await inter.response.send_message(
                 f"{negativo} Use este comando apenas em servidores.", ephemeral=True  # noqa: F403
             )
+
         await inter.response.defer(ephemeral=True, with_message=False)
 
         try:
             amount = round(float(valor), 2)
         except Exception:
-            return await inter.followup.send(
-                f"{negativo} Valor invalido.", ephemeral=True  # noqa: F403
-            )
+            return await inter.followup.send(f"{negativo} Valor inválido.", ephemeral=True)  # noqa: F403
 
         if amount <= 0:
-            return await inter.followup.send(
-                f"{negativo} O valor deve ser maior que zero.", ephemeral=True  # noqa: F403
-            )
+            return await inter.followup.send(f"{negativo} O valor deve ser maior que zero.", ephemeral=True)  # noqa: F403
 
-        saldos = _load_saldos()
+        cfg = _load_config()
+        if not bool(cfg.get("enabled", True)):
+            topups = _load_topups()
+            existing = self._find_user_pending_topup(topups, str(inter.guild.id), str(inter.user.id))
+            if existing and existing.get("status") == "pending":
+                comps = _render_user_payment(inter, existing)
+                if existing.get("method") in ("mercadopago", "efi"):
+                    self._track_task(existing["id"])
+                return await inter.followup.send(components=comps, ephemeral=True)
+
+            return await inter.followup.send(f"{negativo} O sistema de saldo está desativado.", ephemeral=True)  # noqa: F403
+
         guild_id = str(inter.guild.id)
         user_id = str(inter.user.id)
+
+        saldos = _load_saldos()
         current_balance = _get_balance(saldos, guild_id, user_id)
-        allowed = round(_MAX_BALANCE - current_balance, 2)
+
+        max_bal = _max_balance()
+        allowed = round(max_bal - current_balance, 2)
+
         if allowed <= 0:
             return await inter.followup.send(
-                f"{negativo} Seu saldo ja atingiu o limite de `{_format_currency(_MAX_BALANCE)}`.",  # noqa: F403
+                f"{negativo} Seu saldo já atingiu o limite de `{_format_currency(max_bal)}`.",  # noqa: F403
                 ephemeral=True,
             )
+
         if amount > allowed:
             return await inter.followup.send(
-                f"{negativo} Limite de saldo atingido. Valor maximo disponivel: `{_format_currency(allowed)}`.",  # noqa: F403
+                f"{negativo} Limite atingido. Valor máximo disponível: `{_format_currency(allowed)}`.",  # noqa: F403
                 ephemeral=True,
             )
 
         topups = _load_topups()
         existing = self._find_user_pending_topup(topups, guild_id, user_id)
-        if not _saldo_enabled():
-            if existing:
-                if existing.get("status") != "draft":
-                    components = _render_user_payment(inter, existing)
-                    if existing.get("method") in ("mercadopago", "efi"):
-                        self._track_task(existing["id"])
-                    return await inter.followup.send(components=components, ephemeral=True)
-            return await inter.followup.send(
-                f"{negativo} O sistema de saldo esta desativado.", ephemeral=True  # noqa: F403
-            )
 
-        notice = None
+        notice: Optional[str] = None
+
         if existing:
-            try:
-                existing_amount = round(float(existing.get("amount", 0.0)), 2)
-            except Exception:
-                existing_amount = amount
-            if round(amount, 2) != existing_amount:
+            existing_amount = _safe_float(existing.get("amount", 0.0), amount)
+            if round(amount, 2) != round(existing_amount, 2):
                 if existing.get("status") == "draft":
                     existing = self._update_topup(
                         existing["id"],
-                        {"amount": round(amount, 2), "payment": {}, "method": None},
+                        {"amount": round(amount, 2), "payment": {}, "method": None, "status": "draft"},
+                        actor=f"user:{user_id}",
                     ) or existing
                 else:
                     await self._cancel_topup(
                         existing["id"],
                         existing,
                         "novo_valor",
-                        False,
-                        "",
+                        notify_user=False,
+                        notify_text="",
+                        actor=f"user:{user_id}",
                     )
                     existing = None
                     notice = f"{negativo} Pagamento anterior cancelado para gerar o novo PIX."  # noqa: F403
 
         methods = _available_methods()
         if not methods:
-            return await inter.followup.send(
-                f"{negativo} Nenhuma forma de pagamento esta habilitada.", ephemeral=True  # noqa: F403
-            )
+            return await inter.followup.send(f"{negativo} Nenhuma forma de pagamento está habilitada.", ephemeral=True)  # noqa: F403
 
         if existing:
             if existing.get("status") == "draft":
-                components = _render_user_method_select(inter, existing, methods, current_balance)
+                comps = _render_user_method_select(inter, existing, methods, current_balance)
             else:
-                components = _render_user_payment(inter, existing)
+                comps = _render_user_payment(inter, existing)
                 if existing.get("method") in ("mercadopago", "efi"):
                     self._track_task(existing["id"])
-            return await inter.followup.send(components=components, ephemeral=True)
+            return await inter.followup.send(content=notice, components=comps, ephemeral=True)
 
         topup = self._create_topup(guild_id, user_id, amount)
+
         if len(methods) == 1:
             method = methods[0]
             qr_code, qr_url, meta = self._generate_payment(topup, method)
             if not qr_code:
-                self._update_topup(topup["id"], {"status": "error"})
+                self._update_topup(topup["id"], {"status": "error"}, actor="system")
                 return await inter.followup.send(
                     components=_error_components(inter, "Falha ao gerar pagamento."),
                     ephemeral=True,
                 )
+
             updated = self._update_topup(
                 topup["id"],
                 {
                     "status": "pending",
                     "method": method,
-                    "payment": {
-                        "copiacola": qr_code,
-                        "qr_url": qr_url,
-                        **meta,
-                    },
+                    "payment": {"copiacola": qr_code, "qr_url": qr_url, **meta},
                 },
-            )
-            if updated and method in ("mercadopago", "efi"):
-                self._track_task(updated["id"])
-            components = _render_user_payment(inter, updated or topup)
-            return await inter.followup.send(
-                content=notice,
-                components=components,
-                ephemeral=True,
+                actor="system",
             )
 
-        components = _render_user_method_select(inter, topup, methods, current_balance)
-        await inter.followup.send(
-            content=notice,
-            components=components,
-            ephemeral=True,
-        )
+            if updated and method in ("mercadopago", "efi"):
+                self._track_task(updated["id"])
+
+            comps = _render_user_payment(inter, updated or topup)
+            await inter.followup.send(content=notice, components=comps, ephemeral=True)
+            return
+
+        comps = _render_user_method_select(inter, topup, methods, current_balance)
+        await inter.followup.send(content=notice, components=comps, ephemeral=True)
+
+    # -----------------
+    # Admin live loop
+    # -----------------
+
+    async def _admin_live_loop(self, message_id: int) -> None:
+        """
+        Atualiza automaticamente a mensagem do painel do admin enquanto LIVE estiver ativo.
+        """
+        try:
+            state = self._admin_live_state.get(message_id)
+            if not state:
+                return
+
+            channel_id = int(state["channel_id"])
+            guild_id = str(state.get("guild_id") or "0")
+            filter_key = str(state.get("filter_key") or "pending")
+            page = int(state.get("page") or 0)
+
+            duration = int(state.get("duration") or _admin_live_duration())
+            interval = int(state.get("interval") or _admin_live_interval())
+
+            end_at = _now_utc() + timedelta(seconds=duration)
+            state["live_until_iso"] = end_at.replace(microsecond=0).isoformat()
+
+            channel = self.bot.get_channel(channel_id)
+            if channel is None:
+                channel = await self.bot.fetch_channel(channel_id)
+
+            while _now_utc() < end_at:
+                if message_id not in self._admin_live_state:
+                    return
+
+                try:
+                    msg = await channel.fetch_message(message_id)
+                except Exception:
+                    self._stop_admin_live(message_id)
+                    return
+
+                guild_obj = getattr(channel, "guild", None) or self.bot.get_guild(int(guild_id))
+                # cria um "contexto" mínimo compatível com os renderers (precisa ter .guild)
+                ctx = type(
+                    "SaldoLiveCtx",
+                    (),
+                    {
+                        "guild": guild_obj,
+                        "bot": self.bot,
+                        "user": getattr(self.bot, "user", None),
+                    },
+                )()
+
+                comps = _render_admin_list(
+                    ctx,  # type: ignore
+                    filter_key=filter_key,
+                    page=page,
+                    live=True,
+                    live_until_iso=state.get("live_until_iso"),
+                )
+                try:
+                    await msg.edit(embeds=[], components=comps)
+                except Exception:
+                    pass
+
+                await asyncio.sleep(max(3, interval))
+
+            self._stop_admin_live(message_id)
+
+            try:
+                msg = await channel.fetch_message(message_id)
+                guild_obj = getattr(channel, "guild", None) or self.bot.get_guild(int(guild_id))
+                ctx = type(
+                    "SaldoLiveCtx",
+                    (),
+                    {
+                        "guild": guild_obj,
+                        "bot": self.bot,
+                        "user": getattr(self.bot, "user", None),
+                    },
+                )()
+                comps = _render_admin_list(ctx, filter_key=filter_key, page=page, live=False)  # type: ignore
+                await msg.edit(embeds=[], components=comps)
+            except Exception:
+                pass
+        except asyncio.CancelledError:
+            return
+        except Exception:
+            self._stop_admin_live(message_id)
+
+    # -----------------
+    # Listeners
+    # -----------------
+
     @commands.Cog.listener("on_button_click")
     async def SaldoButtonListener(self, inter: disnake.MessageInteraction):
         cid = inter.component.custom_id
 
+        # =================
+        # ADMIN: Dashboard
+        # =================
         if cid == "GerenciarSistemaDeSaldo":
             if not verificar_permissao(inter.user.id):
-                return await inter.response.send_message(
-                    f"{negativo} Faltam permissoes.", ephemeral=True  # noqa: F403
-                )
+                return await inter.response.send_message(f"{negativo} Faltam permissões.", ephemeral=True)  # noqa: F403
+            # se estava em LIVE, desliga ao sair da lista
+            self._stop_admin_live(inter.message.id)
             await _v2_edit_response(inter, _loading_components(inter, "Carregando painel..."))
-            await _v2_edit_original(inter, _render_admin_panel(inter))
+            await _v2_edit_original(inter, _render_admin_dashboard(inter))
             return
 
         if cid == "SaldoToggle":
             if not verificar_permissao(inter.user.id):
-                return await inter.response.send_message(
-                    f"{negativo} Faltam permissoes.", ephemeral=True  # noqa: F403
-                )
+                return await inter.response.send_message(f"{negativo} Faltam permissões.", ephemeral=True)  # noqa: F403
+            self._stop_admin_live(inter.message.id)
             cfg = _load_config()
             cfg["enabled"] = not bool(cfg.get("enabled", True))
             _save_config(cfg)
             await _v2_edit_response(inter, _loading_components(inter, "Atualizando..."))
-            await _v2_edit_original(inter, _render_admin_panel(inter))
+            await _v2_edit_original(inter, _render_admin_dashboard(inter))
+            await _toast(inter, f"{positivo} Configuração atualizada.")  # noqa: F403
             return
 
-        if cid == "SaldoAdminList":
+        # =================
+        # ADMIN: Lista
+        # =================
+        if cid.startswith("SaldoAdminList"):
             if not verificar_permissao(inter.user.id):
-                return await inter.response.send_message(
-                    f"{negativo} Faltam permissoes.", ephemeral=True  # noqa: F403
-                )
+                return await inter.response.send_message(f"{negativo} Faltam permissões.", ephemeral=True)  # noqa: F403
+
+            # compat: "SaldoAdminList" antigo
+            if cid == "SaldoAdminList":
+                filter_key = "pending"
+                page = 0
+            else:
+                parts = cid.split("_")
+                # SaldoAdminList_<filter>_<page>
+                if len(parts) >= 3:
+                    filter_key = parts[1]
+                    try:
+                        page = int(parts[2])
+                    except Exception:
+                        page = 0
+                else:
+                    filter_key = "pending"
+                    page = 0
+
+            self._stop_admin_live(inter.message.id)
+
             await _v2_edit_response(inter, _loading_components(inter, "Carregando recargas..."))
-            await _v2_edit_original(inter, _render_admin_list(inter))
+            await _v2_edit_original(inter, _render_admin_list(inter, filter_key=filter_key, page=page, live=False))
             return
 
+        if cid.startswith("SaldoAdminLive_"):
+            if not verificar_permissao(inter.user.id):
+                return await inter.response.send_message(f"{negativo} Faltam permissões.", ephemeral=True)  # noqa: F403
+
+            parts = cid.split("_")
+            # SaldoAdminLive_<filter>_<page>
+            filter_key = parts[1] if len(parts) > 2 else "pending"
+            try:
+                page = int(parts[2]) if len(parts) > 2 else 0
+            except Exception:
+                page = 0
+
+            message_id = inter.message.id
+            # Toggle
+            if message_id in self._admin_live_tasks:
+                self._stop_admin_live(message_id)
+                await _v2_edit_response(inter, _render_admin_list(inter, filter_key=filter_key, page=page, live=False))
+                await _toast(inter, "⚫ LIVE desativado.")
+                return
+
+            self._admin_live_state[message_id] = {
+                "channel_id": int(inter.channel.id),
+                "guild_id": str(inter.guild.id) if inter.guild else "0",
+                "filter_key": filter_key,
+                "page": page,
+                "duration": _admin_live_duration(),
+                "interval": _admin_live_interval(),
+            }
+            task = self.bot.loop.create_task(self._admin_live_loop(message_id))
+            self._admin_live_tasks[message_id] = task
+
+            live_until = (_now_utc() + timedelta(seconds=_admin_live_duration())).replace(microsecond=0).isoformat()
+            self._admin_live_state[message_id]["live_until_iso"] = live_until
+
+            await _v2_edit_response(
+                inter,
+                _render_admin_list(inter, filter_key=filter_key, page=page, live=True, live_until_iso=live_until),
+            )
+            await _toast(inter, "🟢 LIVE ativado! A lista será atualizada automaticamente.")
+            return
+
+        # =================
+        # ADMIN: Detalhe / Ações
+        # =================
+        if cid.startswith("SaldoAdminShowPix_"):
+            if not verificar_permissao(inter.user.id):
+                return await inter.response.send_message(f"{negativo} Faltam permissões.", ephemeral=True)  # noqa: F403
+            topup_id = cid.replace("SaldoAdminShowPix_", "")
+            topup = _load_topups().get(topup_id)
+            if not isinstance(topup, dict):
+                return await inter.response.send_message(f"{negativo} Recarga não encontrada.", ephemeral=True)  # noqa: F403
+            pix = (topup.get("payment") or {}).get("copiacola") or ""
+            if not pix:
+                return await inter.response.send_message(f"{negativo} Sem PIX copia e cola.", ephemeral=True)  # noqa: F403
+            await inter.response.send_message(f"**PIX copia e cola**\n```\n{pix}\n```", ephemeral=True)
+            return
+
+        if cid.startswith("SaldoAdminApprove_"):
+            if not verificar_permissao(inter.user.id):
+                return await inter.response.send_message(f"{negativo} Faltam permissões.", ephemeral=True)  # noqa: F403
+            topup_id = cid.replace("SaldoAdminApprove_", "")
+            topups = _load_topups()
+            topup = topups.get(topup_id)
+            if not isinstance(topup, dict):
+                return await inter.response.send_message(f"{negativo} Recarga não encontrada.", ephemeral=True)  # noqa: F403
+
+            if topup.get("status") != "pending":
+                return await _v2_edit_response(inter, _render_admin_detail(inter, {"id": topup_id, **topup}))
+
+            await _v2_edit_response(inter, _loading_components(inter, "Aprovando manualmente..."))
+            credited = self._apply_credit({"id": topup_id, **topup}, actor=f"admin:{inter.user.id}")
+            await self._notify_user(
+                int(topup.get("user_id", 0)),
+                f"{positivo} Recarga aprovada manualmente. Créditos adicionados: `{_format_currency(credited)}`.",  # noqa: F403
+            )
+            updated = _load_topups().get(topup_id, topup)
+            await _v2_edit_original(inter, _render_admin_detail(inter, {"id": topup_id, **updated}))
+            await _toast(inter, f"{positivo} Recarga aprovada e creditada.")  # noqa: F403
+            return
+
+        if cid.startswith("SaldoAdminCancel_"):
+            if not verificar_permissao(inter.user.id):
+                return await inter.response.send_message(f"{negativo} Faltam permissões.", ephemeral=True)  # noqa: F403
+            topup_id = cid.replace("SaldoAdminCancel_", "")
+            topups = _load_topups()
+            topup = topups.get(topup_id)
+            if not isinstance(topup, dict):
+                return await inter.response.send_message(f"{negativo} Recarga não encontrada.", ephemeral=True)  # noqa: F403
+
+            if topup.get("status") not in ("pending", "draft"):
+                return await _v2_edit_response(inter, _render_admin_detail(inter, {"id": topup_id, **topup}))
+
+            await _v2_edit_response(inter, _loading_components(inter, "Cancelando pagamento..."))
+            await self._cancel_topup(
+                topup_id,
+                topup,
+                "admin_cancel",
+                notify_user=True,
+                notify_text=f"{negativo} Sua recarga foi cancelada pela equipe.",  # noqa: F403
+                actor=f"admin:{inter.user.id}",
+            )
+            updated = _load_topups().get(topup_id, topup)
+            await _v2_edit_original(inter, _render_admin_detail(inter, {"id": topup_id, **updated}))
+            await _toast(inter, f"{positivo} Recarga cancelada.")  # noqa: F403
+            return
+
+        if cid.startswith("SaldoAdminCheck_"):
+            if not verificar_permissao(inter.user.id):
+                return await inter.response.send_message(f"{negativo} Faltam permissões.", ephemeral=True)  # noqa: F403
+            topup_id = cid.replace("SaldoAdminCheck_", "")
+            topups = _load_topups()
+            topup = topups.get(topup_id)
+            if not isinstance(topup, dict):
+                return await inter.response.send_message(f"{negativo} Recarga não encontrada.", ephemeral=True)  # noqa: F403
+
+            if topup.get("status") != "pending":
+                return await _v2_edit_response(inter, _render_admin_detail(inter, {"id": topup_id, **topup}))
+
+            await _v2_edit_response(inter, _loading_components(inter, "Verificando pagamento..."))
+            status = await self._check_payment_status(topup)
+
+            if status == "approved":
+                credited = self._apply_credit({"id": topup_id, **topup}, actor=f"admin:{inter.user.id}")
+                await self._notify_user(
+                    int(topup.get("user_id", 0)),
+                    f"{positivo} Recarga aprovada. Créditos adicionados: `{_format_currency(credited)}`.",  # noqa: F403
+                )
+                await _toast(inter, f"{positivo} Pagamento aprovado e crédito aplicado.")  # noqa: F403
+            elif status == "blocked":
+                self._update_topup(
+                    topup_id,
+                    {"status": "blocked", "blocked_at": _now_iso()},
+                    actor=f"admin:{inter.user.id}",
+                )
+                await _toast(inter, f"{negativo} Pagamento bloqueado.")  # noqa: F403
+            elif status == "cancelled":
+                self._update_topup(
+                    topup_id,
+                    {"status": "expired", "expired_at": _now_iso()},
+                    actor=f"admin:{inter.user.id}",
+                )
+                await _toast(inter, f"{negativo} Pagamento cancelado/expirado.")  # noqa: F403
+            else:
+                await _toast(inter, f"{clock} Ainda pendente.")  # noqa: F403
+
+            updated = _load_topups().get(topup_id, topup)
+            await _v2_edit_original(inter, _render_admin_detail(inter, {"id": topup_id, **updated}))
+            return
+
+        # =================
+        # USER: Selecionar método
+        # =================
         if cid.startswith("SaldoMetodo_"):
             parts = cid.split("_", 2)
             if len(parts) < 3:
                 return
             method = parts[1]
             topup_id = parts[2]
+
             topups = _load_topups()
             topup = topups.get(topup_id)
-            if not isinstance(topup, dict) or topup.get("user_id") != str(inter.user.id):
-                return await inter.response.send_message(
-                    f"{negativo} Recarga nao encontrada.", ephemeral=True  # noqa: F403
-                )
+            if not isinstance(topup, dict) or str(topup.get("user_id")) != str(inter.user.id):
+                return await inter.response.send_message(f"{negativo} Recarga não encontrada.", ephemeral=True)  # noqa: F403
+
             if topup.get("status") != "draft":
-                components = _render_user_payment(inter, {"id": topup_id, **topup})
-                return await _v2_edit_response(inter, components)
+                comps = _render_user_payment(inter, {"id": topup_id, **topup})
+                return await _v2_edit_response(inter, comps)
+
             if method not in _available_methods():
-                return await inter.response.send_message(
-                    f"{negativo} Forma de pagamento indisponivel.", ephemeral=True  # noqa: F403
-                )
+                return await inter.response.send_message(f"{negativo} Forma de pagamento indisponível.", ephemeral=True)  # noqa: F403
+
             await _v2_edit_response(inter, _loading_components(inter, "Gerando PIX..."))
             qr_code, qr_url, meta = self._generate_payment({**topup, "id": topup_id}, method)
             if not qr_code:
-                self._update_topup(topup_id, {"status": "error"})
-                return await _v2_edit_response(inter, _error_components(inter, "Falha ao gerar pagamento."))
+                self._update_topup(topup_id, {"status": "error"}, actor="system")
+                await _v2_edit_original(inter, _error_components(inter, "Falha ao gerar pagamento."))
+                await _toast(inter, f"{negativo} Não foi possível gerar o PIX. Tente novamente.")  # noqa: F403
+                return
+
             updated = self._update_topup(
                 topup_id,
-                {
-                    "status": "pending",
-                    "method": method,
-                    "payment": {
-                        "copiacola": qr_code,
-                        "qr_url": qr_url,
-                        **meta,
-                    },
-                },
+                {"status": "pending", "method": method, "payment": {"copiacola": qr_code, "qr_url": qr_url, **meta}},
+                actor="system",
             )
+
             if updated and method in ("mercadopago", "efi"):
                 self._track_task(updated["id"])
-            components = _render_user_payment(inter, updated or topup)
-            return await _v2_edit_original(inter, components)
 
+            comps = _render_user_payment(inter, updated or {"id": topup_id, **topup})
+            await _v2_edit_original(inter, comps)
+
+            ttl_min = int(_payment_timeout() / 60)
+            await _toast(inter, f"{positivo} PIX gerado! Ele expira em ~{ttl_min}min.")  # noqa: F403
+            return
+
+        # =================
+        # USER: Cancelar
+        # =================
         if cid.startswith("SaldoCancelar_"):
             topup_id = cid.replace("SaldoCancelar_", "")
             topups = _load_topups()
             topup = topups.get(topup_id)
-            if not isinstance(topup, dict) or topup.get("user_id") != str(inter.user.id):
-                return await inter.response.send_message(
-                    f"{negativo} Recarga nao encontrada.", ephemeral=True  # noqa: F403
-                )
+            if not isinstance(topup, dict) or str(topup.get("user_id")) != str(inter.user.id):
+                return await inter.response.send_message(f"{negativo} Recarga não encontrada.", ephemeral=True)  # noqa: F403
+
             status = topup.get("status")
             if status not in ("draft", "pending"):
-                return await inter.response.send_message(
-                    f"{negativo} Esta recarga ja foi finalizada.", ephemeral=True  # noqa: F403
-                )
-            await _v2_edit_response(inter, _loading_components(inter, "Cancelando pagamento..."))
+                return await inter.response.send_message(f"{negativo} Esta recarga já foi finalizada.", ephemeral=True)  # noqa: F403
+
+            await _v2_edit_response(inter, _loading_components(inter, "Cancelando..."))
             await self._cancel_topup(
                 topup_id,
                 topup,
                 "user_cancel",
-                True,
-                f"{negativo} Sua recarga foi cancelada.",  # noqa: F403
+                notify_user=False,
+                notify_text="",
+                actor=f"user:{inter.user.id}",
             )
-            return await _v2_edit_original(inter, _success_components(inter, "Recarga cancelada."))
+            await _v2_edit_original(inter, _success_components(inter, "Recarga cancelada."))
+            await _toast(inter, f"{positivo} Pagamento cancelado com sucesso.")  # noqa: F403
+            return
 
+        # =================
+        # USER: Atualizar
+        # =================
         if cid.startswith("SaldoRefresh_"):
             topup_id = cid.replace("SaldoRefresh_", "")
             topups = _load_topups()
             topup = topups.get(topup_id)
-            if not isinstance(topup, dict) or topup.get("user_id") != str(inter.user.id):
-                return await inter.response.send_message(
-                    f"{negativo} Recarga nao encontrada.", ephemeral=True  # noqa: F403
-                )
-            components = _render_user_payment(inter, {"id": topup_id, **topup})
-            return await _v2_edit_response(inter, components)
+            if not isinstance(topup, dict) or str(topup.get("user_id")) != str(inter.user.id):
+                return await inter.response.send_message(f"{negativo} Recarga não encontrada.", ephemeral=True)  # noqa: F403
+            comps = _render_user_payment(inter, {"id": topup_id, **topup})
+            await _v2_edit_response(inter, comps)
+            return
 
+        # =================
+        # USER: Verificar
+        # =================
         if cid.startswith("SaldoCheck_"):
             topup_id = cid.replace("SaldoCheck_", "")
             topups = _load_topups()
             topup = topups.get(topup_id)
-            if not isinstance(topup, dict) or topup.get("user_id") != str(inter.user.id):
-                return await inter.response.send_message(
-                    f"{negativo} Recarga nao encontrada.", ephemeral=True  # noqa: F403
-                )
+            if not isinstance(topup, dict) or str(topup.get("user_id")) != str(inter.user.id):
+                return await inter.response.send_message(f"{negativo} Recarga não encontrada.", ephemeral=True)  # noqa: F403
+
             if topup.get("status") != "pending":
-                components = _render_user_payment(inter, {"id": topup_id, **topup})
-                return await _v2_edit_response(inter, components)
+                comps = _render_user_payment(inter, {"id": topup_id, **topup})
+                return await _v2_edit_response(inter, comps)
+
             await _v2_edit_response(inter, _loading_components(inter, "Verificando pagamento..."))
             status = await self._check_payment_status(topup)
+
+            toast_msg = f"{clock} Pagamento ainda pendente."  # noqa: F403
             if status == "approved":
-                credited = self._apply_credit({"id": topup_id, **topup})
+                credited = self._apply_credit({"id": topup_id, **topup}, actor="system")
+                toast_msg = f"{positivo} Pagamento aprovado! Créditos adicionados: `{_format_currency(credited)}`."  # noqa: F403
                 await self._notify_user(
-                    int(topup["user_id"]),
-                    f"{positivo} Recarga aprovada! Creditos adicionados: `{_format_currency(credited)}`.",  # noqa: F403
+                    int(topup.get("user_id", 0)),
+                    f"{positivo} Recarga aprovada! Créditos adicionados: `{_format_currency(credited)}`.",  # noqa: F403
                 )
+                self._stop_track(topup_id)
             elif status == "blocked":
-                self._update_topup(topup_id, {"status": "blocked"})
+                self._update_topup(topup_id, {"status": "blocked", "blocked_at": _now_iso()}, actor="system")
+                toast_msg = f"{negativo} Pagamento bloqueado pelo gateway."  # noqa: F403
+                self._stop_track(topup_id)
             elif status == "cancelled":
-                self._update_topup(topup_id, {"status": "expired"})
-            updated = _load_topups().get(topup_id, topup)
-            components = _render_user_payment(inter, {"id": topup_id, **updated})
-            return await _v2_edit_original(inter, components)
+                self._update_topup(topup_id, {"status": "expired", "expired_at": _now_iso()}, actor="system")
+                toast_msg = f"{negativo} Pagamento cancelado/expirado."  # noqa: F403
+                self._stop_track(topup_id)
 
-        if cid.startswith("SaldoAdminApprove_"):
-            if not verificar_permissao(inter.user.id):
-                return await inter.response.send_message(
-                    f"{negativo} Faltam permissoes.", ephemeral=True  # noqa: F403
-                )
-            topup_id = cid.replace("SaldoAdminApprove_", "")
-            topups = _load_topups()
-            topup = topups.get(topup_id)
-            if not isinstance(topup, dict):
-                return await inter.response.send_message(
-                    f"{negativo} Recarga nao encontrada.", ephemeral=True  # noqa: F403
-                )
-            if topup.get("status") != "pending":
-                components = _render_admin_detail(inter, {"id": topup_id, **topup})
-                return await _v2_edit_response(inter, components)
-            credited = self._apply_credit({"id": topup_id, **topup})
-            await self._notify_user(
-                int(topup["user_id"]),
-                f"{positivo} Recarga aprovada manualmente. Creditos adicionados: `{_format_currency(credited)}`.",  # noqa: F403
-            )
             updated = _load_topups().get(topup_id, topup)
-            components = _render_admin_detail(inter, {"id": topup_id, **updated})
-            return await _v2_edit_original(inter, components)
+            await _v2_edit_original(inter, _render_user_payment(inter, {"id": topup_id, **updated}))
+            await _toast(inter, toast_msg)
+            return
 
-        if cid.startswith("SaldoAdminCancel_"):
-            if not verificar_permissao(inter.user.id):
-                return await inter.response.send_message(
-                    f"{negativo} Faltam permissoes.", ephemeral=True  # noqa: F403
-                )
-            topup_id = cid.replace("SaldoAdminCancel_", "")
+        # =================
+        # USER: Histórico
+        # =================
+        if cid.startswith("SaldoUserHistory_"):
+            back_topup_id = cid.replace("SaldoUserHistory_", "")
             topups = _load_topups()
-            topup = topups.get(topup_id)
-            if not isinstance(topup, dict):
-                return await inter.response.send_message(
-                    f"{negativo} Recarga nao encontrada.", ephemeral=True  # noqa: F403
-                )
-            if topup.get("status") not in ("pending", "draft"):
-                components = _render_admin_detail(inter, {"id": topup_id, **topup})
-                return await _v2_edit_response(inter, components)
-            await _v2_edit_response(inter, _loading_components(inter, "Cancelando pagamento..."))
-            await self._cancel_topup(
-                topup_id,
-                topup,
-                "admin_cancel",
-                True,
-                f"{negativo} Sua recarga foi cancelada pela equipe.",  # noqa: F403
-            )
-            updated = _load_topups().get(topup_id, topup)
-            components = _render_admin_detail(inter, {"id": topup_id, **updated})
-            return await _v2_edit_original(inter, components)
+            topup = topups.get(back_topup_id)
+            if not isinstance(topup, dict) or str(topup.get("user_id")) != str(inter.user.id):
+                return await inter.response.send_message(f"{negativo} Recarga não encontrada.", ephemeral=True)  # noqa: F403
 
-        if cid.startswith("SaldoAdminCheck_"):
-            if not verificar_permissao(inter.user.id):
-                return await inter.response.send_message(
-                    f"{negativo} Faltam permissoes.", ephemeral=True  # noqa: F403
+            await _v2_edit_response(inter, _render_user_history(inter, str(inter.user.id), back_topup_id))
+            return
+
+        if cid.startswith("SaldoUserBack_"):
+            back_topup_id = cid.replace("SaldoUserBack_", "")
+            topup = _load_topups().get(back_topup_id)
+            if not isinstance(topup, dict) or str(topup.get("user_id")) != str(inter.user.id):
+                return await inter.response.send_message(f"{negativo} Recarga não encontrada.", ephemeral=True)  # noqa: F403
+
+            # volta para a tela original (rascunho -> escolher método / pendente -> pagamento)
+            if str(topup.get("status")) == "draft":
+                methods = _available_methods()
+                saldos = _load_saldos()
+                guild_id = str(inter.guild.id) if inter.guild else str(topup.get("guild_id", "0"))
+                user_id = str(inter.user.id)
+                balance = _get_balance(saldos, guild_id, user_id)
+                if not methods:
+                    return await _v2_edit_response(inter, _error_components(inter, "Nenhuma forma de pagamento disponível."))
+                await _v2_edit_response(
+                    inter, _render_user_method_select(inter, {"id": back_topup_id, **topup}, methods, balance)
                 )
-            topup_id = cid.replace("SaldoAdminCheck_", "")
-            topups = _load_topups()
-            topup = topups.get(topup_id)
-            if not isinstance(topup, dict):
-                return await inter.response.send_message(
-                    f"{negativo} Recarga nao encontrada.", ephemeral=True  # noqa: F403
-                )
-            if topup.get("status") != "pending":
-                components = _render_admin_detail(inter, {"id": topup_id, **topup})
-                return await _v2_edit_response(inter, components)
-            await _v2_edit_response(inter, _loading_components(inter, "Verificando pagamento..."))
-            status = await self._check_payment_status(topup)
-            if status == "approved":
-                credited = self._apply_credit({"id": topup_id, **topup})
-                await self._notify_user(
-                    int(topup["user_id"]),
-                    f"{positivo} Recarga aprovada. Creditos adicionados: `{_format_currency(credited)}`.",  # noqa: F403
-                )
-            elif status == "blocked":
-                self._update_topup(topup_id, {"status": "blocked"})
-            elif status == "cancelled":
-                self._update_topup(topup_id, {"status": "expired"})
-            updated = _load_topups().get(topup_id, topup)
-            components = _render_admin_detail(inter, {"id": topup_id, **updated})
-            return await _v2_edit_original(inter, components)
+                return
+
+            await _v2_edit_response(inter, _render_user_payment(inter, {"id": back_topup_id, **topup}))
+            return
+
     @commands.Cog.listener("on_dropdown")
     async def SaldoDropdownListener(self, inter: disnake.MessageInteraction):
-        if inter.component.custom_id != "SaldoSelecionarTopup":
+        cid = inter.component.custom_id
+
+        # ADMIN select
+        if cid.startswith("SaldoAdminSelect_"):
+            if not verificar_permissao(inter.user.id):
+                return await inter.response.send_message(f"{negativo} Faltam permissões.", ephemeral=True)  # noqa: F403
+
+            parts = cid.split("_")
+            filter_key = parts[1] if len(parts) >= 3 else "pending"
+            try:
+                page = int(parts[2]) if len(parts) >= 3 else 0
+            except Exception:
+                page = 0
+
+            value = inter.values[0]
+            if value == "none":
+                return await inter.response.send_message(f"{negativo} Nenhuma recarga encontrada.", ephemeral=True)  # noqa: F403
+
+            topup = _load_topups().get(value)
+            if not isinstance(topup, dict):
+                return await inter.response.send_message(f"{negativo} Recarga não encontrada.", ephemeral=True)  # noqa: F403
+
+            # ao abrir detalhes, desliga LIVE para não sobrescrever a tela
+            self._stop_admin_live(inter.message.id)
+
+            comps = _render_admin_detail(inter, {"id": value, **topup}, back_filter=filter_key, back_page=page)
+            await _v2_edit_response(inter, comps)
             return
-        if not verificar_permissao(inter.user.id):
-            return await inter.response.send_message(
-                f"{negativo} Faltam permissoes.", ephemeral=True  # noqa: F403
+
+        # USER select
+        if cid.startswith("SaldoUserSelect_"):
+            back_topup_id = cid.replace("SaldoUserSelect_", "")
+            value = inter.values[0]
+            if value == "none":
+                return await inter.response.send_message(f"{negativo} Nenhuma recarga encontrada.", ephemeral=True)  # noqa: F403
+
+            topup = _load_topups().get(value)
+            if not isinstance(topup, dict) or str(topup.get("user_id")) != str(inter.user.id):
+                return await inter.response.send_message(f"{negativo} Recarga não encontrada.", ephemeral=True)  # noqa: F403
+
+            comps = _render_user_payment(inter, {"id": value, **topup})
+
+            comps2: List[ui.UIComponent] = []
+            for c in comps:
+                comps2.append(c)
+            comps2.append(
+                ui.Container(
+                    ui.ActionRow(
+                        ui.Button(
+                            label="Voltar ao histórico",
+                            emoji=voltar,  # noqa: F403
+                            custom_id=f"SaldoUserHistory_{back_topup_id}",
+                            style=disnake.ButtonStyle.secondary,
+                        )
+                    )
+                )
             )
-        value = inter.values[0]
-        if value == "none":
-            return await inter.response.send_message(
-                f"{negativo} Nenhuma recarga encontrada.", ephemeral=True  # noqa: F403
-            )
-        topups = _load_topups()
-        topup = topups.get(value)
-        if not isinstance(topup, dict):
-            return await inter.response.send_message(
-                f"{negativo} Recarga nao encontrada.", ephemeral=True  # noqa: F403
-            )
-        components = _render_admin_detail(inter, {"id": value, **topup})
-        await _v2_edit_response(inter, components)
+            await _v2_edit_response(inter, comps2)
+            return
 
 
 def setup(bot: commands.Bot):
