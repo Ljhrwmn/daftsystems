@@ -1,12 +1,60 @@
 import disnake
 from disnake import *
+from disnake import ui
 from disnake.ext import commands
 import json
 import re
 from datetime import *
+from typing import Any, List
 
 from Functions.CarregarEmojis import *
 from Functions.Config.FormasPagamentos import *
+
+def _thumb_url(inter_or_guild: Any) -> str:
+    if isinstance(inter_or_guild, disnake.Guild):
+        guild = inter_or_guild
+        if guild.icon:
+            return guild.icon.url
+        return ""
+    guild = getattr(inter_or_guild, "guild", None)
+    if guild and getattr(guild, "icon", None):
+        return guild.icon.url
+    bot_ref = getattr(inter_or_guild, "bot", None) or getattr(inter_or_guild, "client", None)
+    if bot_ref and getattr(bot_ref, "user", None):
+        return bot_ref.user.display_avatar.url
+    user = getattr(inter_or_guild, "user", None)
+    if user and getattr(user, "display_avatar", None):
+        return user.display_avatar.url
+    return "https://cdn.discordapp.com/embed/avatars/0.png"
+
+
+def _section_with_thumb(text: str, inter_or_guild: Any) -> ui.UIComponent:
+    url = _thumb_url(inter_or_guild)
+    if url:
+        return ui.Section(ui.TextDisplay(text), accessory=ui.Thumbnail(url))
+    return ui.TextDisplay(text)
+
+
+def _loading_components(inter_or_guild: Any, text: str) -> List[ui.UIComponent]:
+    return [
+        ui.Container(
+            _section_with_thumb(f"{carregarAnimado} **{text}**", inter_or_guild),  # noqa: F403
+        )
+    ]
+
+
+async def _v2_edit_response(inter: Any, components: List[ui.UIComponent]) -> None:
+    await inter.response.edit_message(embeds=[], components=components)
+
+
+async def _v2_edit_original(inter: Any, components: List[ui.UIComponent]) -> None:
+    await inter.edit_original_message(embeds=[], components=components)
+
+
+def _payment_status(enabled: bool, configured: bool) -> str:
+    enabled_text = f"{positivo} Habilitado" if enabled else f"{negativo} Desabilitado"  # noqa: F403
+    config_text = f"{positivo} Configurado" if configured else f"{negativo} Nao configurado"  # noqa: F403
+    return f"{enabled_text} / {config_text}"
 
 def salvarSemi(tipo_chave, chavePIX):
     try:
@@ -43,7 +91,7 @@ class AlterarChaveDeAcessoSemiModal(disnake.ui.Modal):
         super().__init__(title="Editar Chave PIX", components=components)
 
     async def callback(self, inter: disnake.ModalInteraction):
-        await inter.response.edit_message(f"{carregarAnimado} Carregando informações", embed=None, components=None)
+        await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
         chave_pix = inter.text_values.get("chavepix")
 
         # tmj aq chat gpt fortaleceu
@@ -64,7 +112,7 @@ class AlterarChaveDeAcessoSemiModal(disnake.ui.Modal):
         if tipo_chave == "Formato Inválido":
             await GerenciarSemiAuto(inter)
             await inter.followup.send(
-                f"{negativo} A chave PIX informada é inválida. Por favor, insira um formato válido (E-Mail, Telefone, CPF ou Chave Aleatória).",
+                f"{negativo} A chave PIX informada e invalida. Insira um formato valido (E-Mail, Telefone, CPF ou Chave Aleatoria).",
                 ephemeral=True,
                 delete_after=7
             )
@@ -77,41 +125,43 @@ async def GerenciarSemiAuto(inter: disnake.MessageInteraction):
     FormasPagamento = ObterFormasPagamento()
     SemiAuto = FormasPagamento["semiauto"]
 
-    ChavePIX = f"``{SemiAuto["chavePix"]}``" if SemiAuto["chavePix"] else f"{negativo} ``Não definido``"
-    ChavePIXTipo = f"``{SemiAuto["tipoPix"]}``" if SemiAuto["tipoPix"] else f"{negativo} ``Não definido``"
+    pix_value = SemiAuto.get("chavePix") or ""
+    tipo_value = SemiAuto.get("tipoPix") or ""
+    pix_text = f"`{pix_value}`" if pix_value else f"{negativo} `Nao definido`"  # noqa: F403
+    tipo_text = f"`{tipo_value}`" if tipo_value else f"{negativo} `Nao definido`"  # noqa: F403
 
-    Button = {
-        "label": "Desabilitar" if SemiAuto["habilitado"] else "Habilitar",
-        "style": disnake.ButtonStyle.danger if SemiAuto["habilitado"] else disnake.ButtonStyle.success,
-    }
+    button_label = "Desabilitar" if SemiAuto["habilitado"] else "Habilitar"
+    button_style = disnake.ButtonStyle.danger if SemiAuto["habilitado"] else disnake.ButtonStyle.success
 
-    def formatar_forma_pagamento(nome, habilitado, configurado):
-        status_habilitado = f"{positivo} ``Habilitado``" if habilitado else f"{negativo} ``Desabilitado``"
-        status_configurado = f"{positivo} ``Configurado``" if configurado else f"{negativo} ``Não configurado``"
-        
-        return f"{status_habilitado}\n{status_configurado}"
-
-    embed = disnake.Embed(
-        title="Semi Automático | Formas de Pagamento",
-        description='Aqui, você pode definir uma chave Pix e uma mensagem para o seu DaftShore enviar quando a forma de pagamento "Pix" for selecionada. Ele irá gerar um QR Code com o valor exato do carrinho para essa chave. Lembre-se de que ele não consegue verificar se o pagamento foi aprovado, então você precisará clicar em "Confirmar pagamento" para iniciar o processo de entrega.',
-        timestamp=datetime.now(),
-        color=disnake.Color(0x00FFFF)
+    header = "**Semi Auto**\n-# Configure chave Pix e mensagens de entrega."
+    description = (
+        "O bot gera um QR Code com o valor exato do carrinho.\n"
+        "-# Confirmacao manual e necessaria para liberar a entrega."
+    )
+    details = (
+        f"{dollar} **Sistema:** {_payment_status(bool(SemiAuto.get('habilitado')), bool(SemiAuto.get('configurado')))}\n"  # noqa: F403
+        f"{pix} **Chave PIX:** {pix_text}\n"  # noqa: F403
+        f"{fields} **Tipo chave:** {tipo_text}\n"  # noqa: F403
+        f"{mensagem} **Mensagem base:** `Envie o comprovante aqui`"  # noqa: F403
     )
 
-    embed.add_field(name="Sistema", value=formatar_forma_pagamento("Semi Auto", SemiAuto["habilitado"], SemiAuto["configurado"]), inline=False)
-    embed.add_field(name="Informações", value=f"**Chave PIX**\n{ChavePIX}\n**Tipo Chave PIX**\n{ChavePIXTipo}", inline=False)
-    embed.add_field(name="Mensagem de auxílio", value="Após o pagamento, envie o comprovante aqui", inline=False)
-    embed.set_footer(text=inter.guild.name, icon_url=inter.guild.icon)
-
     components = [
-        [
-            disnake.ui.Button(label="Configurar Credenciais", style=disnake.ButtonStyle.blurple, custom_id=f"ConfigurarSistemaSemiAuto", emoji=attach),
-            disnake.ui.Button(label=Button["label"], style=Button["style"], custom_id=f"HabilitarDesabilitarSistemaPagamento_SemiAuto", emoji=reload),
-            disnake.ui.Button(label="Voltar", emoji=voltar, custom_id="PainelConfigurar_FormasPagamento"),
-        ]
+        ui.Container(
+            _section_with_thumb(header, inter),
+            ui.Separator(),
+            ui.TextDisplay(description),
+            ui.Separator(),
+            ui.TextDisplay(details),
+            ui.Separator(),
+            ui.ActionRow(
+                ui.Button(label="Configurar credenciais", style=disnake.ButtonStyle.primary, custom_id="ConfigurarSistemaSemiAuto", emoji=attach),  # noqa: F403
+                ui.Button(label=button_label, style=button_style, custom_id="HabilitarDesabilitarSistemaPagamento_SemiAuto", emoji=reload),  # noqa: F403
+                ui.Button(label="Voltar", emoji=voltar, custom_id="PainelConfigurar_FormasPagamento", style=disnake.ButtonStyle.secondary),  # noqa: F403
+            ),
+        )
     ]
 
-    await inter.edit_original_message(content="", embed=embed, components=components)
+    await _v2_edit_original(inter, components)
 
 class SemiAutoPagamentosPlugin(commands.Cog):
     def __init__(self, bot: commands.Bot):
@@ -120,11 +170,11 @@ class SemiAutoPagamentosPlugin(commands.Cog):
     @commands.Cog.listener("on_button_click")
     async def SemiAutoButtonListener(self, inter: disnake.MessageInteraction):
         if inter.component.custom_id == "GerenciarDefinicoesFormasPagamento_SemiAuto":
-            await inter.response.edit_message(f"{carregarAnimado} Carregando informações", embed=None, components=None)
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
             await GerenciarSemiAuto(inter)
         
         elif inter.component.custom_id == "HabilitarDesabilitarSistemaPagamento_SemiAuto":
-            await inter.response.edit_message(f"{carregarAnimado} Carregando informações", embed=None, components=None)
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
             with open("Database/Vendas/pagamentos.json") as f:
                 db = json.load(f)
 
@@ -136,13 +186,13 @@ class SemiAutoPagamentosPlugin(commands.Cog):
 
                 if db["semiauto"]["habilitado"]:
                     await GerenciarSemiAuto(inter)
-                    await inter.followup.send(f"{positivo} O sistema de pagamento Semi Automático foi habilitado.", ephemeral=True, delete_after=5)
+                    await inter.followup.send(f"{positivo} O sistema de pagamento Semi Auto foi habilitado.", ephemeral=True, delete_after=5)
                 else:
                     await GerenciarSemiAuto(inter)
-                    await inter.followup.send(f"{positivo} O sistema de pagamento Semi Automático foi desabilitado.", ephemeral=True, delete_after=5)
+                    await inter.followup.send(f"{positivo} O sistema de pagamento Semi Auto foi desabilitado.", ephemeral=True, delete_after=5)
             else:
                 await GerenciarSemiAuto(inter)
-                await inter.followup.send(f"{negativo} As credenciais não estão configuradas.", ephemeral=True, delete_after=3)
+                await inter.followup.send(f"{negativo} As credenciais nao estao configuradas.", ephemeral=True, delete_after=3)
 
         elif inter.component.custom_id == "ConfigurarSistemaSemiAuto":
             await inter.response.send_modal(AlterarChaveDeAcessoSemiModal())

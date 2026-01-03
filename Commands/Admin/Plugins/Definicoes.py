@@ -1,26 +1,161 @@
 import disnake
+from disnake import ui
 from disnake.ext import commands
 from datetime import *
 import json
+from typing import Any, List, Optional
 
-from Functions.CarregarEmojis import *
-from Functions.VerificarPerms import *
-from Functions.GerenciarCargosCanais import *
-from Functions.Config.FormasPagamentos import *
+from Functions.CarregarEmojis import *  # noqa: F403
+from Functions.VerificarPerms import *  # noqa: F403
+from Functions.GerenciarCargosCanais import *  # noqa: F403
+from Functions.Config.FormasPagamentos import *  # noqa: F403
 
-def ObterComponentsPainelInicial():
-    components = [
-        [
-            disnake.ui.Button(label="Canais", emoji=canal, custom_id="PainelConfigurar_Canais"),
-            disnake.ui.Button(label="Cargos", emoji=cargo, custom_id="PainelConfigurar_Cargos"),
-        ],
-        [
-            disnake.ui.Button(label="Anti Fake", emoji=users, custom_id="PainelConfigurar_AntiFake"),
-            disnake.ui.Button(style=disnake.ButtonStyle.blurple, label="Formas de Pagamento", emoji=dollar, custom_id="PainelConfigurar_FormasPagamento"),
-        ],
-            disnake.ui.Button(label="Voltar", emoji=voltar, custom_id="PainelInicial"),
+_CANAL_LABELS = {
+    "logs": "Logs gerais",
+    "vendas": "Vendas",
+    "boasvindas": "Boas vindas",
+    "sistema": "Logs do sistema",
+    "registroauditoria": "Registro de auditoria",
+    "antifake": "Logs do Anti Fake",
+    "tickets": "Logs de tickets",
+    "feedbacks": "Feedbacks",
+}
+
+_CARGO_LABELS = {
+    "administrador": "Administrador",
+    "suporte": "Suporte",
+    "cliente": "Cliente",
+    "membro": "Membro",
+    "verificado": "Verificado",
+}
+
+
+def _thumb_url(inter_or_guild: Any) -> str:
+    if isinstance(inter_or_guild, disnake.Guild):
+        guild = inter_or_guild
+        if guild.icon:
+            return guild.icon.url
+        return ""
+    guild = getattr(inter_or_guild, "guild", None)
+    if guild and getattr(guild, "icon", None):
+        return guild.icon.url
+    bot_ref = getattr(inter_or_guild, "bot", None) or getattr(inter_or_guild, "client", None)
+    if bot_ref and getattr(bot_ref, "user", None):
+        return bot_ref.user.display_avatar.url
+    user = getattr(inter_or_guild, "user", None)
+    if user and getattr(user, "display_avatar", None):
+        return user.display_avatar.url
+    return "https://cdn.discordapp.com/embed/avatars/0.png"
+
+
+def _section_with_thumb(text: str, inter_or_guild: Any) -> ui.UIComponent:
+    url = _thumb_url(inter_or_guild)
+    if url:
+        return ui.Section(ui.TextDisplay(text), accessory=ui.Thumbnail(url))
+    return ui.TextDisplay(text)
+
+
+def _loading_components(inter_or_guild: Any, text: str) -> List[ui.UIComponent]:
+    return [
+        ui.Container(
+            _section_with_thumb(f"{carregarAnimado} **{text}**", inter_or_guild),  # noqa: F403
+        )
     ]
-    return components
+
+
+async def _v2_edit_response(inter: Any, components: List[ui.UIComponent]) -> None:
+    await inter.response.edit_message(embeds=[], components=components)
+
+
+async def _v2_edit_original(inter: Any, components: List[ui.UIComponent]) -> None:
+    await inter.edit_original_message(embeds=[], components=components)
+
+
+def _format_channel(channel_id: Optional[Any]) -> str:
+    try:
+        channel_id = int(channel_id) if channel_id else None
+    except Exception:
+        channel_id = None
+    if channel_id:
+        return f"<#{channel_id}>"
+    return f"{negativo} `Nao definido`"  # noqa: F403
+
+
+def _format_role(role_id: Optional[Any]) -> str:
+    try:
+        role_id = int(role_id) if role_id else None
+    except Exception:
+        role_id = None
+    if role_id:
+        return f"<@&{role_id}>"
+    return f"{negativo} `Nao definido`"  # noqa: F403
+
+
+def _status(enabled: bool) -> str:
+    return f"{positivo} `Habilitado`" if enabled else f"{negativo} `Desabilitado`"  # noqa: F403
+
+
+def _payment_status(enabled: bool, configured: bool) -> str:
+    enabled_text = f"{positivo} Habilitado" if enabled else f"{negativo} Desabilitado"  # noqa: F403
+    config_text = f"{positivo} Configurado" if configured else f"{negativo} Nao configurado"  # noqa: F403
+    return f"{enabled_text} / {config_text}"
+
+
+def ObterComponentsPainelInicial(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
+    canais = ObterCanais()
+    cargos = ObterCargos()
+
+    canais_definidos = sum(1 for value in canais.values() if value)
+    cargos_definidos = sum(1 for value in cargos.values() if value)
+
+    try:
+        with open("Database/Server/antifake.json", encoding="utf-8") as f:
+            antifake = json.load(f)
+    except Exception:
+        antifake = {"quantidadeMinima": None, "nomesBloqueados": []}
+
+    min_dias = antifake.get("quantidadeMinima") or "Nao definido"
+    bloqueios = len(antifake.get("nomesBloqueados") or [])
+    antifake_status = _status(bool(antifake.get("quantidadeMinima") or bloqueios))
+
+    pagamentos = ObterFormasPagamento()
+    mercado = pagamentos.get("mercadopago", {})
+    efi = pagamentos.get("efi", {})
+    semiauto = pagamentos.get("semiauto", {})
+
+    header = "**Definicoes**\n-# Ajuste canais, cargos, antifake e pagamentos."
+    resumo = (
+        f"{canal} **Canais configurados:** `{canais_definidos}/8`\n"  # noqa: F403
+        f"{cargo} **Cargos configurados:** `{cargos_definidos}/5`\n"  # noqa: F403
+        f"{users} **Anti Fake:** {antifake_status} - Min dias: `{min_dias}` - Bloqueios: `{bloqueios}`"  # noqa: F403
+    )
+    pagamentos_text = (
+        f"{mercadopagoE} **Mercado Pago:** {_payment_status(bool(mercado.get('habilitado')), bool(mercado.get('configurado')))}\n"  # noqa: F403
+        f"{efibankE} **Efi Bank:** {_payment_status(bool(efi.get('habilitado')), bool(efi.get('configurado')))}\n"  # noqa: F403
+        f"{recibo} **Semi Auto:** {_payment_status(bool(semiauto.get('habilitado')), bool(semiauto.get('configurado')))}"  # noqa: F403
+    )
+
+    return [
+        ui.Container(
+            _section_with_thumb(header, inter),
+            ui.Separator(),
+            ui.TextDisplay(resumo),
+            ui.Separator(),
+            ui.TextDisplay(pagamentos_text),
+            ui.Separator(),
+            ui.ActionRow(
+                ui.Button(label="Canais", style=disnake.ButtonStyle.primary, emoji=canal, custom_id="PainelConfigurar_Canais"),  # noqa: F403
+                ui.Button(label="Cargos", style=disnake.ButtonStyle.primary, emoji=cargo, custom_id="PainelConfigurar_Cargos"),  # noqa: F403
+            ),
+            ui.ActionRow(
+                ui.Button(label="Anti Fake", style=disnake.ButtonStyle.primary, emoji=users, custom_id="PainelConfigurar_AntiFake"),  # noqa: F403
+                ui.Button(label="Formas de Pagamento", style=disnake.ButtonStyle.primary, emoji=dollar, custom_id="PainelConfigurar_FormasPagamento"),  # noqa: F403
+            ),
+            ui.ActionRow(
+                ui.Button(label="Voltar", emoji=voltar, custom_id="PainelInicial", style=disnake.ButtonStyle.secondary),  # noqa: F403
+            ),
+        )
+    ]
 
 class AlterarAntiFakeModal(disnake.ui.Modal):
     def __init__(self):
@@ -69,31 +204,14 @@ class AlterarAntiFakeModal(disnake.ui.Modal):
 
 ############################ CANAIS ############################
 class Canais():
-    def ObterMensagemCanais(inter: disnake.MessageInteraction):
+    def ObterMensagemCanais(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
         canais = ObterCanais()
+        lines = []
+        for key, label in _CANAL_LABELS.items():
+            lines.append(f"{canal} **{label}:** {_format_channel(canais.get(key))}")  # noqa: F403
+        details = "\n".join(lines)
 
-        canais_formatados = {
-            key: f"<#{valor}>" if valor else f"{negativo} `Não definido`"
-            for key, valor in canais.items()
-        }
-
-        embed = disnake.Embed(
-            title="Configurar Canais",
-            description=f"""
-**Canal de logs gerais**: {canais_formatados["logs"]}
-**Canal de vendas**: {canais_formatados["vendas"]}
-**Canal de boas-vindas**: {canais_formatados["boasvindas"]}
-**Canal de logs do sistema**: {canais_formatados["sistema"]}
-**Canal de registro de auditoria**: {canais_formatados["registroauditoria"]}
-**Canal de logs do Anti Fake**: {canais_formatados["antifake"]}
-**Canal de logs de tickets**: {canais_formatados["tickets"]}
-**Canal de feedbacks**: {canais_formatados["feedbacks"]}
-        """,
-        timestamp=datetime.now(),
-        color=disnake.Color(0x00FFFF)
-        )
-        embed.set_footer(text=inter.guild.name, icon_url=inter.guild.icon)
-
+        header = "**Configurar canais**\n-# Defina os canais usados pelos sistemas."
         options = [
             disnake.SelectOption(label="Canal de logs gerais", value="logs", emoji=editar),
             disnake.SelectOption(label="Canal de vendas", value="vendas", emoji=editar),
@@ -102,190 +220,213 @@ class Canais():
             disnake.SelectOption(label="Canal de registro de auditoria", value="registroauditoria", emoji=editar),
             disnake.SelectOption(label="Canal de logs do Anti Fake", value="antifake", emoji=editar),
             disnake.SelectOption(label="Canal de logs de tickets", value="tickets", emoji=editar),
-            disnake.SelectOption(label="Canal de feedbacks", value="feedbacks", emoji=editar)
+            disnake.SelectOption(label="Canal de feedbacks", value="feedbacks", emoji=editar),
         ]
 
-        select = disnake.ui.StringSelect(
+        select = ui.StringSelect(
             placeholder="Selecione um canal para configurar",
             custom_id="ConfigurarDropdown_Canais",
-            options=options
+            options=options,
+            min_values=1,
+            max_values=1,
         )
 
-        components = [
-            select,
-            disnake.ui.Button(label="Voltar", emoji=voltar, custom_id="GerenciarPainelConfigurar"),
+        return [
+            ui.Container(
+                _section_with_thumb(header, inter),
+                ui.Separator(),
+                ui.TextDisplay(details),
+                ui.Separator(),
+                ui.ActionRow(select),
+                ui.ActionRow(
+                    ui.Button(label="Voltar", emoji=voltar, custom_id="GerenciarPainelConfigurar", style=disnake.ButtonStyle.secondary),  # noqa: F403
+                ),
+            )
         ]
-
-        return embed, components
 
     async def GerenciarCanal(inter: disnake.MessageInteraction, canal_selecionado: str):
         canais = ObterCanais()
         canal_atual_id = canais.get(canal_selecionado.replace("Canal", "").lower(), None)
 
-        botao_remover = disnake.ui.Button(
+        botao_remover = ui.Button(
             label="Remover",
             style=disnake.ButtonStyle.danger,
             emoji=apagar,
             custom_id=f"RemoverCanal_{canal_selecionado}",
-            disabled=not canal_atual_id 
+            disabled=not canal_atual_id,
         )
 
-        botao_criar = disnake.ui.Button(
+        botao_criar = ui.Button(
             label="Crie pra mim",
             emoji=wand,
             style=disnake.ButtonStyle.primary,
-            custom_id=f"CriarCanal_{canal_selecionado}"
+            custom_id=f"CriarCanal_{canal_selecionado}",
         )
 
-        botao_voltar = disnake.ui.Button(
+        botao_voltar = ui.Button(
             label="Voltar",
             emoji=voltar,
             style=disnake.ButtonStyle.secondary,
-            custom_id="PainelConfigurar_Canais"
+            custom_id="PainelConfigurar_Canais",
         )
 
+        label = _CANAL_LABELS.get(canal_selecionado.lower(), canal_selecionado)
+        header = f"**Configurar canal**\n-# Tipo: **{label}**"
+        details = (
+            f"{canal} **Canal atual:** {_format_channel(canal_atual_id)}\n"  # noqa: F403
+            "-# Selecione um novo canal ou remova o atual."
+        )
 
-        dropdown_canais = disnake.ui.ChannelSelect(
+        dropdown_canais = ui.ChannelSelect(
             placeholder="Selecione o novo canal desejado",
             custom_id=f"AlterarCanal_{canal_selecionado}",
-            channel_types=[ChannelType.text]
+            channel_types=[disnake.ChannelType.text],
+            min_values=1,
+            max_values=1,
         )
 
         components = [
-            disnake.ui.ActionRow(botao_remover, botao_criar, botao_voltar),
-            dropdown_canais
+            ui.Container(
+                _section_with_thumb(header, inter),
+                ui.Separator(),
+                ui.TextDisplay(details),
+                ui.Separator(),
+                ui.ActionRow(botao_remover, botao_criar, botao_voltar),
+                ui.ActionRow(dropdown_canais),
+            )
         ]
 
-        await inter.response.edit_message(embed=None, components=components)
+        await _v2_edit_response(inter, components)
         
 ############################ CARGOS ############################
 class Cargos():
-    def ObterMensagemCargos(inter: disnake.MessageInteraction):
+    def ObterMensagemCargos(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
         cargos = ObterCargos()
+        lines = []
+        for key, label in _CARGO_LABELS.items():
+            lines.append(f"{cargo} **{label}:** {_format_role(cargos.get(key))}")  # noqa: F403
+        details = "\n".join(lines)
 
-        cargos_formatados = {
-            key: f"<@&{valor}>" if valor else f"{negativo} `Não definido`"
-            for key, valor in cargos.items()
-        }
-
-        embed = disnake.Embed(
-            title="Configurar Cargos",
-            description=f"""
-        **Cargo de administrador**: {cargos_formatados["administrador"]}
-        **Cargo de suporte**: {cargos_formatados["suporte"]}
-        **Cargo de cliente**: {cargos_formatados["cliente"]}
-        **Cargo de membro**: {cargos_formatados["membro"]}
-        **Cargo verificado**: {cargos_formatados["verificado"]}
-        """,
-            timestamp=datetime.now(),
-            color=disnake.Color(0x00FFFF)
-        )
-        embed.set_footer(text=inter.guild.name, icon_url=inter.guild.icon)
-
+        header = "**Configurar cargos**\n-# Defina os cargos usados pelo bot."
         options = [
             disnake.SelectOption(label="Cargo de administrador", value="administrador", emoji=editar),
             disnake.SelectOption(label="Cargo de suporte", value="suporte", emoji=editar),
             disnake.SelectOption(label="Cargo de cliente", value="cliente", emoji=editar),
             disnake.SelectOption(label="Cargo de membro", value="membro", emoji=editar),
-            disnake.SelectOption(label="Cargo de verificado", value="verificado", emoji=editar)
+            disnake.SelectOption(label="Cargo de verificado", value="verificado", emoji=editar),
         ]
 
-        select = disnake.ui.StringSelect(
+        select = ui.StringSelect(
             placeholder="Selecione um cargo para configurar",
             custom_id="ConfigurarDropdown_Cargos",
-            options=options
+            options=options,
+            min_values=1,
+            max_values=1,
         )
 
-        components = [
-            select,
-            disnake.ui.Button(label="Voltar", emoji=voltar, custom_id="GerenciarPainelConfigurar"),
+        return [
+            ui.Container(
+                _section_with_thumb(header, inter),
+                ui.Separator(),
+                ui.TextDisplay(details),
+                ui.Separator(),
+                ui.ActionRow(select),
+                ui.ActionRow(
+                    ui.Button(label="Voltar", emoji=voltar, custom_id="GerenciarPainelConfigurar", style=disnake.ButtonStyle.secondary),  # noqa: F403
+                ),
+            )
         ]
-
-        return embed, components
 
     async def GerenciarCargo(inter: disnake.MessageInteraction, cargo_selecionado: str):
         cargos = ObterCargos()
         cargo_atual_id = cargos.get(cargo_selecionado.lower(), None)
 
-        botao_remover = disnake.ui.Button(
+        botao_remover = ui.Button(
             label="Remover",
             style=disnake.ButtonStyle.danger,
             emoji=apagar,
             custom_id=f"RemoverCargo_{cargo_selecionado}",
-            disabled=not cargo_atual_id 
+            disabled=not cargo_atual_id,
         )
 
-        botao_criar = disnake.ui.Button(
+        botao_criar = ui.Button(
             label="Crie pra mim",
             emoji=wand,
             style=disnake.ButtonStyle.primary,
-            custom_id=f"CriarCargo_{cargo_selecionado}"
+            custom_id=f"CriarCargo_{cargo_selecionado}",
         )
 
-        botao_voltar = disnake.ui.Button(
+        botao_voltar = ui.Button(
             label="Voltar",
             emoji=voltar,
             style=disnake.ButtonStyle.secondary,
-            custom_id="PainelConfigurar_Cargos"
+            custom_id="PainelConfigurar_Cargos",
         )
 
+        label = _CARGO_LABELS.get(cargo_selecionado.lower(), cargo_selecionado)
+        header = f"**Configurar cargo**\n-# Tipo: **{label}**"
+        details = (
+            f"{cargo} **Cargo atual:** {_format_role(cargo_atual_id)}\n"  # noqa: F403
+            "-# Selecione um novo cargo ou remova o atual."
+        )
 
-        dropdown_canais = disnake.ui.RoleSelect(
+        dropdown_cargos = ui.RoleSelect(
             placeholder="Selecione o novo cargo desejado",
-            custom_id=f"AlterarCargo_{cargo_selecionado}"
+            custom_id=f"AlterarCargo_{cargo_selecionado}",
+            min_values=1,
+            max_values=1,
         )
 
         components = [
-            disnake.ui.ActionRow(botao_remover, botao_criar, botao_voltar),
-            dropdown_canais
+            ui.Container(
+                _section_with_thumb(header, inter),
+                ui.Separator(),
+                ui.TextDisplay(details),
+                ui.Separator(),
+                ui.ActionRow(botao_remover, botao_criar, botao_voltar),
+                ui.ActionRow(dropdown_cargos),
+            )
         ]
 
-        await inter.response.edit_message(embed=None, components=components)
+        await _v2_edit_response(inter, components)
 
 ############################ FORMAS PAGAMENTO ############################
 class Pagamentos():
-    def ObterPainelFormasPagamento(inter: disnake.MessageInteraction):
+    def ObterPainelFormasPagamento(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
         FormasPagamento = ObterFormasPagamento()
-        MercadoPago = FormasPagamento["mercadopago"]
-        Efi = FormasPagamento["efi"]
-        SemiAuto = FormasPagamento["semiauto"]
+        MercadoPago = FormasPagamento.get("mercadopago", {})
+        Efi = FormasPagamento.get("efi", {})
+        SemiAuto = FormasPagamento.get("semiauto", {})
 
-        embed = disnake.Embed(
-            title="Configurar Formas de Pagamento",
-            description="Configure, habilite e desabilite as formas de pagamento disponíveis por aqui.",
-            timestamp=datetime.now(),
-            color=disnake.Color(0x00FFFF)
+        header = "**Formas de pagamento**\n-# Configure e habilite os gateways."
+        details = (
+            f"{mercadopagoE} **Mercado Pago:** {_payment_status(bool(MercadoPago.get('habilitado')), bool(MercadoPago.get('configurado')))}\n"  # noqa: F403
+            f"{efibankE} **Efi Bank:** {_payment_status(bool(Efi.get('habilitado')), bool(Efi.get('configurado')))}\n"  # noqa: F403
+            f"{recibo} **Semi Auto:** {_payment_status(bool(SemiAuto.get('habilitado')), bool(SemiAuto.get('configurado')))}"  # noqa: F403
         )
 
-        def formatar_forma_pagamento(nome, habilitado, configurado):
-            status_habilitado = f"{positivo} ``Habilitado``" if habilitado else f"{negativo} ``Desabilitado``"
-            status_configurado = f"{positivo} ``Configurado``" if configurado else f"{negativo} ``Não configurado``"
-            
-            return f"{status_habilitado}\n{status_configurado}"
-
-        embed.add_field(name="Mercado Pago", value=formatar_forma_pagamento("Mercado Pago", MercadoPago["habilitado"], MercadoPago["configurado"]), inline=True)
-        embed.add_field(name="Efí Bank", value=formatar_forma_pagamento("Efí Bank", Efi["habilitado"], Efi["configurado"]), inline=True)
-        embed.add_field(name="Semi Automático", value=formatar_forma_pagamento("Semi Auto", SemiAuto["habilitado"], SemiAuto["configurado"]), inline=True)
-        embed.set_footer(text=inter.guild.name, icon_url=inter.guild.icon)
-
-        components = [
-            [
-                disnake.ui.Button(style=disnake.ButtonStyle.blurple, label="Mercado Pago", custom_id="GerenciarDefinicoesFormasPagamento_MercadoPago", emoji=mercadopagoE),
-                disnake.ui.Button(style=disnake.ButtonStyle.blurple, label="Efí Bank", custom_id="GerenciarDefinicoesFormasPagamento_Efi", emoji=efibankE),
-                disnake.ui.Button(style=disnake.ButtonStyle.blurple, label="Semi Automático", custom_id="GerenciarDefinicoesFormasPagamento_SemiAuto", emoji=recibo),
-            ],
-            [
-                disnake.ui.Button(style=disnake.ButtonStyle.blurple, label="Bloquear Bancos", custom_id="GerenciarPainelBancosBloqueados", emoji=banco),
-                disnake.ui.Button(label="Documentação", custom_id="VerDocumentacaoFormasPagamento", emoji=fields),
-                disnake.ui.Button(label="Voltar", emoji=voltar, custom_id="GerenciarPainelConfigurar"),
-            ]
+        return [
+            ui.Container(
+                _section_with_thumb(header, inter),
+                ui.Separator(),
+                ui.TextDisplay(details),
+                ui.Separator(),
+                ui.ActionRow(
+                    ui.Button(style=disnake.ButtonStyle.primary, label="Mercado Pago", custom_id="GerenciarDefinicoesFormasPagamento_MercadoPago", emoji=mercadopagoE),  # noqa: F403
+                    ui.Button(style=disnake.ButtonStyle.primary, label="Efi Bank", custom_id="GerenciarDefinicoesFormasPagamento_Efi", emoji=efibankE),  # noqa: F403
+                    ui.Button(style=disnake.ButtonStyle.primary, label="Semi Auto", custom_id="GerenciarDefinicoesFormasPagamento_SemiAuto", emoji=recibo),  # noqa: F403
+                ),
+                ui.ActionRow(
+                    ui.Button(style=disnake.ButtonStyle.secondary, label="Bloquear bancos", custom_id="GerenciarPainelBancosBloqueados", emoji=banco),  # noqa: F403
+                    ui.Button(style=disnake.ButtonStyle.secondary, label="Documentacao", custom_id="VerDocumentacaoFormasPagamento", emoji=fields),  # noqa: F403
+                    ui.Button(style=disnake.ButtonStyle.secondary, label="Voltar", emoji=voltar, custom_id="GerenciarPainelConfigurar"),  # noqa: F403
+                ),
+            )
         ]
-
-        return embed, components
 
 ############################ BLOQUEAR BANCOS ############################
 class BloquearBancos():
-    def ObterPainelBloquearBancos(inter: disnake.MessageInteraction):
+    def ObterPainelBloquearBancos(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
         with open("Database/Vendas/bancosbloqueados.json", encoding="utf-8") as vendasfile:
             vendasdb = json.load(vendasfile)
 
@@ -293,46 +434,49 @@ class BloquearBancos():
         bancos_bloqueados = vendasdb.get("bancosbloqueados", [])
 
         if not bancos:
-            bancos = ["Nenhum banco disponível"]
+            bancos = ["Nenhum banco disponivel"]
         if not bancos_bloqueados:
             bancos_bloqueados = []
 
-        desc = "\n".join(banco for banco in bancos_bloqueados) if bancos_bloqueados else "❌ Nenhum banco bloqueado"
-
-        embed = disnake.Embed(
-            title="Bloquear Bancos | Formas de Pagamento",
-            description=f"Aqui você pode bloquear ou desbloquear bancos que não deseja aceitar pagamentos e editar as formas de pagamento que serão aceitas por ele.\n\n**Lista de Bancos Bloqueados**\n```\n{desc}\n```",
-            timestamp=datetime.now(),
-            color=disnake.Color(0x00FFFF)
+        desc = "\n".join(bank_name for bank_name in bancos_bloqueados) if bancos_bloqueados else "Nenhum banco bloqueado"
+        header = "**Bloquear bancos**\n-# Controle quais bancos serao aceitos."
+        details = (
+            f"{banco} **Bloqueados:** `{len(bancos_bloqueados)}`\n"  # noqa: F403
+            f"```\n{desc}\n```"
         )
-        embed.set_footer(text=inter.guild.name, icon_url=inter.guild.icon)
 
         options = []
-        for banco in bancos:
+        for bank_name in bancos:
             options.append(disnake.SelectOption(
-                label=banco,
-                value=banco,
-                default=banco in bancos_bloqueados
+                label=bank_name,
+                value=bank_name,
+                default=bank_name in bancos_bloqueados
             ))
 
         if not options:
-            options = [disnake.SelectOption(label="Não disponível")]
+            options = [disnake.SelectOption(label="Nao disponivel", value="nao-disponivel")]
 
-        select = disnake.ui.StringSelect(
+        select = ui.StringSelect(
             custom_id="select_bancos_bloqueados",
-            placeholder="🔒 Selecione os bancos para bloquear",
+            placeholder="Selecione os bancos para bloquear",
             options=options,
             disabled=not options,
-            max_values=17 if options else 1,
+            max_values=min(17, len(options)) if options else 1,
             min_values=0
         )
 
-        components = [
-            select,
-            disnake.ui.Button(label="Voltar", emoji=voltar, custom_id="PainelConfigurar_FormasPagamento"),
+        return [
+            ui.Container(
+                _section_with_thumb(header, inter),
+                ui.Separator(),
+                ui.TextDisplay(details),
+                ui.Separator(),
+                ui.ActionRow(select),
+                ui.ActionRow(
+                    ui.Button(label="Voltar", emoji=voltar, custom_id="PainelConfigurar_FormasPagamento", style=disnake.ButtonStyle.secondary),  # noqa: F403
+                ),
+            )
         ]
-
-        return embed, components
 
     def registrar_remover_bancos(inter):
         with open("Database/Vendas/bancosbloqueados.json", encoding="utf-8") as vendasfile:
@@ -360,11 +504,9 @@ class DefiniçõesCommand(commands.Cog):
     @commands.Cog.listener("on_button_click")
     async def ConfigurarButtonListener(self, inter: disnake.MessageInteraction):
         if inter.component.custom_id == "GerenciarPainelConfigurar":
-            await inter.response.edit_message(f"{carregarAnimado} Carregando informações", embed=None, components=None)
- 
-            components = ObterComponentsPainelInicial()
-            content = "O que precisa configurar?"
-            await inter.edit_original_message(content=content, components=components)
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            components = ObterComponentsPainelInicial(inter)
+            await _v2_edit_original(inter, components)
         
         elif inter.component.custom_id.startswith("PainelConfigurar_"):
             tipo = inter.component.custom_id.replace("PainelConfigurar_", "")
@@ -373,24 +515,24 @@ class DefiniçõesCommand(commands.Cog):
                 await inter.response.send_modal(AlterarAntiFakeModal())
                 return
 
-            await inter.response.edit_message(f"{carregarAnimado} Carregando informações", embed=None, components=None)
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
 
             if tipo == "Canais":
-                embed, components = Canais.ObterMensagemCanais(inter)
-            
+                components = Canais.ObterMensagemCanais(inter)
             elif tipo == "Cargos":
-                embed, components = Cargos.ObterMensagemCargos(inter)
-            
+                components = Cargos.ObterMensagemCargos(inter)
             elif tipo == "FormasPagamento":
-                embed, components = Pagamentos.ObterPainelFormasPagamento(inter)
+                components = Pagamentos.ObterPainelFormasPagamento(inter)
+            else:
+                components = ObterComponentsPainelInicial(inter)
 
-            await inter.edit_original_message(content=None, embed=embed, components=components)
+            await _v2_edit_original(inter, components)
 
         elif inter.component.custom_id.startswith("RemoverCanal_"):
             canal = inter.component.custom_id.replace("RemoverCanal_", "")
             await removerCanal(canal)
-            embed, components = Canais.ObterMensagemCanais(inter)
-            await inter.response.edit_message(content=None, embed=embed, components=components)
+            components = Canais.ObterMensagemCanais(inter)
+            await _v2_edit_response(inter, components)
 
         elif inter.component.custom_id.startswith("CriarCanal_"):
             canal = inter.component.custom_id.replace("CriarCanal_", "")
@@ -404,14 +546,14 @@ class DefiniçõesCommand(commands.Cog):
             canais[canal] = novo_canal.id
             salvarCanaisDatabase(canais)
 
-            embed, components = Canais.ObterMensagemCanais(inter)
-            await inter.response.edit_message(content=None, embed=embed, components=components)
+            components = Canais.ObterMensagemCanais(inter)
+            await _v2_edit_response(inter, components)
         
         elif inter.component.custom_id.startswith("RemoverCargo_"):
             cargo = inter.component.custom_id.replace("RemoverCargo_", "")
             await removerCargo(cargo)
-            embed, components = Cargos.ObterMensagemCargos(inter)
-            await inter.response.edit_message(content=None, embed=embed, components=components)
+            components = Cargos.ObterMensagemCargos(inter)
+            await _v2_edit_response(inter, components)
 
         elif inter.component.custom_id.startswith("CriarCargo_"):
             cargo = inter.component.custom_id.replace("CriarCargo_", "")
@@ -449,8 +591,8 @@ class DefiniçõesCommand(commands.Cog):
             cargos[cargo] = novo_cargo.id
             salvarCargosDatabase(cargos)
 
-            embed, components = Cargos.ObterMensagemCargos(inter)
-            await inter.response.edit_message(content=None, embed=embed, components=components)
+            components = Cargos.ObterMensagemCargos(inter)
+            await _v2_edit_response(inter, components)
 
         elif inter.component.custom_id == "VerDocumentacaoFormasPagamento":
             await inter.response.defer(ephemeral=True, with_message=True)
@@ -468,9 +610,9 @@ Esta documentação fornece uma visão geral das formas de pagamento que o bot p
             await inter.followup.send(content=mensagem)
 
         elif inter.component.custom_id == "GerenciarPainelBancosBloqueados":
-            await inter.response.edit_message(f"{carregarAnimado} Carregando informações", embed=None, components=None)
-            embed, components = BloquearBancos.ObterPainelBloquearBancos(inter)
-            await inter.edit_original_message("", embed=embed, components=components)
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            components = BloquearBancos.ObterPainelBloquearBancos(inter)
+            await _v2_edit_original(inter, components)
 
     @commands.Cog.listener("on_dropdown")
     async def ConfigurarDropdownListener(self, inter: disnake.MessageInteraction):
@@ -486,8 +628,8 @@ Esta documentação fornece uma visão geral das formas de pagamento que o bot p
             canais[canal_selecionado] = novo_canal_id
             salvarCanaisDatabase(canais)
 
-            embed, components = Canais.ObterMensagemCanais(inter)
-            await inter.response.edit_message(content=None, embed=embed, components=components)
+            components = Canais.ObterMensagemCanais(inter)
+            await _v2_edit_response(inter, components)
 
         elif inter.component.custom_id == "ConfigurarDropdown_Cargos":
             cargo_selecionado = inter.values[0]
@@ -501,14 +643,14 @@ Esta documentação fornece uma visão geral das formas de pagamento que o bot p
             cargos[cargo_selecionado] = novo_cargo_id
             salvarCargosDatabase(cargos)
 
-            embed, components = Cargos.ObterMensagemCargos(inter)
-            await inter.response.edit_message(content=None, embed=embed, components=components)
+            components = Cargos.ObterMensagemCargos(inter)
+            await _v2_edit_response(inter, components)
 
         elif inter.component.custom_id == "select_bancos_bloqueados":
-            await inter.response.edit_message(f"{carregarAnimado} Carregando informações", embed=None, components=None)
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
             BloquearBancos.registrar_remover_bancos(inter)
-            embed, components = BloquearBancos.ObterPainelBloquearBancos(inter)
-            await inter.edit_original_message("", embed=embed, components=components)
+            components = BloquearBancos.ObterPainelBloquearBancos(inter)
+            await _v2_edit_original(inter, components)
 
 def setup(bot: commands.Bot):
     bot.add_cog(DefiniçõesCommand(bot))

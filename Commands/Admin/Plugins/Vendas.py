@@ -2205,15 +2205,6 @@ def _build_loja_item_panel(inter: disnake.MessageInteraction, produtoID: str, ca
             custom_id=f"LojaDetalhe_{produtoID}_{campoID}",
         )
     )
-    actions.append(
-        ui.Button(
-            style=disnake.ButtonStyle.secondary,
-            label="Fechar",
-            emoji=voltar,  # noqa: F403
-            custom_id="LojaFechar",
-        )
-    )
-
     return [
         ui.Container(
             _section_with_optional_thumb(body, inter),
@@ -2259,12 +2250,6 @@ def _build_loja_confirm_panel(inter: disnake.MessageInteraction, produtoID: str,
                     label="Voltar",
                     emoji=voltar,  # noqa: F403
                     custom_id=f"LojaDetalhe_{produtoID}_{campoID}",
-                ),
-                ui.Button(
-                    style=disnake.ButtonStyle.secondary,
-                    label="Fechar",
-                    emoji=voltar,  # noqa: F403
-                    custom_id="LojaFechar",
                 ),
             ),
         )
@@ -2694,11 +2679,8 @@ class VendasCommand(commands.Cog):
                     components=_build_loja_item_panel(inter, produtoID, campoID),
                 )
                 return
-            await inter.response.edit_message(
-                content="",
-                embed=None,
-                components=_build_loja_confirm_panel(inter, produtoID, campoID),
-            )
+            from Commands.Admin.Plugins.Carrinho import Carrinho as CarrinhoFlow
+            await CarrinhoFlow.CriarCarrinho(inter, produtoID, campoID)
 
         elif cid.startswith("LojaConfirmarCompra_"):
             _, produtoID, campoID = cid.split("_", 2)

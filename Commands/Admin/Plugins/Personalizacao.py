@@ -1,28 +1,108 @@
 import disnake
+from disnake import ui
 from disnake.ext import commands
 from datetime import *
 import json
 import requests
 import base64
+from typing import Any, Dict, List, Optional
 
 from Functions.CarregarEmojis import *
 from Functions.VerificarPerms import *
 from Events.OnBotStart import *
 
-def obterPainel(inter):
-    msg = "Escolha uma opção e use sua criatividade e profissionalismo \\;)"
+def _thumb_url(inter_or_guild: Any) -> str:
+    if isinstance(inter_or_guild, disnake.Guild):
+        guild = inter_or_guild
+        if guild.icon:
+            return guild.icon.url
+        return ""
+    guild = getattr(inter_or_guild, "guild", None)
+    if guild and getattr(guild, "icon", None):
+        return guild.icon.url
+    bot = getattr(inter_or_guild, "bot", None) or getattr(inter_or_guild, "client", None)
+    if bot and getattr(bot, "user", None):
+        return bot.user.display_avatar.url
+    user = getattr(inter_or_guild, "user", None)
+    if user and getattr(user, "display_avatar", None):
+        return user.display_avatar.url
+    return "https://cdn.discordapp.com/embed/avatars/0.png"
 
-    components = [
-        [
-            disnake.ui.Button(style=disnake.ButtonStyle.blurple, label="Alterar Informações do Bot", emoji=editar, custom_id="AlterarInfoBot"),
-            disnake.ui.Button(style=disnake.ButtonStyle.blurple, label="Alterar Status do Bot", emoji=editar, custom_id="AlterarStatusBot"),
-        ],
-        [
-            disnake.ui.Button(label="Voltar", emoji=voltar, custom_id="PainelInicial"),
-        ]
+
+def _section_with_thumb(text: str, inter_or_guild: Any) -> ui.UIComponent:
+    url = _thumb_url(inter_or_guild)
+    if url:
+        return ui.Section(ui.TextDisplay(text), accessory=ui.Thumbnail(url))
+    return ui.TextDisplay(text)
+
+
+def _loading_components(inter_or_guild: Any, text: str) -> List[ui.UIComponent]:
+    return [
+        ui.Container(
+            _section_with_thumb(f"{carregarAnimado} **{text}**", inter_or_guild),  # noqa: F403
+        )
     ]
 
-    return msg, components
+
+async def _v2_edit_response(inter: Any, components: List[ui.UIComponent]) -> None:
+    await inter.response.edit_message(embeds=[], components=components)
+
+
+async def _v2_edit_original(inter: Any, components: List[ui.UIComponent]) -> None:
+    await inter.edit_original_message(embeds=[], components=components)
+
+
+def _read_config() -> Dict[str, Any]:
+    try:
+        with open("config.json", "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def _status_label(status_type: str) -> str:
+    mapping = {
+        "online": "Online",
+        "idle": "Ausente",
+        "dnd": "Nao perturbar",
+        "streaming": "Transmitindo",
+    }
+    return mapping.get(str(status_type or "").lower(), "Online")
+
+
+def obterPainel(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
+    cfg = _read_config()
+    bot = getattr(inter, "bot", None) or getattr(inter, "client", None)
+    bot_user = getattr(bot, "user", None)
+
+    bot_name = bot_user.name if bot_user else "Bot"
+    bot_id = str(bot_user.id) if bot_user else "Nao definido"
+    status_cfg = cfg.get("status", {}) if isinstance(cfg.get("status"), dict) else {}
+    status_type = _status_label(status_cfg.get("type", "online"))
+    status_name = str(status_cfg.get("name") or "Nao definido")
+
+    header = "**Personalizacao**\n-# Ajuste informacoes e status do bot."
+    details = (
+        f"{editar} **Nome atual:** `{bot_name}`\n"  # noqa: F403
+        f"{config2} **ID:** `{bot_id}`\n"  # noqa: F403
+        f"{clock} **Status:** `{status_type}` | `{status_name}`"  # noqa: F403
+    )
+
+    return [
+        ui.Container(
+            _section_with_thumb(header, inter),
+            ui.Separator(),
+            ui.TextDisplay(details),
+            ui.Separator(),
+            ui.ActionRow(
+                ui.Button(style=disnake.ButtonStyle.primary, label="Alterar informacoes do bot", emoji=editar, custom_id="AlterarInfoBot"),  # noqa: F403
+                ui.Button(style=disnake.ButtonStyle.primary, label="Alterar status do bot", emoji=editar, custom_id="AlterarStatusBot"),  # noqa: F403
+            ),
+            ui.ActionRow(
+                ui.Button(label="Voltar", emoji=voltar, custom_id="PainelInicial", style=disnake.ButtonStyle.secondary),  # noqa: F403
+            ),
+        )
+    ]
 
 def obter_token():
     with open("config.json") as config_file:
@@ -131,47 +211,68 @@ class Status():
             await inter.response.send_message(f"{positivo} As alterações foram salvas com sucesso.", ephemeral=True)
 
     @staticmethod
-    def GerenciarStatus(inter: disnake.MessageInteraction):
-        components = [
-            disnake.ui.StringSelect(
-                placeholder="Selecione um status para definir",
-                custom_id="EditarStatusBotDropdown",
-                options=[
-                    disnake.SelectOption(
-                        label="Online",
-                        emoji="<:icons_online:1358597311663702118>",
-                        value="online"
+    def GerenciarStatus(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
+        cfg = _read_config()
+        status_cfg = cfg.get("status", {}) if isinstance(cfg.get("status"), dict) else {}
+        status_type = _status_label(status_cfg.get("type", "online"))
+        status_name = str(status_cfg.get("name") or "Nao definido")
+
+        header = "**Status do bot**\n-# Defina o tipo e o texto do status."
+        summary = (
+            f"{config2} **Tipo atual:** `{status_type}`\n"  # noqa: F403
+            f"{mensagem} **Texto atual:** `{status_name}`"  # noqa: F403
+        )
+
+        select = ui.StringSelect(
+            placeholder="Selecione um status para definir",
+            custom_id="EditarStatusBotDropdown",
+            options=[
+                disnake.SelectOption(
+                    label="Online",
+                    emoji="<:icons_online:1358597311663702118>",
+                    value="online",
+                ),
+                disnake.SelectOption(
+                    label="Ausente",
+                    emoji="<:icons_idle:1358597307179991062>",
+                    value="idle",
+                ),
+                disnake.SelectOption(
+                    label="Nao perturbar",
+                    emoji="<:icons_busy:1358597308807119018>",
+                    value="dnd",
+                ),
+                disnake.SelectOption(
+                    label="Transmitindo",
+                    emoji="<:icons_stream:1358597309700509729>",
+                    value="streaming",
+                ),
+            ],
+        )
+
+        return [
+            ui.Container(
+                _section_with_thumb(header, inter),
+                ui.Separator(),
+                ui.TextDisplay(summary),
+                ui.Separator(),
+                ui.ActionRow(select),
+                ui.ActionRow(
+                    ui.Button(
+                        style=disnake.ButtonStyle.primary,
+                        label="Editar nome do status",
+                        custom_id="AlterarNomeStatus",
+                        emoji=editar,  # noqa: F403
                     ),
-                    disnake.SelectOption(
-                        label="Ausente",
-                        emoji="<:icons_idle:1358597307179991062>",
-                        value="idle"
+                    ui.Button(
+                        label="Voltar",
+                        emoji=voltar,  # noqa: F403
+                        custom_id="GerenciarPainelPersonalizar",
+                        style=disnake.ButtonStyle.secondary,
                     ),
-                    disnake.SelectOption(
-                        label="Não Pertubar",
-                        emoji="<:icons_busy:1358597308807119018>",
-                        value="dnd"
-                    ),
-                    disnake.SelectOption(
-                        label="Transmitindo",
-                        emoji="<:icons_stream:1358597309700509729>",
-                        value="streaming"
-                    ),
-                ]
-            ),
-            disnake.ui.Button(
-                style=disnake.ButtonStyle.blurple,
-                label="Editar nome do status",
-                custom_id="AlterarNomeStatus",
-                emoji=editar
-            ),
-            disnake.ui.Button(
-                label="Voltar",
-                emoji=voltar,
-                custom_id="GerenciarPainelPersonalizar"
+                ),
             )
         ]
-        return components
 
 class PersonalizaçãoCommand(commands.Cog):
     def __init__(self, bot: commands.Bot):
@@ -180,39 +281,36 @@ class PersonalizaçãoCommand(commands.Cog):
     @commands.Cog.listener("on_button_click")
     async def PersonalizaçãoButtonListener(self, inter: disnake.MessageInteraction):
         if inter.component.custom_id == "GerenciarPainelPersonalizar":
-           await inter.response.edit_message(f"{carregarAnimado} Carregando informações", embed=None, components=None)
-           msg, components = obterPainel(inter) 
-           await inter.edit_original_message(content=msg, components=components)
-
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            components = obterPainel(inter)
+            await _v2_edit_original(inter, components)
         elif inter.component.custom_id == "AlterarInfoBot":
             await inter.response.send_modal(EditarInformacoesBotModal())
         
         elif inter.component.custom_id == "AlterarStatusBot":
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
             components = Status.GerenciarStatus(inter)
-            await inter.response.edit_message(f"{carregarAnimado} Carregando informações", embed=None, components=None)
-            await inter.edit_original_message("", components=components)
-        
+            await _v2_edit_original(inter, components)
         elif inter.component.custom_id == "AlterarNomeStatus":
             await inter.response.send_modal(Status.AlterarStatusModal(self.bot))
         
     @commands.Cog.listener("on_dropdown")
     async def PersonalizaçãoDropdownListener(self, inter: disnake.MessageInteraction):
         if inter.component.custom_id == "EditarStatusBotDropdown":
+            await _v2_edit_response(inter, _loading_components(inter, "Salvando..."))
             with open("config.json") as f:
                 config = json.load(f)
-            
             config["status"]["type"] = inter.values[0]
-
             with open("config.json", "w") as f:
                 json.dump(config, f, indent=4)
-            
             type, activity = obter_status()
             await self.bot.change_presence(
                 status=type,
                 activity=activity
             )
-
-            await inter.response.send_message(f"{positivo} As alterações foram salvas com sucesso.", ephemeral=True)
+            components = Status.GerenciarStatus(inter)
+            await _v2_edit_original(inter, components)
+            await inter.followup.send(f"{positivo} As alteracoes foram salvas com sucesso.", ephemeral=True, delete_after=3)
 
 def setup(bot: commands.Bot):
     bot.add_cog(PersonalizaçãoCommand(bot))

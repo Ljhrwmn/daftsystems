@@ -1,4 +1,5 @@
 import disnake
+from disnake import ui
 import re
 import requests
 from disnake import *
@@ -7,125 +8,172 @@ from datetime import *
 from Functions.CarregarEmojis import *
 from Functions.VerificarPerms import *
 import asyncio
+from typing import Any, Dict, List, Optional
+
+def _thumb_url(inter_or_guild: Any) -> str:
+    if isinstance(inter_or_guild, disnake.Guild):
+        guild = inter_or_guild
+        if guild.icon:
+            return guild.icon.url
+        return ""
+    guild = getattr(inter_or_guild, "guild", None)
+    if guild and getattr(guild, "icon", None):
+        return guild.icon.url
+    bot = getattr(inter_or_guild, "bot", None) or getattr(inter_or_guild, "client", None)
+    if bot and getattr(bot, "user", None):
+        return bot.user.display_avatar.url
+    user = getattr(inter_or_guild, "user", None)
+    if user and getattr(user, "display_avatar", None):
+        return user.display_avatar.url
+    return "https://cdn.discordapp.com/embed/avatars/0.png"
+
+
+def _section_with_thumb(text: str, inter_or_guild: Any) -> ui.UIComponent:
+    url = _thumb_url(inter_or_guild)
+    if url:
+        return ui.Section(ui.TextDisplay(text), accessory=ui.Thumbnail(url))
+    return ui.TextDisplay(text)
+
+
+def _loading_components(inter_or_guild: Any, text: str) -> List[ui.UIComponent]:
+    return [
+        ui.Container(
+            _section_with_thumb(f"{carregarAnimado} **{text}**", inter_or_guild),  # noqa: F403
+        )
+    ]
+
+
+def _success_components(inter_or_guild: Any, text: str) -> List[ui.UIComponent]:
+    return [
+        ui.Container(
+            _section_with_thumb(f"{positivo} **{text}**", inter_or_guild),  # noqa: F403
+        )
+    ]
+
+
+def _error_components(inter_or_guild: Any, text: str) -> List[ui.UIComponent]:
+    return [
+        ui.Container(
+            _section_with_thumb(f"{negativo} **{text}**", inter_or_guild),  # noqa: F403
+        )
+    ]
+
+
+async def _v2_edit_response(inter: Any, components: List[ui.UIComponent]) -> None:
+    await inter.response.edit_message(embeds=[], components=components)
+
+
+async def _v2_edit_original(inter: Any, components: List[ui.UIComponent]) -> None:
+    await inter.edit_original_message(embeds=[], components=components)
 
 def ObterDatabase():
     with open("Database/Auth/oauth.json") as f:
         return json.load(f)
 
-def ObterPainelPrincipal(inter: disnake.MessageInteraction):
+def ObterPainelPrincipal(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
     db = ObterDatabase()
-    if db["url"] and db["authorization"]:
+    url_base = str(db.get("url") or "").strip()
+    auth = str(db.get("authorization") or "").strip()
+    verificada = False
+    members: Any = "-"
+
+    if url_base and auth:
+        if not url_base.endswith("/"):
+            url_base = url_base + "/"
         try:
-            url = f"{db["url"]}/verifyKey"
-            headers = {
-                "authorization": db["authorization"]
-            }
-            response = requests.get(url=url, headers=headers)
-
-            if response.status_code == 200: verificada = True
-            else: verificada = False
-
-        except: verificada = False
+            response = requests.get(url=f"{url_base}verifyKey", headers={"authorization": auth}, timeout=6)
+            verificada = response.status_code == 200
+        except Exception:
+            verificada = False
 
         try:
-            url = f"{db["url"]}/members"
-            headers = {
-                "authorization": db["authorization"]
-            }
+            response = requests.get(url=f"{url_base}members", headers={"authorization": auth}, timeout=6)
+            if response.status_code == 200:
+                members = response.json().get("message", "-")
+            else:
+                members = "-"
+        except Exception:
+            members = "-"
 
-            response = requests.get(url=url, headers=headers)
-            if response.status_code == 200: members = response.json()["message"]
-            else: members = " - "
+    display_url = url_base.rstrip("/")
+    status_text = f"{positivo} `Configurado`" if verificada else f"{negativo} `Nao configurado`"
+    url_text = f"{positivo} `{display_url}`" if display_url else f"{negativo} `Nao configurado`"
 
-        except: members = " - "
-    else:
-        verificada = False
-        members = " - "
-    
-    if db["url"]: url = f"{positivo} `{db["url"]}`"
-    else: url = f"{negativo} `Não configurado`"
+    try:
+        with open("Database/Server/cargos.json") as f:
+            cargos = json.load(f)
+    except Exception:
+        cargos = {}
 
-    with open("Database/Server/cargos.json") as f:
-        cargos = json.load(f)
+    cargo_id = cargos.get("verificado") if isinstance(cargos, dict) else None
+    cargo_text = f"<@&{cargo_id}>" if cargo_id else f"{negativo} `Nao configurado`"
 
-    embed = disnake.Embed(
-        title="Meu eCloud Drive",
-        description="Utilize este painel para gerenciar/configurar o OAuth2.\nUtilize as funções abaixo para fazer a personalização/configuração do seu painel.\n**Lembre-se**: É preciso ter um `DaftShore Auth Website`. Para mais detalhes, utilize o tutorial disponibilizado.",
-        color=disnake.Color(0x00FFFF),
-        timestamp=datetime.now()
+    if isinstance(members, list):
+        members = len(members)
+    members_text = f"`{members}`"
+
+    config_ok = bool(db.get("clientSecret") and display_url and auth and cargo_id)
+    config_text = f"{positivo} `Completo`" if config_ok else f"{negativo} `Incompleto`"
+
+    header = "**Meu eCloud Drive**\n-# Gerencie OAuth2 e sincronizacao de membros."
+    details = (
+        f"{cloud} **OAuth2:** {status_text}\n"  # noqa: F403
+        f"{users} **Membros OAuth2:** {members_text}\n"  # noqa: F403
+        f"{cargo} **Cargo verificado:** {cargo_text}\n"  # noqa: F403
+        f"{rotas} **URL configurada:** {url_text}\n"  # noqa: F403
+        f"{config2} **Dados basicos:** {config_text}"  # noqa: F403
     )
-    embed.set_footer(text=inter.guild.name, icon_url="https://cdn.discordapp.com/attachments/1327815504865398854/1337943760490860554/discotools-xyz-icon_6.png?ex=67a948ba&is=67a7f73a&hm=33667c5f8fab6b56e15506facc40b28372a23a06872f3840921b9553643a7120&")
-
-    embed.add_field(
-        name=f"{cloud} Seu Bot OAuth2",
-        value=f"{f"{positivo} `Configurado`" if verificada else f"{negativo} `Não configurado`"}",
-        inline=True
-    )
-    embed.add_field(
-        name=f"{users} Membros OAuth2",
-        value=f"`{members}`",
-        inline=True
-    )
-    embed.add_field(
-        name=f"{cargo} Cargo de verificado",
-        value=f"{f"<@&{cargos["verificado"]}>" if cargos["verificado"] else f"{negativo} `Não configurado`"}"
-    )
-    embed.add_field(
-        name=f"{rotas} URL configurada",
-        value=f"{url}",
-        inline=False
+    notes = (
+        "-# Voce precisa de um DaftShore Auth Website para o OAuth2 funcionar.\n"
+        "-# Use o tutorial para concluir a configuracao do painel."
     )
 
-    components = [
-        [
-            disnake.ui.Button(
-                style=disnake.ButtonStyle.green,
-                label="Personalizar Mensagem",
-                custom_id="CustomizarMensagemOAuth2",
-                emoji=mensagem
+    return [
+        ui.Container(
+            _section_with_thumb(header, inter),
+            ui.Separator(),
+            ui.TextDisplay(details),
+            ui.Separator(),
+            ui.TextDisplay(notes),
+            ui.Separator(),
+            ui.ActionRow(
+                ui.Button(style=disnake.ButtonStyle.primary, label="Personalizar mensagem", custom_id="CustomizarMensagemOAuth2", emoji=mensagem),  # noqa: F403
+                ui.Button(style=disnake.ButtonStyle.primary, label="Configurar OAuth2", custom_id="ConfigurarOAuth2", emoji=editar),  # noqa: F403
+                ui.Button(style=disnake.ButtonStyle.danger, label="Recuperar membros", custom_id="RecuperarMembrosOAuth2", emoji=reload),  # noqa: F403
             ),
-            disnake.ui.Button(
-                style=disnake.ButtonStyle.blurple,
-                label="Configurar OAuth2",
-                custom_id="ConfigurarOAuth2",
-                emoji=editar
+            ui.ActionRow(
+                ui.Button(style=disnake.ButtonStyle.primary, label="Enviar mensagem", custom_id="EnviarMensagemOAuth2", emoji=arrow),  # noqa: F403
+                ui.Button(style=disnake.ButtonStyle.secondary, label="Configurar permissoes", custom_id="ConfigurarSistemaOAuth2", emoji=config3),  # noqa: F403
             ),
-            disnake.ui.Button(
-                style=disnake.ButtonStyle.red,
-                label="Recuperar Membros",
-                custom_id="RecuperarMembrosOAuth2",
-                emoji=reload
+            ui.ActionRow(
+                ui.Button(label="Tutorial", emoji=attach, url="https://www.youtube.com/watch?v=7nWN0BWWucQ"),  # noqa: F403
+                ui.Button(label="Repositorio", emoji=diretorio, url="https://github.com/gozeinasuacara/api"),  # noqa: F403
+                ui.Button(label="Voltar", emoji=voltar, custom_id="PainelInicial", style=disnake.ButtonStyle.secondary),  # noqa: F403
             ),
-        ],
-        [
-            disnake.ui.Button(
-                style=disnake.ButtonStyle.green,
-                label="Enviar Mensagem",
-                custom_id="EnviarMensagemOAuth2",
-                emoji=arrow
-            ),
-            disnake.ui.Button(
-                label="Configurar permissões dos membros",
-                emoji=config3,
-                custom_id="ConfigurarSistemaOAuth2"
-            ),
-        ],
-        [
-            disnake.ui.Button(
-                label="Tutorial",
-                emoji=attach,
-                url="https://www.youtube.com/watch?v=7nWN0BWWucQ"
-            ),
-            disnake.ui.Button(
-                label="Repositório",
-                emoji=diretorio,
-                url="https://github.com/gozeinasuacara/api"
-            ),
-            disnake.ui.Button(label="Voltar", emoji=voltar, custom_id="PainelInicial"),
-        ]
+        )
     ]
 
-    return embed, components
+
+def ObterPainelEnviarMensagem(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
+    select = ui.ChannelSelect(
+        placeholder="Selecione o canal desejado",
+        custom_id="EnviarDropdownMensagemOAuth2",
+        channel_types=[disnake.ChannelType.text],
+        min_values=1,
+        max_values=1,
+    )
+
+    header = "**Enviar mensagem OAuth2**\n-# Selecione o canal onde a mensagem sera enviada."
+    return [
+        ui.Container(
+            _section_with_thumb(header, inter),
+            ui.Separator(),
+            ui.ActionRow(select),
+            ui.ActionRow(
+                ui.Button(label="Voltar", emoji=voltar, custom_id="GerenciarPainelECloud", style=disnake.ButtonStyle.secondary),  # noqa: F403
+            ),
+        )
+    ]
 
 def ObterMensagemOAuth(inter: disnake.MessageInteraction):
     db = ObterDatabase()
@@ -274,7 +322,7 @@ class Personalizar():
             with open("Database/Auth/oauth.json", "w") as f:
                 json.dump(db, f, indent=4)
 
-            await inter.response.edit_message(f"{positivo} Informações alteradas com sucesso!", components=None)
+            await _v2_edit_response(inter, _success_components(inter, "Informacoes alteradas com sucesso!"))
     
     class PersonalizarMensagem(disnake.ui.Modal):
         def __init__(self):
@@ -295,24 +343,30 @@ class Personalizar():
             with open("Database/Auth/oauth.json", "w") as f:
                 json.dump(db, f, indent=4)
             
-            await inter.response.edit_message(f"{positivo} Informações alteradas com sucesso!", components=None)
+            await _v2_edit_response(inter, _success_components(inter, "Informacoes alteradas com sucesso!"))
 
-    def ObterComponentsPersonalizar():
-        components = [
-            disnake.ui.Button(
-                style=disnake.ButtonStyle.green,
-                label="Personalizar Mensagem",
-                custom_id="PersonalizarOAuth2_Mensagem",
-                emoji=mensagem
-            ),
-            disnake.ui.Button(
-                style=disnake.ButtonStyle.green,
-                label="Personalizar Embed",
-                custom_id="PersonalizarOAuth2_Embed",
-                emoji=embedE
-            ),
+    def ObterComponentsPersonalizar(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
+        header = "**Personalizar OAuth2**\n-# Ajuste o conteudo e o embed da mensagem."
+        return [
+            ui.Container(
+                _section_with_thumb(header, inter),
+                ui.Separator(),
+                ui.ActionRow(
+                    ui.Button(
+                        style=disnake.ButtonStyle.primary,
+                        label="Personalizar mensagem",
+                        custom_id="PersonalizarOAuth2_Mensagem",
+                        emoji=mensagem,  # noqa: F403
+                    ),
+                    ui.Button(
+                        style=disnake.ButtonStyle.primary,
+                        label="Personalizar embed",
+                        custom_id="PersonalizarOAuth2_Embed",
+                        emoji=embedE,  # noqa: F403
+                    ),
+                ),
+            )
         ]
-        return components
 
 class Configurar():
     def VerificarWebsite(url: str, authorization: str):
@@ -369,41 +423,44 @@ class Configurar():
 
         async def callback(self, inter: disnake.ModalInteraction):
             id = inter.text_values["id"]
+            add_url = f"https://discord.com/api/oauth2/authorize?client_id={inter.bot.id}&permissions=8&scope=bot"
+            add_components = [
+                ui.Container(
+                    _section_with_thumb(f"{negativo} O bot nao esta no servidor.", inter),  # noqa: F403
+                    ui.Separator(),
+                    ui.ActionRow(ui.Button(label="Adicionar", url=add_url)),
+                )
+            ]
             try:
               int(id)
             except:
-                return await inter.response.send_message(f"{negativo} O bot não está no servidor.",
-                ephemeral=True,
-                components=[
-                    disnake.ui.Button(
-                        label="Adicionar",
-                        url=f"https://discord.com/api/oauth2/authorize?client_id={inter.bot.id}&permissions=8&scope=bot"
-                    )
-                ])
+                return await inter.response.send_message(components=add_components, ephemeral=True)
               
             if not inter.bot.get_guild(int(id)):
-                return await inter.response.send_message(f"{negativo} O bot não está no servidor.",
-                ephemeral=True,
-                components=[
-                    disnake.ui.Button(
-                        label="Adicionar",
-                        url=f"https://discord.com/api/oauth2/authorize?client_id={inter.bot.id}&permissions=8&scope=bot"
-                    )
-                ])
+                return await inter.response.send_message(components=add_components, ephemeral=True)
 
-            await inter.response.send_message(f"{carregarAnimado} Aguarde um momento...", ephemeral=True)
+            await inter.response.send_message(
+                components=_loading_components(inter, "Aguarde um momento..."),
+                ephemeral=True,
+            )
             db = ObterDatabase()
             with open("Database/Server/cargos.json") as f:
                 cargos = json.load(f)
             if db["clientSecret"] == "" or db["url"] == "" or db["authorization"] == "" or cargos["verificado"] == "":
-                return await inter.edit_original_message(f"{negativo} Você precisa configurar seu eAuth primeiro!")
+                return await _v2_edit_original(
+                    inter,
+                    _error_components(inter, "Voce precisa configurar seu eAuth primeiro."),
+                )
             
-            await inter.edit_original_message(f"{carregarAnimado} O processo de puxar membros foi iniciado.\n`❓` O processo pode demorar conforme a quantiade de membros.")
+            await _v2_edit_original(
+                inter,
+                _loading_components(inter, "Puxando membros. Isso pode levar algum tempo."),
+            )
 
             loop = asyncio.get_running_loop()
             await loop.run_in_executor(None, puxar_membros, id)
 
-            await inter.edit_original_message(f"{positivo} Membros puxados com sucesso!")
+            await _v2_edit_original(inter, _success_components(inter, "Membros puxados com sucesso!"))
 
     class ConfigurarAuthModal(disnake.ui.Modal):
         def __init__(self):
@@ -432,7 +489,7 @@ class Configurar():
             super().__init__(title="Configurar OAuth2", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            await inter.response.edit_message(f"{carregarAnimado} Aguarde um momento", embed=None, components=None)
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
             secret = inter.text_values["secret"]
             url = inter.text_values["url"]
             if not url.endswith("/"): url = url+"/"
@@ -441,16 +498,16 @@ class Configurar():
             status = Configurar.VerificarWebsite(url, authorization)
 
             if not status:
-                embed, components = ObterPainelPrincipal(inter)
-                await inter.edit_original_message("", embed=embed, components=components)
+                components = ObterPainelPrincipal(inter)
+                await _v2_edit_original(inter, components)
                 return await inter.followup.send(f"{negativo} Os dados informados estão errados", ephemeral=True)
 
             with open("Database/Server/cargos.json") as f:
                 cargos = json.load(f)
 
             if not cargos["verificado"]:
-                embed, components = ObterPainelPrincipal(inter)
-                await inter.edit_original_message("", embed=embed, components=components)
+                components = ObterPainelPrincipal(inter)
+                await _v2_edit_original(inter, components)
                 return await inter.followup.send(f"{negativo} Você precisa configurar o cargo de verificado primeiro.", ephemeral=True)
 
             with open("config.json") as f:
@@ -467,8 +524,8 @@ class Configurar():
             }
             response = requests.post(url=f"{url}/config", headers=headers, json=payload)
             if not response.status_code == 200:
-                embed, components = ObterPainelPrincipal(inter)
-                await inter.edit_original_message("", embed=embed, components=components)
+                components = ObterPainelPrincipal(inter)
+                await _v2_edit_original(inter, components)
                 return await inter.followup.send(f"{negativo} Não foi possível salvar as informações na API", ephemeral=True)
 
             Configurar.RegistrarCallback(url, config["token"]) # não funcionando!!!
@@ -481,8 +538,8 @@ class Configurar():
             with open("Database/Auth/oauth.json", "w") as f:
                 json.dump(db, f, indent=4)
             
-            embed, components = ObterPainelPrincipal(inter)
-            await inter.edit_original_message("", embed=embed, components=components)
+            components = ObterPainelPrincipal(inter)
+            await _v2_edit_original(inter, components)
 
 class ECloudCommand(commands.Cog):
     def __init__(self, bot: commands.Bot):
@@ -491,15 +548,13 @@ class ECloudCommand(commands.Cog):
     @commands.Cog.listener("on_button_click")
     async def ECloudButtonListener(self, inter: disnake.MessageInteraction):
         if inter.component.custom_id == "GerenciarPainelECloud":
-            await inter.response.edit_message(f"{carregarAnimado} Carregando informações", embed=None, components=None)
-            embed, components = ObterPainelPrincipal(inter)
-            await inter.edit_original_message("", embed=embed, components=components)
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            components = ObterPainelPrincipal(inter)
+            await _v2_edit_original(inter, components)
 
         elif inter.component.custom_id == "CustomizarMensagemOAuth2":
-            await inter.response.defer(with_message=True, ephemeral=True)
-            components = Personalizar.ObterComponentsPersonalizar()
-            await inter.followup.send(components=components)
-        
+            await inter.response.send_message(components=Personalizar.ObterComponentsPersonalizar(inter), ephemeral=True)
+
         elif inter.component.custom_id == "ConfigurarOAuth2":
             await inter.response.send_modal(Configurar.ConfigurarAuthModal())
         
@@ -510,34 +565,31 @@ class ECloudCommand(commands.Cog):
             await inter.response.send_modal(Personalizar.PersonalizarEmbed())
 
         elif inter.component.custom_id == "VerificarOAuth2":
-            await inter.response.send_message(f"{carregarAnimado} Aguarde enquanto carrego as informações.", ephemeral=True)
+            await inter.response.send_message(components=_loading_components(inter, "Carregando informacoes..."), ephemeral=True)
             db = ObterDatabase()
-
+            url_base = str(db.get("url") or "").strip()
+            if url_base and not url_base.endswith("/"):
+                url_base = url_base + "/"
             try:
-                response = requests.get(url=f"{db["url"]}login")
-                if not response.json()["authUrl"]:
-                    return await inter.edit_original_message(f"{negativo} O site não está configurado corretamente.")
-                
+                response = requests.get(url=f"{url_base}login", timeout=6)
+                auth_url = response.json().get("authUrl") if response.status_code == 200 else None
+                if not auth_url:
+                    return await _v2_edit_original(inter, _error_components(inter, "O site nao esta configurado corretamente."))
                 components = [
-                    disnake.ui.Button(
-                        label="Verificar",
-                        url=response.json()["authUrl"]
+                    ui.Container(
+                        _section_with_thumb("**Verificacao OAuth2**\n-# Clique no botao para concluir a verificacao.", inter),
+                        ui.Separator(),
+                        ui.ActionRow(ui.Button(label="Verificar", url=auth_url)),
                     )
                 ]
-
-                await inter.edit_original_message("Prossiga com sua verificação, clique no botão abaixo.", components=components)
-
-            except:
-                return await inter.edit_original_message(f"{negativo} O site não está configurado corretamente.")  
+                await _v2_edit_original(inter, components)
+            except Exception:
+                return await _v2_edit_original(inter, _error_components(inter, "O site nao esta configurado corretamente."))
 
         elif inter.component.custom_id == "EnviarMensagemOAuth2":
-            dropdown = disnake.ui.ChannelSelect(
-                placeholder="Selecione o canal desejado",
-                custom_id="EnviarDropdownMensagemOAuth2",
-                channel_types=[ChannelType.text]
-            )
-            await inter.response.send_message(components=dropdown, ephemeral=True)
-    
+            components = ObterPainelEnviarMensagem(inter)
+            await inter.response.send_message(components=components, ephemeral=True)
+
         elif inter.component.custom_id == "RecuperarMembrosOAuth2":
             await inter.response.send_modal(Configurar.PuxarMembrosModal())
 
@@ -545,39 +597,40 @@ class ECloudCommand(commands.Cog):
     @commands.Cog.listener("on_dropdown")
     async def ECloudDropdownListener(self, inter: disnake.MessageInteraction):
         if inter.component.custom_id == "EnviarDropdownMensagemOAuth2":
-            await inter.response.edit_message(f"{carregarAnimado} Aguarde um momento.", components=None)
-
+            await _v2_edit_response(inter, _loading_components(inter, "Aguarde um momento..."))
             db = ObterDatabase()
-            with open("Database/Server/cargos.json") as f:
-                cargos = json.load(f)
-            if db["clientSecret"] == "" or db["url"] == "" or db["authorization"] == "" or cargos["verificado"] == "":
-                return await inter.edit_original_message(f"{negativo} Você precisa configurar seu eAuth primeiro!")
+            try:
+                with open("Database/Server/cargos.json") as f:
+                    cargos = json.load(f)
+            except Exception:
+                cargos = {}
+            if db.get("clientSecret") == "" or db.get("url") == "" or db.get("authorization") == "" or not cargos.get("verificado"):
+                return await _v2_edit_original(inter, _error_components(inter, "Voce precisa configurar seu eAuth primeiro."))
 
             try:
-                channel = inter.guild.get_channel(int(inter.values[0]))
+                channel = inter.guild.get_channel(int(inter.values[0])) if inter.guild else None
+                if not channel:
+                    return await _v2_edit_original(inter, _error_components(inter, "Canal invalido."))
                 resultado = ObterMensagemOAuth(inter)
                 if not resultado:
-                    await inter.edit_original_message(
-                        f"{negativo} Configurações inválidas para gerar a mensagem OAuth.",
-                    )
-                    return
+                    return await _v2_edit_original(inter, _error_components(inter, "Configuracoes invalidas para gerar a mensagem OAuth."))
 
                 content, embed = resultado
-
                 components = [
-                    disnake.ui.Button(
-                        label="Verificar",
-                        emoji="<:check:1362202428174368938>", # emoji de verificar dahorinha
-                        custom_id="VerificarOAuth2",
-                        style=disnake.ButtonStyle.blurple
+                    ui.ActionRow(
+                        ui.Button(
+                            label="Verificar",
+                            emoji="<:check:1362202428174368938>",
+                            custom_id="VerificarOAuth2",
+                            style=disnake.ButtonStyle.primary,
+                        )
                     )
                 ]
 
                 msg = await channel.send(content=content, embed=embed, components=components)
-                await inter.edit_original_message(f"{positivo} Enviei a mensagem: {msg.jump_url}")
+                await _v2_edit_original(inter, _success_components(inter, f"Mensagem enviada: {msg.jump_url}"))
             except Exception as e:
-                await inter.edit_original_message(f"{negativo} Um erro ocorreu ao tentar executar a ação:\n```{e}```")
-                return
+                return await _v2_edit_original(inter, _error_components(inter, f"Erro ao enviar: {e}"))
 
 def setup(bot: commands.Bot):
     bot.add_cog(ECloudCommand(bot))

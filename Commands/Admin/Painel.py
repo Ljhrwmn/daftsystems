@@ -113,10 +113,9 @@ def ObterPainelInicial(inter: disnake.MessageInteraction) -> List[ui.UIComponent
             ),
             ui.Button(
                 style=disnake.ButtonStyle.secondary,
-                label="Proteção",
+                label="Protecao",
                 emoji="<:protection:1358876611595993158>",
                 custom_id="GerenciarProtecaoServidor",
-                disabled=True,
             ),
         ),
     ]

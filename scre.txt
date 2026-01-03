@@ -1,0 +1,191 @@
+A seguir está apenas o passo a passo para implementar, no código que você mandou, o painel com 1 imagem “seca” (sem Container) + botões embaixo, usando Components V2 no disnake.
+
+
+---
+
+Passo a passo (extremamente detalhado) para deixar “só a imagem + botões”
+
+1) Defina qual será a imagem do painel (arquivo e nome)
+
+1. Escolha o arquivo da imagem do painel (ex.: painel.png) e garanta que ele está acessível no seu projeto (pasta assets/, por exemplo).
+
+
+2. Decida o nome do arquivo que vai ser enviado no Discord (o filename do anexo).
+
+
+3. Grave esse nome porque você vai referenciar a imagem dentro do componente usando attachment://NOME_DO_ARQUIVO (tem que ser idêntico ao filename). O MediaGalleryItem aceita URL ou attachment reference nesse formato. 
+
+
+
+
+---
+
+2) Entenda a regra crítica do Components V2 (pra não quebrar seus edits)
+
+4. No Components V2, a mensagem usa o flag IS_COMPONENTS_V2 e isso não pode ser removido depois. 
+
+
+5. Ao ativar Components V2, content e embeds tradicionais ficam desabilitados (ou seja: não trate mais “content”/“embed” como se fosse um painel com embed). 
+
+
+6. Consequência direta no seu código: sempre que você for editar a mensagem do painel, foque em editar só os components (e não tentar limpar content/embed).
+
+
+
+
+---
+
+3) Ajuste o “ObterPainelInicial” para retornar: 1 MediaGallery + ActionRows
+
+7. Abra sua função ObterPainelInicial (é ela que monta o painel).
+
+
+8. Dentro dela, identifique que hoje você monta:
+
+textos (header/stats) usando TextDisplay/Section,
+
+separadores,
+
+e tudo dentro de um Container.
+
+
+
+9. Como você quer “imagem seca fora de Container”, você vai remover o Container do retorno e parar de adicionar header/stats.
+
+
+10. No lugar do Container, o primeiro componente do retorno deve ser um MediaGallery contendo um MediaGalleryItem apontando para:
+
+
+
+ou a URL da imagem,
+
+ou o anexo attachment://nome_do_arquivo. O MediaGallery permite até 10 imagens, mas aqui será só 1. 
+
+
+11. Abaixo do MediaGallery, você mantém exatamente os seus ActionRows de botões (os três blocos de botões que você já tem).
+
+
+12. Se você quiser dar um “respiro” entre a imagem e os botões, insira um Separator configurado para não desenhar linha, funcionando só como espaçamento vertical. O Separator tem opção de virar só padding/spacing. 
+
+
+
+> Observação: Container é “visualmente similar a embed” e você explicitamente quer fora dele; então não use Container no painel final. 
+
+
+
+
+---
+
+4) Pare de depender do header/stats/thumb (porque agora é “só imagem + botões”)
+
+13. Como a UI final não terá texto, você pode deixar as funções auxiliares (_thumb_url, _section_with_thumb, _panel_accent) no arquivo sem uso por enquanto, ou remover depois por limpeza — mas o essencial é: ObterPainelInicial não deve mais chamar Section/TextDisplay/Container.
+
+
+14. Se você for manter o “carregando…”, faça isso como componente V2 de texto (TextDisplay), não como content. O TextDisplay é o componente correto para texto no V2. 
+
+
+
+
+---
+
+5) Envie a mensagem do painel anexando a imagem (se você escolher attachment://)
+
+15. No seu comando /panel, hoje você manda apenas components=.... Para usar attachment://..., você precisa:
+
+
+
+anexar a imagem no envio,
+
+e garantir que o “filename” do anexo é exatamente o mesmo nome usado no attachment://... do MediaGalleryItem. 
+
+
+16. Lembrete importante: no disnake, objetos de arquivo (File) são single-use, não reutilize o mesmo objeto em múltiplos envios/edits; crie um novo sempre que for enviar novamente. 
+
+
+17. Resultado esperado: ao abrir o painel, o Discord vai renderizar a imagem no topo via MediaGallery, e os botões abaixo.
+
+
+
+
+---
+
+6) Ajuste o seu “loading” para não usar Container e nem content/embed
+
+18. Na sua função _loading_components, hoje você retorna um Container com Section + Thumbnail. Como o “painel final” não usa Container, recomendo:
+
+
+
+trocar o loading para um TextDisplay simples com “Carregando…”.
+
+
+19. Isso evita a mistura de estilos e respeita que, no V2, o “texto do painel” deve ser um componente (TextDisplay) e não content. 
+
+
+
+
+---
+
+7) Corrija o listener de botão para editar só components (sem mexer em content/embed)
+
+20. No seu listener PainelListener, você tem um trecho que edita a mensagem limpando content="" e embed=None.
+
+
+21. Em Components V2, isso é a origem clássica de erro/400, porque:
+
+
+
+o flag não pode ser removido,
+
+e content/embeds ficam desabilitados no modo V2. 
+
+
+22. Então, no fluxo do botão “PainelInicial”, faça assim conceitualmente:
+
+
+
+Primeiro edit: trocar a UI para “Carregando…” (via components).
+
+Segundo edit: trocar a UI para o painel final (via components).
+
+
+23. Muito importante: não envie uma edição que “zera anexos” sem querer. Se a imagem foi enviada como anexo no primeiro envio:
+
+
+
+ao editar, prefira não mexer em attachments/files;
+
+assim o anexo continua existindo e o attachment://... continua válido.
+
+
+
+---
+
+8) Checklist final de validação (pra você saber se ficou exatamente como pediu)
+
+24. Ao executar /panel, você deve ver:
+
+
+
+Somente a imagem (sem bloco de Container, sem título, sem status).
+
+Abaixo, seus 3 ActionRows de botões.
+
+
+25. Se a imagem não aparecer:
+
+
+
+confirme se o attachment://NOME bate exatamente com o filename anexado. 
+
+
+26. Se der erro ao editar:
+
+
+
+revise se você não está tentando editar content/embed junto com Components V2. 
+
+
+
+---
+
+Se você quiser, eu posso te listar exatamente quais linhas/blocos do seu arquivo você vai remover/substituir (por exemplo: “remova o retorno do ui.Container inteiro dentro de ObterPainelInicial”, “remova os stats/header”, “troque o loading”, “no listener edite só components”), mas mantendo zero trechos de código, só instrução cirúrgica por blocos do seu arquivo.

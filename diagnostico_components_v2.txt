@@ -1,0 +1,66 @@
+O erro não é do botão em si — é do payload dos Components v2 que foi enviado pro Discord.
+
+O que houve
+
+O Discord recusou sua edição de mensagem com:
+
+Invalid Form Body ... accessory.media.url: This field is required
+
+Isso acontece quando você cria um ui.Section(..., accessory=ui.Thumbnail(...)) e o Thumbnail vai com URL vazia/None.
+
+No rework eu coloquei Thumbnail como “acessório” em vários lugares (loading, sucesso, erro, painéis etc.) usando:
+- URL da marca (vendas.json -> marca.url) ou
+- ícone do servidor ou
+- ícone do produto
+
+Se nenhum desses existe (ou vem vazio), o código acaba fazendo algo como:
+
+ui.Section(..., accessory=ui.Thumbnail(""))
+
+E o Discord retorna 400 porque media.url é obrigatório quando você envia accessory.
+
+Como corrigir (2 formas)
+
+Forma 1 (mais rápida): Defina uma URL de marca válida
+
+No arquivo:
+Database/Vendas/vendas.json
+
+Garanta que exista uma URL válida em:
+
+"marca": {
+  "url": "https://.../sua-imagem.png",
+  "cores": { "principal": "00FFFF", "sec": "0A0F1A" }
+}
+
+Tem que ser https, acessível publicamente (CDN do Discord funciona perfeito).
+
+Isso já resolve porque nunca mais vai gerar thumbnail sem URL.
+
+Forma 2 (a correta no código): Só adicionar Thumbnail se tiver URL
+
+Você precisa alterar os trechos que criam ui.Section(... accessory=ui.Thumbnail(url)) para condicional.
+
+Exemplo de patch (padrão):
+
+def _section_with_optional_thumb(inter_or_guild, text: str):
+    url = _brand_thumb_url(inter_or_guild)
+    if url:
+        return ui.Section(ui.TextDisplay(text), accessory=ui.Thumbnail(url))
+    return ui.Section(ui.TextDisplay(text))
+
+E então trocar coisas como:
+
+ui.Section(ui.TextDisplay(...), accessory=ui.Thumbnail(_brand_thumb_url(inter)))
+
+por:
+
+_section_with_optional_thumb(inter, "...")
+
+Importante: isso precisa ser aplicado também onde você usa icon_url or _brand_thumb_url(...), porque se ambos forem vazios, dá o mesmo erro.
+
+Por que isso só apareceu quando você clicou no botão?
+
+Porque o botão chama _loading_components(...), e esse builder já cria um Section com Thumbnail. Como a URL veio vazia, o primeiro edit_message já estourou.
+
+Se você aplicar a Forma 2, você fica blindado: mesmo sem marca e sem ícone de servidor, o painel funciona sem accessory. Se preferir visual 100% sempre com thumb, use a Forma 1 + ainda recomendo aplicar a Forma 2 pra evitar futuras dores de cabeça.

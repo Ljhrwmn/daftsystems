@@ -1,5 +1,6 @@
 import disnake
 from disnake import *
+from disnake import ui
 from disnake.ext import commands
 from datetime import datetime
 import requests
@@ -7,10 +8,69 @@ import base64
 import os
 import json
 import asyncio
+from typing import Any, List, Optional
 from cryptography.hazmat.primitives.serialization import Encoding, PrivateFormat, NoEncryption
 from cryptography.hazmat.primitives.serialization.pkcs12 import load_key_and_certificates
 from Functions.CarregarEmojis import *
 from Functions.Config.FormasPagamentos import *
+
+def _thumb_url(inter_or_guild: Any) -> str:
+    if isinstance(inter_or_guild, disnake.Guild):
+        guild = inter_or_guild
+        if guild.icon:
+            return guild.icon.url
+        return ""
+    guild = getattr(inter_or_guild, "guild", None)
+    if guild and getattr(guild, "icon", None):
+        return guild.icon.url
+    bot_ref = getattr(inter_or_guild, "bot", None) or getattr(inter_or_guild, "client", None)
+    if bot_ref and getattr(bot_ref, "user", None):
+        return bot_ref.user.display_avatar.url
+    user = getattr(inter_or_guild, "user", None)
+    if user and getattr(user, "display_avatar", None):
+        return user.display_avatar.url
+    return "https://cdn.discordapp.com/embed/avatars/0.png"
+
+
+def _section_with_thumb(text: str, inter_or_guild: Any) -> ui.UIComponent:
+    url = _thumb_url(inter_or_guild)
+    if url:
+        return ui.Section(ui.TextDisplay(text), accessory=ui.Thumbnail(url))
+    return ui.TextDisplay(text)
+
+
+def _loading_components(inter_or_guild: Any, text: str) -> List[ui.UIComponent]:
+    return [
+        ui.Container(
+            _section_with_thumb(f"{carregarAnimado} **{text}**", inter_or_guild),  # noqa: F403
+        )
+    ]
+
+
+def _message_components(inter_or_guild: Any, text: str, back_custom_id: Optional[str] = None) -> List[ui.UIComponent]:
+    children: List[ui.UIComponent] = [ui.TextDisplay(text)]
+    if back_custom_id:
+        children.append(ui.Separator())
+        children.append(
+            ui.ActionRow(
+                ui.Button(label="Voltar", emoji=voltar, custom_id=back_custom_id, style=disnake.ButtonStyle.secondary)  # noqa: F403
+            )
+        )
+    return [ui.Container(*children)]
+
+
+async def _v2_edit_response(inter: Any, components: List[ui.UIComponent]) -> None:
+    await inter.response.edit_message(embeds=[], components=components)
+
+
+async def _v2_edit_original(inter: Any, components: List[ui.UIComponent]) -> None:
+    await inter.edit_original_message(embeds=[], components=components)
+
+
+def _payment_status(enabled: bool, configured: bool) -> str:
+    enabled_text = f"{positivo} Habilitado" if enabled else f"{negativo} Desabilitado"  # noqa: F403
+    config_text = f"{positivo} Configurado" if configured else f"{negativo} Nao configurado"  # noqa: F403
+    return f"{enabled_text} / {config_text}"
 
 diretorio_atual = os.getcwd()
 caminho_p12 = os.path.join(diretorio_atual, "Database", "Vendas", "certificado.p12")
@@ -98,38 +158,36 @@ async def GerenciarEfi(inter: disnake.MessageInteraction):
     FormasPagamento = ObterFormasPagamento()
     Efi = FormasPagamento["efi"]
 
-    Button = {
-        "label": "Desabilitar" if Efi["habilitado"] else "Habilitar",
-        "style": disnake.ButtonStyle.danger if Efi["habilitado"] else disnake.ButtonStyle.success,
-    }
+    button_label = "Desabilitar" if Efi["habilitado"] else "Habilitar"
+    button_style = disnake.ButtonStyle.danger if Efi["habilitado"] else disnake.ButtonStyle.success
 
-    def formatar_forma_pagamento(nome, habilitado, configurado):
-        status_habilitado = f"{positivo} ``Habilitado``" if habilitado else f"{negativo} ``Desabilitado``"
-        status_configurado = f"{positivo} ``Configurado``" if configurado else f"{negativo} ``Não configurado``"
-        return f"{status_habilitado}\n{status_configurado}"
+    chave_pix = Efi.get("chavePix")
+    chave_text = f"`{chave_pix}`" if chave_pix else f"{negativo} Nao configurada"  # noqa: F403
 
-    embed = disnake.Embed(
-        title="Efí Bank | Formas de Pagamento",
-        description="Aqui, você pode configurar tudo referente ao Efi Bank.",
-        timestamp=datetime.now(),
-        color=disnake.Color(0x00FFFF)
+    header = "**Efi Bank**\n-# Configure as credenciais e o sistema."
+    details = (
+        f"{dollar} **Sistema:** {_payment_status(bool(Efi.get('habilitado')), bool(Efi.get('configurado')))}\n"  # noqa: F403
+        f"{pix} **Chave PIX:** {chave_text}"  # noqa: F403
     )
-    embed.add_field(name="Sistema", value=formatar_forma_pagamento("Efi", Efi["habilitado"], Efi["configurado"]), inline=False)
-    embed.add_field(name="Chave PIX", value=f"`{Efi['chavePix']}`" if Efi["chavePix"] else f"{negativo} Não configurada")
-    embed.set_footer(text=inter.guild.name, icon_url=inter.guild.icon)
 
     components = [
-        [
-            disnake.ui.Button(label="Configurar Credenciais", style=disnake.ButtonStyle.blurple, custom_id="ConfigurarSistemaEFI", emoji=attach),
-            disnake.ui.Button(label=Button["label"], style=Button["style"], custom_id="HabilitarDesabilitarSistemaPagamento_Efi", emoji=reload),
-        ],
-        [
-            disnake.ui.Button(label="Conferir Tutorial", url="https://www.youtube.com/watch?v=DKyFF65McYQ"),
-            disnake.ui.Button(label="Voltar", emoji=voltar, custom_id="PainelConfigurar_FormasPagamento"),
-        ]
+        ui.Container(
+            _section_with_thumb(header, inter),
+            ui.Separator(),
+            ui.TextDisplay(details),
+            ui.Separator(),
+            ui.ActionRow(
+                ui.Button(label="Configurar credenciais", style=disnake.ButtonStyle.primary, custom_id="ConfigurarSistemaEFI", emoji=attach),  # noqa: F403
+                ui.Button(label=button_label, style=button_style, custom_id="HabilitarDesabilitarSistemaPagamento_Efi", emoji=reload),  # noqa: F403
+            ),
+            ui.ActionRow(
+                ui.Button(label="Conferir tutorial", url="https://www.youtube.com/watch?v=DKyFF65McYQ"),
+                ui.Button(label="Voltar", emoji=voltar, custom_id="PainelConfigurar_FormasPagamento", style=disnake.ButtonStyle.secondary),  # noqa: F403
+            ),
+        )
     ]
 
-    await inter.edit_original_message(content="", embed=embed, components=components)
+    await _v2_edit_original(inter, components)
 
 class ConfigurarEfiBankModal(disnake.ui.Modal):
     def __init__(self):
@@ -158,17 +216,17 @@ class ConfigurarEfiBankModal(disnake.ui.Modal):
             return len(partes) == 3 and all(partes)
 
         if not valida_chave(clientID) or not valida_chave(clientSecret):
-            await inter.response.edit_message(
-                f"{negativo} Não foi possível verificar suas chaves.\nVeja o formato e tente novamente:\n``Client_Id_XxxXxXx``\n``Client_Secret_XxxXxXx``",
-                embed=None,
-                components=[disnake.ui.Button(label="Voltar", emoji=voltar, custom_id="GerenciarDefinicoesFormasPagamento_Efi")]
+            components = _message_components(
+                inter,
+                f"{negativo} Nao foi possivel verificar suas chaves.\nVeja o formato e tente novamente:\n``Client_Id_XxxXxXx``\n``Client_Secret_XxxXxXx``",  # noqa: F403
+                back_custom_id="GerenciarDefinicoesFormasPagamento_Efi",
             )
+            await _v2_edit_response(inter, components)
             return
 
-        await inter.response.edit_message(
-            "Agora, por favor, envie o arquivo `.p12` (certificado EFI) dentro de 1 minuto.",
-            embed=None,
-            components=None
+        await _v2_edit_response(
+            inter,
+            _message_components(inter, "Envie o arquivo `.p12` (certificado EFI) dentro de 1 minuto."),
         )
 
         def check(message):
@@ -178,7 +236,7 @@ class ConfigurarEfiBankModal(disnake.ui.Modal):
             msg = await inter.bot.wait_for("message", check=check, timeout=60.0)
             for attachment in msg.attachments:
                 if attachment.filename.endswith(".p12"):
-                    await inter.edit_original_message(f"{carregarAnimado} Aguarde um momento", components=None, embed=None)
+                    await _v2_edit_original(inter, _loading_components(inter, "Aguarde um momento..."))
                     await attachment.save(caminho_p12)
                     await msg.delete()
 
@@ -188,20 +246,32 @@ class ConfigurarEfiBankModal(disnake.ui.Modal):
                         await GerenciarEfi(inter)
 
                     else:
-                        await inter.edit_original_message(
-                            f"{negativo} Ocorreu um erro ao converter o certificado. Tente novamente.",
-                            components=[disnake.ui.Button(label="Voltar", emoji=voltar, custom_id="GerenciarDefinicoesFormasPagamento_Efi")]
+                        await _v2_edit_original(
+                            inter,
+                            _message_components(
+                                inter,
+                                f"{negativo} Ocorreu um erro ao converter o certificado. Tente novamente.",  # noqa: F403
+                                back_custom_id="GerenciarDefinicoesFormasPagamento_Efi",
+                            ),
                         )
                     return
 
-            await inter.edit_original_message(
-                f"{negativo} O arquivo enviado não é válido. Por favor, envie um arquivo com a extensão .p12.",
-                components=[disnake.ui.Button(label="Voltar", emoji=voltar, custom_id="GerenciarDefinicoesFormasPagamento_Efi")]
+            await _v2_edit_original(
+                inter,
+                _message_components(
+                    inter,
+                    f"{negativo} O arquivo enviado nao e valido. Envie um arquivo com a extensao .p12.",  # noqa: F403
+                    back_custom_id="GerenciarDefinicoesFormasPagamento_Efi",
+                ),
             )
         except asyncio.TimeoutError:
-            await inter.edit_original_message(
-                f"{negativo} O tempo para enviar o arquivo expirou. Tente novamente.",
-                components=[disnake.ui.Button(label="Voltar", emoji=voltar, custom_id="GerenciarDefinicoesFormasPagamento_Efi")]
+            await _v2_edit_original(
+                inter,
+                _message_components(
+                    inter,
+                    f"{negativo} O tempo para enviar o arquivo expirou. Tente novamente.",  # noqa: F403
+                    back_custom_id="GerenciarDefinicoesFormasPagamento_Efi",
+                ),
             )
 
 class EfiPagamentosPlugin(commands.Cog):
@@ -211,10 +281,10 @@ class EfiPagamentosPlugin(commands.Cog):
     @commands.Cog.listener("on_button_click")
     async def EFIExtensionButtonListener(self, inter: disnake.MessageInteraction):
         if inter.component.custom_id == "GerenciarDefinicoesFormasPagamento_Efi":
-            await inter.response.edit_message(f"{carregarAnimado} Carregando informações", embed=None, components=None)
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
             await GerenciarEfi(inter)
         elif inter.component.custom_id == "HabilitarDesabilitarSistemaPagamento_Efi":
-            await inter.response.edit_message(f"{carregarAnimado} Carregando informações", embed=None, components=None)
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
             with open("Database/Vendas/pagamentos.json") as f:
                 db = json.load(f)
             if db["efi"]["configurado"] == True:
@@ -229,7 +299,7 @@ class EfiPagamentosPlugin(commands.Cog):
                     await inter.followup.send(f"{positivo} O sistema de pagamento EFI foi desabilitado.", ephemeral=True, delete_after=5)
             else:
                 await GerenciarEfi(inter)
-                await inter.followup.send(f"{negativo} As credenciais não estão configuradas.", ephemeral=True, delete_after=3)
+                await inter.followup.send(f"{negativo} As credenciais nao estao configuradas.", ephemeral=True, delete_after=3)
         elif inter.component.custom_id == "ConfigurarSistemaEFI":
             await inter.response.send_modal(ConfigurarEfiBankModal())
 
