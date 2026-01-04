@@ -60,13 +60,13 @@ def ObterPainelInicial(inter: disnake.MessageInteraction) -> List[ui.UIComponent
             ),
             ui.Button(
                 style=disnake.ButtonStyle.primary,
-                label="Boas Vindas",
+                label="Boas-vindas",
                 emoji=sino,  # noqa: F403
                 custom_id="GerenciarPainelBoasVindas",
             ),
             ui.Button(
                 style=disnake.ButtonStyle.secondary,
-                label="Ações Automáticas",
+                label="Acoes automaticas",
                 emoji=reload,  # noqa: F403
                 custom_id="GerenciarAcoesAutomaticas",
             ),
@@ -74,7 +74,7 @@ def ObterPainelInicial(inter: disnake.MessageInteraction) -> List[ui.UIComponent
         ui.ActionRow(
             ui.Button(
                 style=disnake.ButtonStyle.primary,
-                label="Personalização",
+                label="Personalizacao",
                 emoji=wand,  # noqa: F403
                 custom_id="GerenciarPainelPersonalizar",
             ),
@@ -92,7 +92,7 @@ def ObterPainelInicial(inter: disnake.MessageInteraction) -> List[ui.UIComponent
             ),
             ui.Button(
                 style=disnake.ButtonStyle.secondary,
-                label="Definições",
+                label="Definicoes",
                 emoji=config2,  # noqa: F403
                 custom_id="GerenciarPainelConfigurar",
             ),
@@ -100,7 +100,7 @@ def ObterPainelInicial(inter: disnake.MessageInteraction) -> List[ui.UIComponent
         ui.ActionRow(
             ui.Button(
                 style=disnake.ButtonStyle.primary,
-                label="Estatísticas gerais do servidor",
+                label="Estatisticas gerais do servidor",
                 emoji=canal,  # noqa: F403
                 custom_id="GerenciarPainelEstatisticas",
                 disabled=True,

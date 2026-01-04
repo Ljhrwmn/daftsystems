@@ -27,6 +27,14 @@ async function getTokens({ code, refreshToken, grantType, redirectUri }) {
     return response.data;
 }
 
+function getGuildId(req) {
+  return (req.body && req.body.guildID) || req.query.guildID;
+}
+
+function getBaseUrl(config) {
+  return String(config.url || "").trim().replace(/\/$/, "");
+}
+
 router.get("/guild", async (req, res) => {
   const config = loadConfig();
 
@@ -35,7 +43,7 @@ router.get("/guild", async (req, res) => {
     return res.status(401).json({ status: 401, message: "token inválido" });
   }
 
-  const { guildID } = req.body;
+  const guildID = getGuildId(req);
   if (!guildID) {
     return res.status(400).json({ status: 400, message: "guildID é obrigatório" });
   }
@@ -53,15 +61,19 @@ router.get("/guild", async (req, res) => {
 router.post("/1", async (req, res) => {
     const config = loadConfig();
     const config2 = loadConfig2();
+    const baseUrl = getBaseUrl(config);
 
     const authHeader = req.headers.authorization;
     if (!authHeader || authHeader !== config.authorization) {
         return res.status(401).json({ status: 401, message: "token inválido" });
     }
 
-    const { guildID } = req.body;
+    const guildID = getGuildId(req);
     if (!guildID) {
         return res.status(400).json({ status: 400, message: "guildID é obrigatório" });
+    }
+    if (!baseUrl) {
+        return res.status(400).json({ status: 400, message: "url nao configurada" });
     }
     
     let pulled = 0;
@@ -74,7 +86,7 @@ router.post("/1", async (req, res) => {
             const token = await getTokens({
                 refreshToken: userData.refreshToken,
                 grantType: "refresh_token",
-                redirectUri: `${config.url}/auth/callback`
+                redirectUri: `${baseUrl}/auth/callback`
             });
             
             if (!token || !token.access_token || !token.refresh_token) {
@@ -121,15 +133,19 @@ router.post("/1", async (req, res) => {
 router.get("/2", async (req, res) => {
   const config = loadConfig();
   const usersData = loadConfig2();
+  const baseUrl = getBaseUrl(config);
 
   const authHeader = req.headers.authorization;
   if (!authHeader || authHeader !== config.authorization) {
       return res.status(401).json({ status: 401, message: "token inválido" });
   }
 
-  const { guildID } = req.body;
+  const guildID = getGuildId(req);
   if (!guildID) {
       return res.status(400).json({ status: 400, message: "guildID é obrigatório" });
+  }
+  if (!baseUrl) {
+      return res.status(400).json({ status: 400, message: "url nao configurada" });
   }
 
   res.writeHead(200, {
@@ -151,7 +167,7 @@ router.get("/2", async (req, res) => {
       const token = await getTokens({
         refreshToken: userData.refreshToken,
         grantType: "refresh_token",
-        redirectUri: `${config.url}/auth/callback`
+        redirectUri: `${baseUrl}/auth/callback`
       });
 
       if (!token.access_token || !token.refresh_token) {

@@ -22,10 +22,11 @@ router.post("/", (req, res) => {
         }
 
         const { clientid, secret, url, guild_id, role, token } = req.body;
+        const normalizedUrl = String(url || "").trim().replace(/\/$/, "");
 
         config.clientid = clientid;
         config.secret = secret;
-        config.url = url;
+        config.url = normalizedUrl;
         config.guild_id = guild_id;
         config.role = role;
         config.token = token;

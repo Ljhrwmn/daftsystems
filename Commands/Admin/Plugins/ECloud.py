@@ -1,12 +1,14 @@
 import disnake
 from disnake import ui
 import re
+import json
 import requests
 from disnake import *
 from disnake.ext import commands
 from datetime import *
 from Functions.CarregarEmojis import *
 from Functions.VerificarPerms import *
+from Functions.GerenciarCargosCanais import ObterCargos, salvarCargosDatabase
 import asyncio
 from typing import Any, Dict, List, Optional
 
@@ -66,34 +68,160 @@ async def _v2_edit_response(inter: Any, components: List[ui.UIComponent]) -> Non
 async def _v2_edit_original(inter: Any, components: List[ui.UIComponent]) -> None:
     await inter.edit_original_message(embeds=[], components=components)
 
+def _normalize_url(url: str) -> str:
+    value = str(url or "").strip()
+    if not value:
+        return ""
+    if not value.endswith("/"):
+        value = value + "/"
+    return value
+
+
+def _mask_value(value: str, keep: int = 4) -> str:
+    if not value:
+        return ""
+    if len(value) <= keep * 2:
+        return "*" * len(value)
+    return f"{value[:keep]}...{value[-keep:]}"
+
+
+def _verify_website(url: str, authorization: str) -> bool:
+    if not url:
+        return False
+    headers = {"authorization": authorization} if authorization else {}
+    try:
+        response = requests.get(url=url, headers=headers, timeout=6)
+        if response.status_code != 200:
+            return False
+        data = response.json()
+        message = data.get("message")
+        return message in ("DaftShoreAPI_Website", "EaseAPI_Website")
+    except Exception:
+        return False
+
+
+def _verify_key(url: str, authorization: str) -> bool:
+    if not url or not authorization:
+        return False
+    try:
+        response = requests.get(
+            url=f"{url}verifyKey",
+            headers={"authorization": authorization},
+            timeout=6,
+        )
+        return response.status_code == 200
+    except Exception:
+        return False
+
+
+def _fetch_members_count(url: str, authorization: str) -> Any:
+    if not url or not authorization:
+        return "-"
+    try:
+        response = requests.get(
+            url=f"{url}members",
+            headers={"authorization": authorization},
+            timeout=8,
+        )
+        if response.status_code != 200:
+            return "-"
+        payload = response.json().get("message", "-")
+        return len(payload) if isinstance(payload, list) else payload
+    except Exception:
+        return "-"
+
+
+def _append_log_line(state: Dict[str, Any], line: str, max_lines: int = 200) -> None:
+    lines = state.setdefault("lines", [])
+    lines.append(line)
+    if len(lines) > max_lines:
+        state["lines"] = lines[-max_lines:]
+        state["truncated"] = True
+
+
+def _pullmembers_stream(url: str, authorization: str, guild_id: str) -> Dict[str, Any]:
+    result: Dict[str, Any] = {"total": 0, "valid": 0, "invalid": 0, "lines": [], "truncated": False}
+    if not url or not authorization or not guild_id:
+        result["error"] = "Dados obrigatorios ausentes."
+        return result
+
+    headers = {"authorization": authorization}
+
+    try:
+        response = requests.get(
+            url=f"{url}pullmembers/guild",
+            headers=headers,
+            params={"guildID": guild_id},
+            timeout=10,
+        )
+        if response.status_code != 200:
+            result["error"] = f"Falha ao validar servidor ({response.status_code})."
+            return result
+    except Exception as exc:
+        result["error"] = f"Falha ao validar servidor ({exc})."
+        return result
+
+    try:
+        response = requests.get(
+            url=f"{url}pullmembers/2",
+            headers=headers,
+            params={"guildID": guild_id},
+            stream=True,
+            timeout=(8, 60),
+        )
+        if response.status_code != 200:
+            result["error"] = f"Falha ao iniciar stream ({response.status_code})."
+            return result
+    except Exception as exc:
+        result["error"] = f"Falha ao iniciar stream ({exc})."
+        return result
+
+    try:
+        for raw in response.iter_lines(decode_unicode=True):
+            if not raw:
+                continue
+            if not raw.startswith("data: "):
+                continue
+            payload = raw[6:].strip()
+            if not payload:
+                continue
+            try:
+                data = json.loads(payload)
+            except Exception:
+                continue
+
+            if data.get("user"):
+                status = str(data.get("status") or "unknown")
+                user = data.get("user") or {}
+                email = user.get("email") or "-"
+                result["total"] += 1
+                if status == "valid":
+                    result["valid"] += 1
+                else:
+                    result["invalid"] += 1
+                _append_log_line(result, f"{status} | {user.get('id')} | {email}")
+            elif data.get("error"):
+                result["invalid"] += 1
+                _append_log_line(result, f"erro | {data.get('error')}")
+            if data.get("message"):
+                _append_log_line(result, f"info | {data.get('message')}")
+    except Exception as exc:
+        result["error"] = f"Falha ao ler stream ({exc})."
+
+    return result
+
 def ObterDatabase():
     with open("Database/Auth/oauth.json") as f:
         return json.load(f)
 
 def ObterPainelPrincipal(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
     db = ObterDatabase()
-    url_base = str(db.get("url") or "").strip()
+    url_base = _normalize_url(db.get("url"))
     auth = str(db.get("authorization") or "").strip()
-    verificada = False
-    members: Any = "-"
-
-    if url_base and auth:
-        if not url_base.endswith("/"):
-            url_base = url_base + "/"
-        try:
-            response = requests.get(url=f"{url_base}verifyKey", headers={"authorization": auth}, timeout=6)
-            verificada = response.status_code == 200
-        except Exception:
-            verificada = False
-
-        try:
-            response = requests.get(url=f"{url_base}members", headers={"authorization": auth}, timeout=6)
-            if response.status_code == 200:
-                members = response.json().get("message", "-")
-            else:
-                members = "-"
-        except Exception:
-            members = "-"
+    website_ok = _verify_website(url_base, auth) if url_base else False
+    key_ok = _verify_key(url_base, auth) if url_base else False
+    verificada = website_ok and key_ok
+    members: Any = _fetch_members_count(url_base, auth) if key_ok else "-"
 
     display_url = url_base.rstrip("/")
     status_text = f"{positivo} `Configurado`" if verificada else f"{negativo} `Nao configurado`"
@@ -144,12 +272,107 @@ def ObterPainelPrincipal(inter: disnake.MessageInteraction) -> List[ui.UICompone
             ui.ActionRow(
                 ui.Button(style=disnake.ButtonStyle.primary, label="Enviar mensagem", custom_id="EnviarMensagemOAuth2", emoji=arrow),  # noqa: F403
                 ui.Button(style=disnake.ButtonStyle.secondary, label="Configurar permissoes", custom_id="ConfigurarSistemaOAuth2", emoji=config3),  # noqa: F403
+                ui.Button(style=disnake.ButtonStyle.secondary, label="Informacoes API", custom_id="ECloudApiInfo", emoji=procurar),  # noqa: F403
             ),
             ui.ActionRow(
-                ui.Button(label="Tutorial", emoji=attach, url="https://www.youtube.com/watch?v=7nWN0BWWucQ"),  # noqa: F403
-                ui.Button(label="Repositorio", emoji=diretorio, url="https://github.com/gozeinasuacara/api"),  # noqa: F403
                 ui.Button(label="Voltar", emoji=voltar, custom_id="PainelInicial", style=disnake.ButtonStyle.secondary),  # noqa: F403
             ),
+        )
+    ]
+
+
+def ObterPainelApiInfo(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
+    db = ObterDatabase()
+    url_base = _normalize_url(db.get("url"))
+    auth = str(db.get("authorization") or "").strip()
+
+    website_ok = _verify_website(url_base, auth) if url_base else False
+    key_ok = _verify_key(url_base, auth) if url_base else False
+    members = _fetch_members_count(url_base, auth) if key_ok else "-"
+
+    display_url = url_base.rstrip("/")
+    website_text = f"{positivo} `OK`" if website_ok else f"{negativo} `Falhou`"
+    key_text = f"{positivo} `Valida`" if key_ok else f"{negativo} `Invalida`"
+    url_text = f"{positivo} `{display_url}`" if display_url else f"{negativo} `Nao configurado`"
+    auth_text = f"{positivo} `{_mask_value(auth)}`" if auth else f"{negativo} `Nao configurado`"
+    members_text = f"`{members}`"
+
+    header = "**Meu eCloud API**\n-# Informacoes e verificacoes da API."
+    details = (
+        f"{cloud} **Website:** {website_text}\n"  # noqa: F403
+        f"{safety} **Chave:** {key_text}\n"  # noqa: F403
+        f"{rotas} **URL:** {url_text}\n"  # noqa: F403
+        f"{bot} **Auth:** {auth_text}\n"  # noqa: F403
+        f"{users} **Membros:** {members_text}\n"  # noqa: F403
+    )
+    notes = "-# Use o botao Puxar membros para sincronizar os usuarios."
+
+    return [
+        ui.Container(
+            _section_with_thumb(header, inter),
+            ui.Separator(),
+            ui.TextDisplay(details),
+            ui.Separator(),
+            ui.TextDisplay(notes),
+            ui.Separator(),
+            ui.ActionRow(
+                ui.Button(style=disnake.ButtonStyle.primary, label="Configurar OAuth2", custom_id="ConfigurarOAuth2", emoji=editar),  # noqa: F403
+                ui.Button(style=disnake.ButtonStyle.primary, label="Puxar membros", custom_id="RecuperarMembrosOAuth2", emoji=users),  # noqa: F403
+                ui.Button(style=disnake.ButtonStyle.secondary, label="Atualizar", custom_id="ECloudApiInfo", emoji=atualizado),  # noqa: F403
+            ),
+            ui.ActionRow(
+                ui.Button(label="Voltar", emoji=voltar, custom_id="GerenciarPainelECloud", style=disnake.ButtonStyle.secondary),  # noqa: F403
+            ),
+        )
+    ]
+
+
+def ObterPainelPermissoes(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
+    cargos = ObterCargos()
+    cargo_id = cargos.get("verificado") if isinstance(cargos, dict) else None
+    cargo_text = f"<@&{cargo_id}>" if cargo_id else f"{negativo} `Nao definido`"
+
+    header = "**Permissoes eCloud**\n-# Defina o cargo de verificado usado no OAuth2."
+    details = (
+        f"{cargo} **Cargo verificado:** {cargo_text}\n"  # noqa: F403
+        "-# Selecione um cargo abaixo para alterar."
+    )
+
+    role_select = ui.RoleSelect(
+        placeholder="Selecione o cargo verificado",
+        custom_id="ECloudRoleSelect_Verificado",
+        min_values=1,
+        max_values=1,
+    )
+
+    return [
+        ui.Container(
+            _section_with_thumb(header, inter),
+            ui.Separator(),
+            ui.TextDisplay(details),
+            ui.Separator(),
+            ui.ActionRow(
+                ui.Button(
+                    label="Remover",
+                    emoji=apagar,  # noqa: F403
+                    custom_id="ECloudRemoverCargoVerificado",
+                    style=disnake.ButtonStyle.danger,
+                    disabled=not bool(cargo_id),
+                ),
+                ui.Button(
+                    label="Criar cargo",
+                    emoji=wand,  # noqa: F403
+                    custom_id="ECloudCriarCargoVerificado",
+                    style=disnake.ButtonStyle.primary,
+                ),
+                ui.Button(
+                    label="Voltar",
+                    emoji=voltar,  # noqa: F403
+                    custom_id="GerenciarPainelECloud",
+                    style=disnake.ButtonStyle.secondary,
+                ),
+            ),
+            ui.ActionRow(role_select),
         )
     ]
 
@@ -233,11 +456,9 @@ def ObterMensagemOAuth(inter: disnake.MessageInteraction):
 
 def puxar_membros(id):
     db = ObterDatabase()
-    response = requests.post(
-        url=f"{db['url']}/pullmembers/1",
-        headers={"Authorization": db['authorization']},
-        json={"guildID": id}
-    )
+    url = _normalize_url(db.get("url"))
+    auth = str(db.get("authorization") or "").strip()
+    return _pullmembers_stream(url, auth, str(id))
 
 class Personalizar():
     class PersonalizarEmbed(disnake.ui.Modal):
@@ -370,21 +591,14 @@ class Personalizar():
 
 class Configurar():
     def VerificarWebsite(url: str, authorization: str):
-        try:
-            headers = {
-                "authorization": authorization
-            }
-
-            response1 = requests.get(url=url, headers=headers)
-            if not response1.status_code == 200 and not response1.json()["message"] == "DaftShoreAPI_Website":
-                return False
-            
-            response2 = requests.get(url=f"{url}/verifyKey", headers=headers)
-            if not response2.status_code == 200:
-                return False
-            
-            return True
-        except: return False
+        url = _normalize_url(url)
+        if not url or not authorization:
+            return False
+        if not _verify_website(url, authorization):
+            return False
+        if not _verify_key(url, authorization):
+            return False
+        return True
 
     def RegistrarCallback(url: str, token: str):
             
@@ -457,10 +671,67 @@ class Configurar():
                 _loading_components(inter, "Puxando membros. Isso pode levar algum tempo."),
             )
 
-            loop = asyncio.get_running_loop()
-            await loop.run_in_executor(None, puxar_membros, id)
+            url = _normalize_url(db.get("url"))
+            auth = str(db.get("authorization") or "").strip()
+            if not Configurar.VerificarWebsite(url, auth):
+                return await _v2_edit_original(
+                    inter,
+                    _error_components(inter, "As configuracoes da API estao invalidas."),
+                )
 
-            await _v2_edit_original(inter, _success_components(inter, "Membros puxados com sucesso!"))
+            loop = asyncio.get_running_loop()
+            result = await loop.run_in_executor(None, _pullmembers_stream, url, auth, str(id))
+            if result.get("error"):
+                return await _v2_edit_original(
+                    inter,
+                    _error_components(inter, f"Falha ao puxar membros: {result['error']}"),
+                )
+
+            total = result.get("total", 0)
+            valid = result.get("valid", 0)
+            invalid = result.get("invalid", 0)
+            truncated = result.get("truncated", False)
+            lines = result.get("lines") or []
+            log_block = "```\nSem logs retornados.\n```" if not lines else "```\n" + "\n".join(lines[-30:]) + "\n```"
+            note = "-# Log truncado para manter a tela leve." if truncated else "-# Log resumido da ultima execucao."
+
+            components = [
+                ui.Container(
+                    _section_with_thumb("**Puxar membros**\n-# Resultado da sincronizacao.", inter),
+                    ui.Separator(),
+                    ui.TextDisplay(
+                        f"{users} **Processados:** `{total}`\n"  # noqa: F403
+                        f"{positivo} **Validos:** `{valid}` | {negativo} **Invalidos:** `{invalid}`"  # noqa: F403
+                    ),
+                    ui.Separator(),
+                    ui.TextDisplay(log_block),
+                    ui.Separator(),
+                    ui.TextDisplay(note),
+                    ui.Separator(),
+                    ui.ActionRow(
+                        ui.Button(
+                            label="Puxar novamente",
+                            emoji=users,  # noqa: F403
+                            custom_id="RecuperarMembrosOAuth2",
+                            style=disnake.ButtonStyle.primary,
+                        ),
+                        ui.Button(
+                            label="Info API",
+                            emoji=procurar,  # noqa: F403
+                            custom_id="ECloudApiInfo",
+                            style=disnake.ButtonStyle.secondary,
+                        ),
+                        ui.Button(
+                            label="Voltar",
+                            emoji=voltar,  # noqa: F403
+                            custom_id="GerenciarPainelECloud",
+                            style=disnake.ButtonStyle.secondary,
+                        ),
+                    ),
+                )
+            ]
+
+            await _v2_edit_original(inter, components)
 
     class ConfigurarAuthModal(disnake.ui.Modal):
         def __init__(self):
@@ -491,8 +762,7 @@ class Configurar():
         async def callback(self, inter: disnake.ModalInteraction):
             await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
             secret = inter.text_values["secret"]
-            url = inter.text_values["url"]
-            if not url.endswith("/"): url = url+"/"
+            url = _normalize_url(inter.text_values["url"])
             authorization = inter.text_values["authorization"]
             
             status = Configurar.VerificarWebsite(url, authorization)
@@ -522,7 +792,7 @@ class Configurar():
                 "role": cargos["verificado"],
                 "token": config["token"]
             }
-            response = requests.post(url=f"{url}/config", headers=headers, json=payload)
+            response = requests.post(url=f"{url}config", headers=headers, json=payload)
             if not response.status_code == 200:
                 components = ObterPainelPrincipal(inter)
                 await _v2_edit_original(inter, components)
@@ -550,6 +820,16 @@ class ECloudCommand(commands.Cog):
         if inter.component.custom_id == "GerenciarPainelECloud":
             await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
             components = ObterPainelPrincipal(inter)
+            await _v2_edit_original(inter, components)
+
+        elif inter.component.custom_id == "ConfigurarSistemaOAuth2":
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            components = ObterPainelPermissoes(inter)
+            await _v2_edit_original(inter, components)
+
+        elif inter.component.custom_id == "ECloudApiInfo":
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            components = ObterPainelApiInfo(inter)
             await _v2_edit_original(inter, components)
 
         elif inter.component.custom_id == "CustomizarMensagemOAuth2":
@@ -593,6 +873,34 @@ class ECloudCommand(commands.Cog):
         elif inter.component.custom_id == "RecuperarMembrosOAuth2":
             await inter.response.send_modal(Configurar.PuxarMembrosModal())
 
+        elif inter.component.custom_id == "ECloudRemoverCargoVerificado":
+            cargos = ObterCargos()
+            if isinstance(cargos, dict):
+                cargos["verificado"] = None
+                salvarCargosDatabase(cargos)
+            await _v2_edit_response(inter, ObterPainelPermissoes(inter))
+
+        elif inter.component.custom_id == "ECloudCriarCargoVerificado":
+            if not inter.guild:
+                return await _v2_edit_response(inter, _error_components(inter, "Servidor invalido."))
+            try:
+                novo_cargo = await inter.guild.create_role(
+                    reason="[DaftShore] Criar cargo de verificado para OAuth2",
+                    name="Verificado",
+                    hoist=True,
+                    colour=disnake.Colour(0x006400),
+                )
+            except Exception as exc:
+                return await _v2_edit_response(
+                    inter,
+                    _error_components(inter, f"Erro ao criar cargo: {exc}"),
+                )
+
+            cargos = ObterCargos()
+            if isinstance(cargos, dict):
+                cargos["verificado"] = novo_cargo.id
+                salvarCargosDatabase(cargos)
+            await _v2_edit_response(inter, ObterPainelPermissoes(inter))
 
     @commands.Cog.listener("on_dropdown")
     async def ECloudDropdownListener(self, inter: disnake.MessageInteraction):
@@ -631,6 +939,20 @@ class ECloudCommand(commands.Cog):
                 await _v2_edit_original(inter, _success_components(inter, f"Mensagem enviada: {msg.jump_url}"))
             except Exception as e:
                 return await _v2_edit_original(inter, _error_components(inter, f"Erro ao enviar: {e}"))
+
+        elif inter.component.custom_id == "ECloudRoleSelect_Verificado":
+            cargos = ObterCargos()
+            role_id = inter.values[0] if inter.values else None
+            try:
+                role_id = int(role_id) if role_id else None
+            except Exception:
+                role_id = None
+
+            if isinstance(cargos, dict):
+                cargos["verificado"] = role_id
+                salvarCargosDatabase(cargos)
+
+            await _v2_edit_response(inter, ObterPainelPermissoes(inter))
 
 def setup(bot: commands.Bot):
     bot.add_cog(ECloudCommand(bot))

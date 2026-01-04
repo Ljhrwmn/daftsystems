@@ -4,3 +4,4 @@ Database/**/*.json
 *.log
 __pycache__/
 .venv/
+api/node_modules/

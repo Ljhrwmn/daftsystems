@@ -1,268 +1,436 @@
 import json
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+
 import disnake
-from disnake import *
+from disnake import ui
 from disnake.ext import commands
-from Functions.CarregarEmojis import *
-from datetime import *
 
-################# MENSAGEM BOAS VINDAS #################
-class BoasVindas():
-    def obterPainelMensagemBoasVindas(inter: disnake.MessageInteraction):
-        with open("Database/Server/boasvindas.json") as f:
-            db = json.load(f)
-            tempo_apagar = db["mensagens"]["boas-vindas"]["tempoApagar"]
-            sistema = db["mensagens"]["boas-vindas"]["mensagem"]
+from Functions.CarregarEmojis import *  # noqa: F403
 
-        with open("Database/Server/canais.json") as canais:
-            canaisdb = json.load(canais)
-            canal_id = canaisdb["boasvindas"]
+_DB_BOASVINDAS = "Database/Server/boasvindas.json"
+_DB_CANAIS = "Database/Server/canais.json"
+_DB_CARGOS = "Database/Server/cargos.json"
 
-        if canal_id:
-            canal = inter.guild.get_channel(int(canal_id))
-            canal_text = f"{positivo} {canal.mention}" if canal else f"{negativo} ``Canal inválido``"
-        else:
-            canal_text = f"{negativo} ``Não configurado``"
 
-        tempo_apagar_text = f"{positivo} ``{tempo_apagar} segundos``" if tempo_apagar else f"{negativo} ``Não configurado``"
+def _load_json(path: str, default: Any) -> Any:
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return default
 
-        if sistema:
-            sistema_text = f"{positivo} ``Ativado``"
-            button = {
-                "Label": "Desabilitar",
-                "Emoji": reload,
-                "Style": disnake.ButtonStyle.red,
+
+def _save_json(path: str, payload: Any) -> None:
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=4, ensure_ascii=False)
+
+
+def _load_boasvindas() -> Dict[str, Any]:
+    default = {
+        "sistema": False,
+        "mensagens": {
+            "boas-vindas": {
+                "mensagem": False,
+                "estiloMensagem": {"content": ""},
+                "canal": "",
+                "tempoApagar": "",
             }
-        else:
-            sistema_text = f"{negativo} ``Desativado``"
-            button = {
-                "Label": "Habilitar",
-                "Emoji": reload,
-                "Style": disnake.ButtonStyle.green,
-            }
+        },
+        "funcoes": {"autoRole": {"membro": False}},
+    }
+    data = _load_json(_DB_BOASVINDAS, default)
+    return data if isinstance(data, dict) else default
 
-        embed = disnake.Embed(
-            title="Sistema de Boas-Vindas",
-            description=(
-                "Aqui você pode configurar seu sistema de Boas-Vindas.\n"
-                "Ele será acionado sempre que um membro entrar no servidor:\n"
-                "Auto Role, Mensagem de Boas-Vindas, etc.\n"
-                "Configure o canal de boas vindas nas configurações."
-            ),
-            timestamp=datetime.now(),
-            color=disnake.Color(0x00FFFF)
+
+def _load_canais() -> Dict[str, Any]:
+    data = _load_json(_DB_CANAIS, {})
+    return data if isinstance(data, dict) else {}
+
+
+def _load_cargos() -> Dict[str, Any]:
+    data = _load_json(_DB_CARGOS, {})
+    return data if isinstance(data, dict) else {}
+
+
+def _thumb_url(inter_or_guild: Any) -> str:
+    if isinstance(inter_or_guild, disnake.Guild):
+        guild = inter_or_guild
+        if guild.icon:
+            return guild.icon.url
+        return ""
+    guild = getattr(inter_or_guild, "guild", None)
+    if guild and getattr(guild, "icon", None):
+        return guild.icon.url
+    bot_ref = getattr(inter_or_guild, "bot", None) or getattr(inter_or_guild, "client", None)
+    if bot_ref and getattr(bot_ref, "user", None):
+        return bot_ref.user.display_avatar.url
+    user = getattr(inter_or_guild, "user", None)
+    if user and getattr(user, "display_avatar", None):
+        return user.display_avatar.url
+    return "https://cdn.discordapp.com/embed/avatars/0.png"
+
+
+def _section_with_thumb(text: str, inter_or_guild: Any) -> ui.UIComponent:
+    url = _thumb_url(inter_or_guild)
+    if url:
+        return ui.Section(ui.TextDisplay(text), accessory=ui.Thumbnail(url))
+    return ui.TextDisplay(text)
+
+
+def _ui_header(inter: Any, title: str, subtitle: str = "") -> ui.UIComponent:
+    if subtitle:
+        return _section_with_thumb(f"**{title}**\n-# {subtitle}", inter)
+    return _section_with_thumb(f"**{title}**", inter)
+
+
+def _loading_components(inter: Any, text: str) -> List[ui.UIComponent]:
+    return [ui.Container(_ui_header(inter, f"{carregarAnimado} {text}"))]  # noqa: F403
+
+
+async def _v2_edit_response(inter: disnake.MessageInteraction, components: List[ui.UIComponent]) -> None:
+    await inter.response.edit_message(embeds=[], components=components)
+
+
+async def _v2_edit_original(inter: disnake.MessageInteraction, components: List[ui.UIComponent]) -> None:
+    await inter.edit_original_message(embeds=[], components=components)
+
+
+def _status_text(enabled: bool) -> str:
+    return f"{ligado} `Ativado`" if enabled else f"{desligado} `Desativado`"  # noqa: F403
+
+
+def _format_channel(inter: disnake.MessageInteraction, channel_id: Optional[Any]) -> str:
+    try:
+        channel_id = int(channel_id) if channel_id else None
+    except Exception:
+        channel_id = None
+    if channel_id and inter.guild:
+        channel = inter.guild.get_channel(channel_id)
+        if channel:
+            return f"{positivo} {channel.mention}"  # noqa: F403
+        return f"{negativo} `Canal invalido`"  # noqa: F403
+    return f"{negativo} `Nao configurado`"  # noqa: F403
+
+
+def _format_role(inter: disnake.MessageInteraction, role_id: Optional[Any]) -> str:
+    try:
+        role_id = int(role_id) if role_id else None
+    except Exception:
+        role_id = None
+    if role_id and inter.guild:
+        role = inter.guild.get_role(role_id)
+        if role:
+            return f"{positivo} {role.mention}"  # noqa: F403
+        return f"{negativo} `Cargo invalido`"  # noqa: F403
+    return f"{negativo} `Nao configurado`"  # noqa: F403
+
+
+def _format_seconds(value: Any) -> str:
+    if value in (None, ""):
+        return f"{negativo} `Nao configurado`"  # noqa: F403
+    try:
+        value = int(value)
+    except Exception:
+        return f"{negativo} `Invalido`"  # noqa: F403
+    if value <= 0:
+        return f"{negativo} `Nao configurado`"  # noqa: F403
+    return f"{positivo} `{value} segundos`"  # noqa: F403
+
+
+def _shorten_text(text: str, limit: int = 380) -> str:
+    value = text.replace("`", "'").strip()
+    if not value:
+        return "Mensagem vazia."
+    if len(value) <= limit:
+        return value
+    return value[: limit - 3] + "..."
+
+
+class BoasVindas:
+    def obterPainelPrincipal(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
+        db = _load_boasvindas()
+        canais = _load_canais()
+        cargos = _load_cargos()
+
+        msg_cfg = db.get("mensagens", {}).get("boas-vindas", {})
+        msg_on = bool(msg_cfg.get("mensagem"))
+        tempo_apagar = msg_cfg.get("tempoApagar")
+        canal_id = canais.get("boasvindas")
+
+        auto_on = bool(db.get("funcoes", {}).get("autoRole", {}).get("membro"))
+        cargo_id = cargos.get("membro")
+
+        mensagem_info = (
+            f"{mensagem} **Mensagem:** {_status_text(msg_on)}\n"  # noqa: F403
+            f"{canalText} **Canal:** {_format_channel(inter, canal_id)}\n"  # noqa: F403
+            f"{clock} **Apagar em:** {_format_seconds(tempo_apagar)}"  # noqa: F403
+        )
+        autorole_info = (
+            f"{cargo} **Auto role:** {_status_text(auto_on)}\n"  # noqa: F403
+            f"{user} **Cargo:** {_format_role(inter, cargo_id)}"  # noqa: F403
+        )
+        notes = "-# Configure canais e cargos em Definicoes."
+
+        return [
+            ui.Container(
+                _ui_header(inter, f"{sino} Boas-vindas", "Gerencie mensagem e auto role."),  # noqa: F403
+                ui.Separator(),
+                ui.TextDisplay(mensagem_info),
+                ui.Separator(),
+                ui.TextDisplay(autorole_info),
+                ui.Separator(),
+                ui.TextDisplay(notes),
+                ui.Separator(),
+                ui.ActionRow(
+                    ui.Button(
+                        style=disnake.ButtonStyle.primary,
+                        label="Mensagem de boas-vindas",
+                        custom_id="GerenciarMensagemBoasVindas",
+                        emoji=mensagem,  # noqa: F403
+                    ),
+                    ui.Button(
+                        style=disnake.ButtonStyle.primary,
+                        label="Auto role",
+                        custom_id="GerenciarAutoRoleBoasVindas",
+                        emoji=cargo,  # noqa: F403
+                    ),
+                ),
+                ui.ActionRow(
+                    ui.Button(
+                        label="Voltar",
+                        emoji=voltar,  # noqa: F403
+                        custom_id="PainelInicial",
+                        style=disnake.ButtonStyle.secondary,
+                    )
+                ),
             )
-        embed.set_footer(text=inter.guild.name, icon_url=inter.guild.icon)
-
-        embed.add_field(name="Canal Configurado", value=canal_text, inline=True)
-        embed.add_field(name="Tempo para Apagar Mensagem", value=tempo_apagar_text, inline=True)
-        embed.add_field(name="Status do Sistema", value=sistema_text, inline=True)
-
-        components = [[
-            disnake.ui.Button(label=button["Label"], emoji=button["Emoji"], style=button["Style"], custom_id="AtivarDesativarMensagemBoasVindas"),
-            disnake.ui.Button(
-                style=disnake.ButtonStyle.blurple,
-                label="Editar Mensagem",
-                custom_id="EditarMensagemBoasVindas",
-                emoji=editar
-            ),
-            disnake.ui.Button(
-                style=disnake.ButtonStyle.blurple,
-                label="Pre-visualização",
-                custom_id="PreviewMensagemBoasVindas",
-                emoji=preview
-            ),
-        ],[
-            disnake.ui.Button(label="Voltar", emoji=voltar, custom_id="GerenciarPainelBoasVindas"),
-        ]
         ]
 
-        return embed, components
+    def obterPainelMensagemBoasVindas(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
+        db = _load_boasvindas()
+        canais = _load_canais()
+
+        msg_cfg = db.get("mensagens", {}).get("boas-vindas", {})
+        tempo_apagar = msg_cfg.get("tempoApagar")
+        sistema = bool(msg_cfg.get("mensagem"))
+        content = msg_cfg.get("estiloMensagem", {}).get("content") or ""
+
+        canal_id = canais.get("boasvindas")
+        canal_text = _format_channel(inter, canal_id)
+        tempo_text = _format_seconds(tempo_apagar)
+
+        toggle_label = "Desativar mensagem" if sistema else "Habilitar mensagem"
+        toggle_style = disnake.ButtonStyle.danger if sistema else disnake.ButtonStyle.success
+        toggle_emoji = desligado if sistema else ligado
+
+        details = (
+            f"{sino} **Status:** {_status_text(sistema)}\n"  # noqa: F403
+            f"{canalText} **Canal:** {canal_text}\n"  # noqa: F403
+            f"{clock} **Apagar em:** {tempo_text}"  # noqa: F403
+        )
+
+        preview_text = _shorten_text(content)
+        preview_block = f"```\n{preview_text}\n```"
+        notes = (
+            "-# Variaveis: {mencao}, {nome}, {servidor}.\n"
+            "-# Configure o canal em Definicoes > Canais."
+        )
+
+        return [
+            ui.Container(
+                _ui_header(inter, f"{mensagem} Mensagem de boas-vindas", "Edite e visualize a mensagem."),  # noqa: F403
+                ui.Separator(),
+                ui.TextDisplay(details),
+                ui.Separator(),
+                ui.TextDisplay(f"{mensagem} **Conteudo atual**\n{preview_block}"),  # noqa: F403
+                ui.Separator(),
+                ui.TextDisplay(notes),
+                ui.Separator(),
+                ui.ActionRow(
+                    ui.Button(
+                        label=toggle_label,
+                        emoji=toggle_emoji,  # noqa: F403
+                        style=toggle_style,
+                        custom_id="AtivarDesativarMensagemBoasVindas",
+                    ),
+                    ui.Button(
+                        style=disnake.ButtonStyle.primary,
+                        label="Editar mensagem",
+                        custom_id="EditarMensagemBoasVindas",
+                        emoji=editar,  # noqa: F403
+                    ),
+                    ui.Button(
+                        style=disnake.ButtonStyle.secondary,
+                        label="Pre-visualizacao",
+                        custom_id="PreviewMensagemBoasVindas",
+                        emoji=preview,  # noqa: F403
+                    ),
+                ),
+                ui.ActionRow(
+                    ui.Button(
+                        label="Voltar",
+                        emoji=voltar,  # noqa: F403
+                        custom_id="GerenciarPainelBoasVindas",
+                        style=disnake.ButtonStyle.secondary,
+                    )
+                ),
+            )
+        ]
+
+    def obterPainelAutoRole(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
+        db = _load_boasvindas()
+        cargos = _load_cargos()
+
+        sistema = bool(db.get("funcoes", {}).get("autoRole", {}).get("membro"))
+        cargo_id = cargos.get("membro")
+        cargo_text = _format_role(inter, cargo_id)
+
+        toggle_label = "Desativar auto role" if sistema else "Habilitar auto role"
+        toggle_style = disnake.ButtonStyle.danger if sistema else disnake.ButtonStyle.success
+        toggle_emoji = desligado if sistema else ligado
+
+        details = (
+            f"{sino} **Status:** {_status_text(sistema)}\n"  # noqa: F403
+            f"{cargo} **Cargo:** {cargo_text}"  # noqa: F403
+        )
+        notes = "-# Configure o cargo em Definicoes > Cargos > Membro."
+
+        return [
+            ui.Container(
+                _ui_header(inter, f"{cargo} Auto role", "Atribui cargo automaticamente."),  # noqa: F403
+                ui.Separator(),
+                ui.TextDisplay(details),
+                ui.Separator(),
+                ui.TextDisplay(notes),
+                ui.Separator(),
+                ui.ActionRow(
+                    ui.Button(
+                        label=toggle_label,
+                        emoji=toggle_emoji,  # noqa: F403
+                        style=toggle_style,
+                        custom_id="AtivarDesativarAutoRole",
+                    ),
+                    ui.Button(
+                        label="Voltar",
+                        emoji=voltar,  # noqa: F403
+                        style=disnake.ButtonStyle.secondary,
+                        custom_id="GerenciarPainelBoasVindas",
+                    ),
+                ),
+            )
+        ]
 
     class ConfigurarMensagemBoasVindasModal(disnake.ui.Modal):
         def __init__(self):
-            with open("Database/Server/boasvindas.json", "r") as f:
-                db = json.load(f)
+            db = _load_boasvindas()
+            msg_cfg = db.get("mensagens", {}).get("boas-vindas", {})
+            tempo = msg_cfg.get("tempoApagar") or ""
+            content = msg_cfg.get("estiloMensagem", {}).get("content") or ""
 
             components = [
                 disnake.ui.TextInput(
-                    label="Conteúdo da mensagem",
-                    placeholder="{mencao} - Mencione o usuário\n{nome} - Nome do usuário\n{servidor} - Nome do servidor",
+                    label="Conteudo da mensagem",
+                    placeholder="{mencao} - mencione o usuario\n{nome} - nome do usuario\n{servidor} - nome do servidor",
                     custom_id="content",
-                    value=db["mensagens"]["boas-vindas"]["estiloMensagem"]["content"],
+                    value=content,
                     style=disnake.TextInputStyle.paragraph,
-                    required=False
+                    required=False,
                 ),
                 disnake.ui.TextInput(
-                    label="Tempo para apagar mensagem",
-                    placeholder="Calculado em segundos",
+                    label="Tempo para apagar mensagem (segundos)",
+                    placeholder="Deixe em branco para nao apagar",
                     custom_id="tempo",
-                    value=db["mensagens"]["boas-vindas"]["tempoApagar"],
+                    value=str(tempo),
                     style=disnake.TextInputStyle.short,
-                    required=False
+                    required=False,
                 ),
             ]
-            super().__init__(title="Editar Mensagem Boas-Vindas", components=components)
+            super().__init__(title="Editar mensagem de boas-vindas", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
             content = inter.text_values["content"]
-            tempo = inter.text_values["tempo"]
+            tempo = inter.text_values["tempo"].strip()
 
-            if tempo != "":
+            if tempo:
                 try:
                     tempo = int(tempo)
                     if tempo < 0:
-                        raise ValueError("O tempo deve ser um número positivo.")
+                        raise ValueError("tempo negativo")
                 except ValueError:
                     await inter.response.send_message(
-                        content=f"{negativo} O valor do tempo deve ser um número inteiro positivo.",
-                        ephemeral=True
+                        content=f"{negativo} O tempo deve ser um numero inteiro positivo.",  # noqa: F403
+                        ephemeral=True,
                     )
                     return
+            else:
+                tempo = ""
 
-            try:
-                with open("Database/Server/boasvindas.json", "r") as f:
-                    db = json.load(f)
+            db = _load_boasvindas()
+            db["mensagens"]["boas-vindas"]["estiloMensagem"]["content"] = content
+            db["mensagens"]["boas-vindas"]["tempoApagar"] = tempo
+            _save_json(_DB_BOASVINDAS, db)
 
-                db["mensagens"]["boas-vindas"]["estiloMensagem"]["content"] = content
-                db["mensagens"]["boas-vindas"]["tempoApagar"] = tempo
+            components = BoasVindas.obterPainelMensagemBoasVindas(inter)
+            await _v2_edit_response(inter, components)
 
-                with open("Database/Server/boasvindas.json", "w") as f:
-                    json.dump(db, f, indent=4)
-
-                embed, components = BoasVindas.obterPainelMensagemBoasVindas(inter)
-                await inter.response.edit_message(content=None, embed=embed, components=components)
-
-                await inter.followup.send(
-                    content=f"{positivo} Mensagem de Boas-Vindas configurada com sucesso!",
-                    delete_after=3,
-                    ephemeral=True
-                )
-
-            except:
-                await inter.response.send_message(
-                    content=f"{negativo} Ocorreu um erro ao salvar as configurações",
-                    ephemeral=True,
-                    delete_after=3
-                )
+            await inter.followup.send(
+                content=f"{positivo} Mensagem configurada com sucesso!",  # noqa: F403
+                delete_after=3,
+                ephemeral=True,
+            )
 
     async def PreviewMensagemBoasVindas(inter: disnake.MessageInteraction):
-        try:
-            with open("Database/Server/boasvindas.json", "r") as f:
-                db = json.load(f)
+        db = _load_boasvindas()
+        msg_cfg = db.get("mensagens", {}).get("boas-vindas", {})
+        content = msg_cfg.get("estiloMensagem", {}).get("content") or ""
+        deleteafter = msg_cfg.get("tempoApagar")
 
-            content = db["mensagens"]["boas-vindas"]["estiloMensagem"]["content"]
-            deleteafter = db["mensagens"]["boas-vindas"]["tempoApagar"]
-
-            if deleteafter == "":
-                deleteafter = None
-
+        if deleteafter in ("", None):
+            deleteafter = None
+        else:
             try:
-                if deleteafter:
-                    deleteafter = int(deleteafter)
-            except ValueError:
+                deleteafter = int(deleteafter)
+            except Exception:
                 deleteafter = None
 
-            content_preview = (
-                content.replace("{mencao}", inter.author.mention)
-                .replace("{nome}", inter.author.name)
-                .replace("{servidor}", inter.guild.name)
+        user_obj = getattr(inter, "user", None) or getattr(inter, "author", None)
+        guild = inter.guild
+        if not user_obj or not guild:
+            return await inter.response.send_message(
+                content=f"{negativo} Nao foi possivel gerar o preview.",  # noqa: F403
+                ephemeral=True,
             )
 
-            button = disnake.ui.Button(
-                label="Mensagem do Sistema",
-                style=disnake.ButtonStyle.gray,
-                disabled=True
-            )
-
-            if deleteafter != None:
-                await inter.response.send_message(
-                    content=content_preview,
-                    components=[button],
-                    ephemeral=True,
-                    delete_after=deleteafter
-                )
-            else:
-                await inter.response.send_message(
-                    content=content_preview,
-                    components=[button],
-                    ephemeral=True
-                )
-
-        except Exception as e:
-            await inter.response.send_message(
-                content=f"{negativo} Ocorreu um erro ao gerar a prévia: {str(e)}",
-                ephemeral=True
-            )
-
-
-
-################# SISTEMA AUTO-ROLE ###################
-
-class AutoRole():
-    def obterPainelAutoRole(inter: disnake.MessageInteraction):
-        with open("Database/Server/cargos.json", "r") as f:
-            db = json.load(f)
-            cargo_id = db["membro"]
-
-        with open("Database/Server/boasvindas.json") as file:
-            db2 = json.load(file)
-            sistema = db2["funcoes"]["autoRole"]["membro"]
-
-        if sistema:
-            sistema_text = f"{positivo} ``Ativado``"
-            button = {
-                "Label": "Desabilitar",
-                "Emoji": reload,
-                "Style": disnake.ButtonStyle.red,
-            }
-        else:
-            sistema_text = f"{negativo} ``Desativado``"
-            button = {
-                "Label": "Habilitar",
-                "Emoji": reload,
-                "Style": disnake.ButtonStyle.green,
-            }
-
-        if cargo_id:
-            cargo = inter.guild.get_role(int(cargo_id))
-            cargo_text = f"{positivo} {cargo.mention}" if cargo else f"{negativo} ``Cargo inválido``"
-        else:
-            cargo_text = f"{negativo} ``Não configurado``"
-
-        embed = disnake.Embed(
-            title="Sistema de Auto Role",
-            description=(
-                "Aqui você pode gerenciar o sistema de Auto Role.\n"
-                "Ele atribuirá automaticamente um cargo aos membros que entrarem no servidor.\n"
-                "Certifique-se de configurar um cargo válido."
-            ),
-            timestamp=datetime.now(),
-            color=disnake.Color(0x00FFFF)
+        content_preview = (
+            content.replace("{mencao}", user_obj.mention)
+            .replace("{nome}", user_obj.name)
+            .replace("{servidor}", guild.name)
         )
-        embed.set_footer(text=inter.guild.name, icon_url=inter.guild.icon)
-        embed.add_field(name="Status do Sistema", value=sistema_text, inline=True)
-        embed.add_field(name="Cargo Configurado", value=cargo_text, inline=True)
+        if not content_preview.strip():
+            content_preview = "Mensagem vazia."
 
-        components = [
-            [
-                disnake.ui.Button(
-                    label=button["Label"],
-                    emoji=button["Emoji"],
-                    style=button["Style"],
-                    custom_id="AtivarDesativarAutoRole"
-                ),
-                disnake.ui.Button(
-                    label="Voltar",
-                    emoji=voltar,
-                    style=disnake.ButtonStyle.grey,
-                    custom_id="GerenciarPainelBoasVindas"
-                ),
-            ]
-        ]
+        button = disnake.ui.Button(
+            label="Mensagem do sistema",
+            style=disnake.ButtonStyle.secondary,
+            disabled=True,
+        )
 
-        return embed, components
+        if deleteafter:
+            await inter.response.send_message(
+                content=content_preview,
+                components=[button],
+                ephemeral=True,
+                delete_after=deleteafter,
+            )
+        else:
+            await inter.response.send_message(
+                content=content_preview,
+                components=[button],
+                ephemeral=True,
+            )
 
-#################### INÍCIO ###########################
+
 class BoasVindasCommand(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
@@ -270,82 +438,39 @@ class BoasVindasCommand(commands.Cog):
     @commands.Cog.listener("on_button_click")
     async def BoasVindasButtunListener(self, inter: disnake.MessageInteraction):
         if inter.component.custom_id == "GerenciarPainelBoasVindas":
-            content = "Selecione um sistema para gerenciar \\;)"
-            buttons = [
-                [
-                disnake.ui.Button(
-                    style=disnake.ButtonStyle.blurple,
-                    label="Gerenciar Mensagem de Boas-Vindas",
-                    custom_id="GerenciarMensagemBoasVindas",
-                    emoji=mensagem
-                ),
-                disnake.ui.Button(
-                    style=disnake.ButtonStyle.blurple,
-                    label="Gerenciar Sistema de Auto Role",
-                    custom_id="GerenciarAutoRoleBoasVindas",
-                    emoji=reload
-                )
-                ],
-                disnake.ui.Button(label="Voltar", emoji=voltar, custom_id="PainelInicial"),
-            ]
-            await inter.response.edit_message(content=content, components=buttons, embed=None)
-        
+            await inter.response.edit_message(embeds=[], components=BoasVindas.obterPainelPrincipal(inter))
+
         elif inter.component.custom_id == "GerenciarMensagemBoasVindas":
-            await inter.response.edit_message(f"{carregarAnimado} Carregando informações", embed=None, components=None)
-            embed, components = BoasVindas.obterPainelMensagemBoasVindas(inter)
- 
-            await inter.edit_original_message(content=None, embed=embed, components=components)
+            await inter.response.edit_message(embeds=[], components=BoasVindas.obterPainelMensagemBoasVindas(inter))
 
         elif inter.component.custom_id == "AtivarDesativarMensagemBoasVindas":
-            await inter.response.edit_message(f"{carregarAnimado} Carregando informações", embed=None, components=None)
-            with open("Database/Server/boasvindas.json") as f:
-                db = json.load(f)
-            
-            db["mensagens"]["boas-vindas"]["mensagem"] = not db["mensagens"]["boas-vindas"]["mensagem"]
-            with open("Database/Server/boasvindas.json", "w") as f:
-                json.dump(db, f, indent=4)
+            db = _load_boasvindas()
+            atual = bool(db.get("mensagens", {}).get("boas-vindas", {}).get("mensagem"))
+            db["mensagens"]["boas-vindas"]["mensagem"] = not atual
+            _save_json(_DB_BOASVINDAS, db)
 
-            if db["mensagens"]["boas-vindas"]["mensagem"]:
-                embed, components = BoasVindas.obterPainelMensagemBoasVindas(inter)
-                await inter.edit_original_message(content=None, embed=embed, components=components)
-                await inter.followup.send(f"{positivo} O sistema de Mensagem de Boas Vindas foi habilitado.", ephemeral=True, delete_after=5)
-            else:
-                embed, components = BoasVindas.obterPainelMensagemBoasVindas(inter)
-                await inter.edit_original_message(content=None, embed=embed, components=components)
-                await inter.followup.send(f"{positivo} O sistema de Mensagem de Boas Vindas foi desabilitado.", ephemeral=True, delete_after=5)
+            await inter.response.edit_message(embeds=[], components=BoasVindas.obterPainelMensagemBoasVindas(inter))
+            msg = "Mensagem de boas-vindas habilitada." if not atual else "Mensagem de boas-vindas desabilitada."
+            await inter.followup.send(f"{positivo} {msg}", ephemeral=True, delete_after=5)  # noqa: F403
 
         elif inter.component.custom_id == "EditarMensagemBoasVindas":
             await inter.response.send_modal(BoasVindas.ConfigurarMensagemBoasVindasModal())
-        
+
         elif inter.component.custom_id == "PreviewMensagemBoasVindas":
             await BoasVindas.PreviewMensagemBoasVindas(inter)
 
         elif inter.component.custom_id == "GerenciarAutoRoleBoasVindas":
-            await inter.response.edit_message(f"{carregarAnimado} Carregando informações", embed=None, components=None)
-            embed, components = AutoRole.obterPainelAutoRole(inter)
- 
-            await inter.edit_original_message(content=None, embed=embed, components=components)
+            await inter.response.edit_message(embeds=[], components=BoasVindas.obterPainelAutoRole(inter))
 
         elif inter.component.custom_id == "AtivarDesativarAutoRole":
-            await inter.response.edit_message(f"{carregarAnimado} Carregando informações", embed=None, components=None)
-            
-            with open("Database/Server/boasvindas.json", "r") as f:
-                db = json.load(f)
-            
-            db["funcoes"]["autoRole"]["membro"] = not db["funcoes"]["autoRole"]["membro"]
-            
-            with open("Database/Server/boasvindas.json", "w") as f:
-                json.dump(db, f, indent=4)
-            
-            if db["funcoes"]["autoRole"]["membro"]:
-                embed, components = AutoRole.obterPainelAutoRole(inter)
-                await inter.edit_original_message(content=None, embed=embed, components=components)
-                await inter.followup.send(f"{positivo} O sistema de Auto Role foi habilitado.", ephemeral=True, delete_after=5)
-            else:
-                embed, components = AutoRole.obterPainelAutoRole(inter)
-                await inter.edit_original_message(content=None, embed=embed, components=components)
-                await inter.followup.send(f"{positivo} O sistema de Auto Role foi desabilitado.", ephemeral=True, delete_after=5)
-        
+            db = _load_boasvindas()
+            atual = bool(db.get("funcoes", {}).get("autoRole", {}).get("membro"))
+            db["funcoes"]["autoRole"]["membro"] = not atual
+            _save_json(_DB_BOASVINDAS, db)
+
+            await inter.response.edit_message(embeds=[], components=BoasVindas.obterPainelAutoRole(inter))
+            msg = "Auto role habilitado." if not atual else "Auto role desabilitado."
+            await inter.followup.send(f"{positivo} {msg}", ephemeral=True, delete_after=5)  # noqa: F403
 
 
 def setup(bot: commands.Bot):

@@ -235,7 +235,7 @@ def _available_methods() -> List[str]:
 
 def _status_text(status: str) -> str:
     mapping = {
-        "draft": f"{reload} `Aguardando método`",  # noqa: F403
+        "draft": f"{carregarAnimado} `Aguardando metodo`",  # noqa: F403
         "pending": f"{clock} `Pendente`",  # noqa: F403
         "paid": f"{positivo} `Pago`",  # noqa: F403
         "cancelled": f"{negativo} `Cancelado`",  # noqa: F403
@@ -415,23 +415,25 @@ def _render_admin_dashboard(inter: disnake.MessageInteraction) -> List[ui.UIComp
 
     summary = (
         f"{carteira} **Sistema:** {_gateway_status(enabled)}\n"  # noqa: F403
-        f"{carteira} **Saldo total (servidor):** `{_format_currency(total_balance)}`\n"  # noqa: F403
-        f"{user} **Usuários com saldo:** `{users_with_balance}`\n"  # noqa: F403
+        f"{dollar} **Saldo total (servidor):** `{_format_currency(total_balance)}`\n"  # noqa: F403
+        f"{users} **Usuarios com saldo:** `{users_with_balance}`\n"  # noqa: F403
         f"{clock} **Pendentes:** `{counts['pending']}` | "  # noqa: F403
         f"{positivo} **Pagas:** `{counts['paid']}` | "  # noqa: F403
         f"{negativo} **Finalizadas:** `{counts['cancelled'] + counts['expired'] + counts['blocked']}`\n"  # noqa: F403
         f"{mercadopagoE} **Mercado Pago:** {_gateway_status(mp_on)}\n"  # noqa: F403
         f"{efibankE} **Efi Bank:** {_gateway_status(efi_on)}\n"  # noqa: F403
         f"{recibo} **Semi Auto:** {_gateway_status(semi_on)}\n"  # noqa: F403
-        f"⚙️ **Limites:** Max `{_format_currency(_max_balance())}` • Timeout `{int(_payment_timeout()/60)}min`"
+        f"{config2} **Limites:** Max `{_format_currency(_max_balance())}` | "  # noqa: F403
+        f"{clock} **Timeout:** `{int(_payment_timeout()/60)}min`"
     )
 
     toggle_label = "Desativar sistema" if enabled else "Ativar sistema"
     toggle_style = disnake.ButtonStyle.danger if enabled else disnake.ButtonStyle.success
+    toggle_emoji = desligado if enabled else ligado
 
     return [
         ui.Container(
-            _ui_header(inter, "Painel do Saldo (Admin)", "Monitoramento e gestão de recargas em tempo real."),
+            _ui_header(inter, "Painel do Saldo (Admin)", "Monitoramento e gestao de recargas em tempo real."),
             ui.Separator(),
             ui.TextDisplay(summary),
             ui.Separator(),
@@ -444,7 +446,7 @@ def _render_admin_dashboard(inter: disnake.MessageInteraction) -> List[ui.UIComp
                 ),
                 ui.Button(
                     label="Todas",
-                    emoji=reload,  # noqa: F403
+                    emoji=db,  # noqa: F403
                     custom_id="SaldoAdminList_all_0",
                     style=disnake.ButtonStyle.secondary,
                 ),
@@ -464,13 +466,13 @@ def _render_admin_dashboard(inter: disnake.MessageInteraction) -> List[ui.UIComp
             ui.ActionRow(
                 ui.Button(
                     label=toggle_label,
-                    emoji=reload,  # noqa: F403
+                    emoji=toggle_emoji,  # noqa: F403
                     custom_id="SaldoToggle",
                     style=toggle_style,
                 ),
                 ui.Button(
                     label="Atualizar",
-                    emoji=reload,  # noqa: F403
+                    emoji=atualizado,  # noqa: F403
                     custom_id="GerenciarSistemaDeSaldo",
                     style=disnake.ButtonStyle.secondary,
                 ),
@@ -544,20 +546,20 @@ def _render_admin_list(
     }
     filter_name = filter_name_map.get(filter_key, filter_key)
 
-    live_tag = ""
+    live_emoji = ligado if live else desligado
     if live:
-        live_tag = "🟢 **LIVE**"
+        live_tag = f"{live_emoji} **LIVE**"
         if live_until_iso:
-            live_tag += f" • até `{_fmt_short_dt(live_until_iso)}`"
+            live_tag += f" | {clock} ate `{_fmt_short_dt(live_until_iso)}`"
     else:
-        live_tag = "⚫ Live desligado"
+        live_tag = f"{live_emoji} Live desligado"
 
     counts = _count_topups_for_guild(topups, guild_id)
     summary = (
-        f"{clock} **Pendentes:** `{counts['pending']}` • "  # noqa: F403
-        f"{positivo} **Pagas:** `{counts['paid']}` • "  # noqa: F403
+        f"{clock} **Pendentes:** `{counts['pending']}` | "  # noqa: F403
+        f"{positivo} **Pagas:** `{counts['paid']}` | "  # noqa: F403
         f"{negativo} **Finalizadas:** `{counts['cancelled'] + counts['expired'] + counts['blocked']}`\n"  # noqa: F403
-        f"📄 **Lista:** `{filter_name}` • Página `{page + 1}/{total_pages}` • Itens `{total}`\n"
+        f"{fields} **Lista:** `{filter_name}` | Pagina `{page + 1}/{total_pages}` | Itens `{total}`\n"  # noqa: F403
         f"{live_tag}\n"
         f"-# Dica: ative o LIVE para atualizar automaticamente."
     )
@@ -567,7 +569,7 @@ def _render_admin_list(
         body = "```\nSem recargas neste filtro.\n```"
     else:
         lines: List[str] = []
-        header = f"{'#':<2} {'Data':<11} {'TTL':<5} {'St':<9} {'Valor':<12} {'Método':<11} {'Usuário':<18} {'ID':<12}"
+        header = f"{'#':<2} {'Data':<11} {'TTL':<5} {'St':<9} {'Valor':<12} {'Metodo':<11} {'Usuario':<18} {'ID':<12}"
         lines.append(header)
         lines.append("-" * len(header))
         for idx, (topup_id, entry) in enumerate(page_items, start=1 + start):
@@ -596,8 +598,8 @@ def _render_admin_list(
         amount = _format_currency(_safe_float(entry.get("amount", 0.0), 0.0))
         status = entry.get("status", "pending")
         user_id = str(entry.get("user_id") or "-")
-        label = f"{amount} • {user_id}"
-        desc = f"{_method_label(entry.get('method'))} • {status} • {_fmt_short_dt(entry.get('created_at'))}"
+        label = f"{amount} | {user_id}"
+        desc = f"{_method_label(entry.get('method'))} | {status} | {_fmt_short_dt(entry.get('created_at'))}"
         options.append(disnake.SelectOption(label=label[:100], value=topup_id, description=desc[:100]))
 
     select = ui.StringSelect(
@@ -618,7 +620,7 @@ def _render_admin_list(
 
     return [
         ui.Container(
-            _ui_header(inter, f"Recargas • {filter_name}", "Gerencie, verifique e cancele recargas."),
+            _ui_header(inter, f"{carteira} Recargas | {filter_name}", "Gerencie, verifique e cancele recargas."),
             ui.Separator(),
             ui.TextDisplay(summary),
             ui.Separator(),
@@ -643,13 +645,13 @@ def _render_admin_list(
                 ),
                 ui.Button(
                     label=f"Rascunhos ({counts['draft']})",
-                    emoji=reload,  # noqa: F403
+                    emoji=save,  # noqa: F403
                     custom_id="SaldoAdminList_draft_0",
                     style=disnake.ButtonStyle.primary if filter_key == "draft" else disnake.ButtonStyle.secondary,
                 ),
                 ui.Button(
                     label=f"Todas ({counts['total']})",
-                    emoji=carteira,  # noqa: F403
+                    emoji=db,  # noqa: F403
                     custom_id="SaldoAdminList_all_0",
                     style=disnake.ButtonStyle.primary if filter_key == "all" else disnake.ButtonStyle.secondary,
                 ),
@@ -660,34 +662,34 @@ def _render_admin_list(
             ui.ActionRow(select),
             ui.ActionRow(
                 ui.Button(
-                    label="◀",
+                    label="Anterior",
                     emoji=voltar,  # noqa: F403
                     custom_id=f"SaldoAdminList_{filter_key}_{page-1}",
                     style=disnake.ButtonStyle.secondary,
                     disabled=prev_disabled,
                 ),
                 ui.Button(
-                    label="▶",
-                    emoji=reload,  # noqa: F403
+                    label="Proximo",
+                    emoji=arrow,  # noqa: F403
                     custom_id=f"SaldoAdminList_{filter_key}_{page+1}",
                     style=disnake.ButtonStyle.secondary,
                     disabled=next_disabled,
                 ),
                 ui.Button(
                     label="Atualizar",
-                    emoji=reload,  # noqa: F403
-                    custom_id=f"SaldoAdminList_{filter_key}_{page}",
+                    emoji=atualizado,  # noqa: F403
+                    custom_id=f"SaldoAdminRefresh_{filter_key}_{page}",
                     style=disnake.ButtonStyle.primary,
                 ),
                 ui.Button(
                     label=live_label,
-                    emoji=clock,  # noqa: F403
+                    emoji=live_emoji,  # noqa: F403
                     custom_id=f"SaldoAdminLive_{filter_key}_{page}",
                     style=live_style,
                 ),
                 ui.Button(
-                    label="Dashboard",
-                    emoji=carteira,  # noqa: F403
+                    label="Voltar",
+                    emoji=voltar,  # noqa: F403
                     custom_id="GerenciarSistemaDeSaldo",
                     style=disnake.ButtonStyle.secondary,
                 ),
@@ -731,23 +733,23 @@ def _render_admin_detail(
             at = _fmt_short_dt(h.get("at"))
             ev = h.get("event") or "update"
             if ev == "status":
-                history_lines.append(f"{at} • {h.get('from')} -> {h.get('to')} ({h.get('by')})")
+                history_lines.append(f"{at} | {h.get('from')} -> {h.get('to')} ({h.get('by')})")
             else:
-                history_lines.append(f"{at} • {ev} ({h.get('by')})")
-    history_block = "```\nSem histórico.\n```" if not history_lines else "```\n" + "\n".join(history_lines) + "\n```"
+                history_lines.append(f"{at} | {ev} ({h.get('by')})")
+    history_block = "```\nSem historico.\n```" if not history_lines else "```\n" + "\n".join(history_lines) + "\n```"
 
-    header_title = f"Admin • Recarga {topup.get('id', '-')}"
-    header_sub = "Detalhes, ações e auditoria."
+    header_title = f"{carteira} Admin | Recarga {topup.get('id', '-')}"
+    header_sub = "Detalhes, acoes e auditoria."
     info = (
-        f"{user} **Usuário:** <@{user_id}> (`{user_id}`)\n"  # noqa: F403
+        f"{user} **Usuario:** <@{user_id}> (`{user_id}`)\n"  # noqa: F403
         f"{carteira} **Valor:** `{_format_currency(amount)}`\n"  # noqa: F403
-        f"{_method_emoji(method)} **Método:** `{_method_label(method)}`\n"
+        f"{_method_emoji(method)} **Metodo:** `{_method_label(method)}`\n"
         f"{clock} **Status:** {_status_text(status)}\n"  # noqa: F403
-        f"⏱️ **Tempo restante:** `{ttl_txt}`\n"
-        f"{reload} **Criado em:** `{_fmt_long_dt(created)}`\n"  # noqa: F403
-        f"{positivo} **Pago em:** `{_fmt_long_dt(paid_at)}` • **Crédito:** `{_format_currency(credited)}`\n"  # noqa: F403
+        f"{clock} **Tempo restante:** `{ttl_txt}`\n"  # noqa: F403
+        f"{clock} **Criado em:** `{_fmt_long_dt(created)}`\n"  # noqa: F403
+        f"{positivo} **Pago em:** `{_fmt_long_dt(paid_at)}` | {dollar} **Credito:** `{_format_currency(credited)}`\n"  # noqa: F403
         f"{negativo} **Cancelado em:** `{_fmt_long_dt(cancelled_at)}`\n"  # noqa: F403
-        f"🔎 **Meta:** payment_id `{payment_id or '-'}` • txid `{txid or '-'}`"
+        f"{fields} **Meta:** payment_id `{payment_id or '-'}` | txid `{txid or '-'}`"  # noqa: F403
     )
 
     # Ações
@@ -783,7 +785,7 @@ def _render_admin_detail(
         actions.append(
             ui.Button(
                 label="Mostrar PIX",
-                emoji=carteira,  # noqa: F403
+                emoji=pix,  # noqa: F403
                 custom_id=f"SaldoAdminShowPix_{topup.get('id')}",
                 style=disnake.ButtonStyle.secondary,
             )
@@ -817,7 +819,7 @@ def _render_admin_detail(
             ui.Separator(),
             ui.TextDisplay(info),
             ui.Separator(),
-            ui.TextDisplay(f"**Histórico (últimos eventos)**\n{history_block}"),
+            ui.TextDisplay(f"**Historico (ultimos eventos)**\n{history_block}"),
             ui.Separator(),
             *rows,
         )
@@ -841,14 +843,14 @@ def _render_user_method_select(
     after = min(max_bal, balance + amount)
     ttl = int(_payment_timeout() / 60)
 
-    header = "Carteira • Adicionar saldo"
+    header = f"{carteira} Carteira | Adicionar saldo"
     subtitle = "Escolha a forma de pagamento para gerar o PIX."
 
     details = (
         f"{carteira} **Saldo atual:** `{_format_currency(balance)}`\n"  # noqa: F403
         f"{dollar} **Recarga:** `{_format_currency(amount)}`\n"  # noqa: F403
-        f"📌 **Após crédito:** `{_format_currency(after)}`\n"
-        f"⚙️ **Limite máximo:** `{_format_currency(max_bal)}` • ⏱️ **Expira em:** `{ttl}min`"
+        f"{mais2} **Apos credito:** `{_format_currency(after)}`\n"  # noqa: F403
+        f"{config2} **Limite maximo:** `{_format_currency(max_bal)}` | {clock} **Expira em:** `{ttl}min`"  # noqa: F403
     )
 
     method_buttons: List[ui.Button] = []
@@ -894,7 +896,7 @@ def _render_user_method_select(
             ),
             ui.Button(
                 label="Minhas recargas",
-                emoji=reload,  # noqa: F403
+                emoji=db,  # noqa: F403
                 custom_id=f"SaldoUserHistory_{topup['id']}",
                 style=disnake.ButtonStyle.secondary,
             ),
@@ -908,9 +910,9 @@ def _render_user_method_select(
             ui.TextDisplay(details),
             ui.Separator(),
             ui.TextDisplay(
-                "💡 **Dicas**\n"
-                "-# • Pagamentos aprovados liberam o saldo automaticamente.\n"
-                "-# • Caso o pagamento não caia, clique em **Verificar pagamento**."
+                f"{wand} **Dicas**\n"
+                "-# Pagamentos aprovados liberam o saldo automaticamente.\n"
+                "-# Caso o pagamento nao caia, clique em **Verificar pagamento**."
             ),
             ui.Separator(),
             *action_rows,
@@ -943,16 +945,16 @@ def _render_user_payment(inter: disnake.MessageInteraction, topup: Dict[str, Any
         "error": "Falha na recarga",
         "draft": "Escolha a forma de pagamento",
     }
-    header = f"Carteira • {title_map.get(status, 'Recarga')}"
+    header = f"{carteira} Carteira | {title_map.get(status, 'Recarga')}"
     subtitle = "Use o QR Code ou o PIX copia e cola."
 
     info = (
-        f"{_method_emoji(method)} **Método:** `{_method_label(method)}`\n"
+        f"{_method_emoji(method)} **Metodo:** `{_method_label(method)}`\n"
         f"{carteira} **Valor:** `{_format_currency(amount)}`\n"  # noqa: F403
         f"{clock} **Status:** {_status_text(status)}\n"  # noqa: F403
-        f"⏱️ **Tempo restante:** `{ttl_txt}`\n"
-        f"{reload} **Criado em:** `{_fmt_long_dt(created)}`\n"  # noqa: F403
-        f"{positivo} **Pago em:** `{_fmt_long_dt(paid_at)}` • **Crédito:** `{_format_currency(credited)}`"  # noqa: F403
+        f"{clock} **Tempo restante:** `{ttl_txt}`\n"  # noqa: F403
+        f"{clock} **Criado em:** `{_fmt_long_dt(created)}`\n"  # noqa: F403
+        f"{positivo} **Pago em:** `{_fmt_long_dt(paid_at)}` | {dollar} **Credito:** `{_format_currency(credited)}`"  # noqa: F403
     )
 
     pix_block = "```\nSem copia e cola.\n```" if not pix_code else f"```\n{pix_code}\n```"
@@ -972,7 +974,7 @@ def _render_user_payment(inter: disnake.MessageInteraction, topup: Dict[str, Any
     buttons.append(
         ui.Button(
             label="Atualizar",
-            emoji=reload,  # noqa: F403
+            emoji=atualizado,  # noqa: F403
             custom_id=f"SaldoRefresh_{topup['id']}",
             style=disnake.ButtonStyle.secondary,
         )
@@ -991,7 +993,7 @@ def _render_user_payment(inter: disnake.MessageInteraction, topup: Dict[str, Any
     buttons.append(
         ui.Button(
             label="Minhas recargas",
-            emoji=reload,  # noqa: F403
+            emoji=db,  # noqa: F403
             custom_id=f"SaldoUserHistory_{topup['id']}",
             style=disnake.ButtonStyle.secondary,
         )
@@ -1021,12 +1023,12 @@ def _render_user_payment(inter: disnake.MessageInteraction, topup: Dict[str, Any
             ui.Separator(),
             ui.TextDisplay(info),
             ui.Separator(),
-            ui.TextDisplay("**PIX copia e cola**\n" + pix_block),
+            ui.TextDisplay(f"{pix} **PIX copia e cola**\n{pix_block}"),
             ui.Separator(),
             ui.TextDisplay(
-                "🧾 **Precisa de ajuda?**\n"
-                "-# • Se você pagou e ainda está pendente, aguarde 1-2 minutos e clique em **Verificar pagamento**.\n"
-                "-# • Em caso de erro, gere um novo PIX com `/saldo`."
+                f"{recibo} **Precisa de ajuda?**\n"
+                "-# Se voce pagou e ainda esta pendente, aguarde 1-2 minutos e clique em **Verificar pagamento**.\n"
+                "-# Em caso de erro, gere um novo PIX com `/saldo`."
             ),
             ui.Separator(),
             *rows,
@@ -1070,10 +1072,10 @@ def _render_user_history(
     items = items[:_USER_HISTORY_SIZE]
 
     if not items:
-        body = "```\nVocê ainda não tem recargas neste servidor.\n```"
+        body = "```\nVoce ainda nao tem recargas neste servidor.\n```"
     else:
         lines = []
-        header = f"{'#':<2} {'Data':<11} {'Status':<9} {'Valor':<12} {'Método':<11} {'ID':<12}"
+        header = f"{'#':<2} {'Data':<11} {'Status':<9} {'Valor':<12} {'Metodo':<11} {'ID':<12}"
         lines.append(header)
         lines.append("-" * len(header))
         for idx, (topup_id, entry) in enumerate(items, start=1):
@@ -1089,13 +1091,13 @@ def _render_user_history(
     for topup_id, entry in items[:25]:
         amount = _format_currency(_safe_float(entry.get("amount", 0.0), 0.0))
         status = str(entry.get("status", "pending"))
-        label = f"{amount} • {status}"
-        desc = f"{_method_label(entry.get('method'))} • {_fmt_short_dt(entry.get('created_at'))}"
+        label = f"{amount} | {status}"
+        desc = f"{_method_label(entry.get('method'))} | {_fmt_short_dt(entry.get('created_at'))}"
         options.append(disnake.SelectOption(label=label[:100], value=topup_id, description=desc[:100]))
 
     select = ui.StringSelect(
         custom_id=f"SaldoUserSelect_{back_topup_id}",
-        placeholder="Abrir uma recarga do histórico...",
+        placeholder="Abrir uma recarga do historico...",
         options=options if options else [disnake.SelectOption(label="Sem recargas", value="none")],
         min_values=1,
         max_values=1,
@@ -1104,7 +1106,7 @@ def _render_user_history(
 
     return [
         ui.Container(
-            _ui_header(inter, "Carteira • Minhas recargas", "Histórico resumido das suas recargas."),
+            _ui_header(inter, f"{carteira} Carteira | Minhas recargas", "Historico resumido das suas recargas."),
             ui.Separator(),
             ui.TextDisplay(body),
             ui.Separator(),
@@ -1753,6 +1755,36 @@ class SaldoCommand(commands.Cog):
             await _v2_edit_original(inter, _render_admin_list(inter, filter_key=filter_key, page=page, live=False))
             return
 
+        if cid.startswith("SaldoAdminRefresh_"):
+            if not verificar_permissao(inter.user.id):
+                return await inter.response.send_message(f"{negativo} Faltam permissões.", ephemeral=True)  # noqa: F403
+
+            parts = cid.split("_")
+            # SaldoAdminRefresh_<filter>_<page>
+            filter_key = parts[1] if len(parts) > 2 else "pending"
+            try:
+                page = int(parts[2]) if len(parts) > 2 else 0
+            except Exception:
+                page = 0
+
+            message_id = inter.message.id
+            live_state = self._admin_live_state.get(message_id)
+            live_enabled = message_id in self._admin_live_tasks
+            live_until = live_state.get("live_until_iso") if live_state else None
+
+            await _v2_edit_response(inter, _loading_components(inter, "Atualizando..."))
+            await _v2_edit_original(
+                inter,
+                _render_admin_list(
+                    inter,
+                    filter_key=filter_key,
+                    page=page,
+                    live=live_enabled,
+                    live_until_iso=live_until,
+                ),
+            )
+            return
+
         if cid.startswith("SaldoAdminLive_"):
             if not verificar_permissao(inter.user.id):
                 return await inter.response.send_message(f"{negativo} Faltam permissões.", ephemeral=True)  # noqa: F403
@@ -1770,7 +1802,7 @@ class SaldoCommand(commands.Cog):
             if message_id in self._admin_live_tasks:
                 self._stop_admin_live(message_id)
                 await _v2_edit_response(inter, _render_admin_list(inter, filter_key=filter_key, page=page, live=False))
-                await _toast(inter, "⚫ LIVE desativado.")
+                await _toast(inter, f"{desligado} LIVE desativado.")
                 return
 
             self._admin_live_state[message_id] = {
@@ -1791,7 +1823,7 @@ class SaldoCommand(commands.Cog):
                 inter,
                 _render_admin_list(inter, filter_key=filter_key, page=page, live=True, live_until_iso=live_until),
             )
-            await _toast(inter, "🟢 LIVE ativado! A lista será atualizada automaticamente.")
+            await _toast(inter, f"{ligado} LIVE ativado! A lista sera atualizada automaticamente.")
             return
 
         # =================
