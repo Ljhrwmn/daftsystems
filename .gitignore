@@ -5,3 +5,4 @@ Database/**/*.json
 __pycache__/
 .venv/
 api/node_modules/
+api/databases/

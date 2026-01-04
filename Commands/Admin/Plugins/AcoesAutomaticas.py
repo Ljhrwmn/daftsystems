@@ -1,5 +1,7 @@
 import disnake
 import json
+import aiohttp
+import io
 from disnake.ext import commands
 from disnake import *
 from disnake import ui
@@ -116,6 +118,380 @@ def _format_emoji(emoji: str) -> str:
     emoji = (emoji or "").strip()
     return f"{negativo} `Nao definido`" if not emoji else emoji  # noqa: F403
 
+def _ensure_mensagens(db: dict) -> dict:
+    mensagens = db.get("mensagens")
+    if not isinstance(mensagens, dict):
+        mensagens = {}
+    mensagens.setdefault("sistema", False)
+    mensagens.setdefault("canal", [])
+    mensagens.setdefault("delay", "")
+    mensagens.setdefault("content", "")
+    mensagens.setdefault("tipo", "simple")
+    mensagens.setdefault(
+        "embed",
+        {
+            "title": "",
+            "description": "",
+            "color": "",
+            "thumbnail": "",
+            "image": "",
+            "footer": "",
+        },
+    )
+    mensagens.setdefault(
+        "container",
+        {
+            "header": "",
+            "body": "",
+            "footer": "",
+        },
+    )
+    mensagens.setdefault("por_canal", {})
+    mensagens.setdefault("botao_label", "Mensagem do sistema")
+
+    button = mensagens.get("button")
+    if not isinstance(button, dict):
+        button = {}
+    button.setdefault("mode", "disabled")
+    button.setdefault("label", mensagens.get("botao_label") or "Mensagem do sistema")
+    button.setdefault("style", "secondary")
+    response = button.get("response")
+    if not isinstance(response, dict):
+        response = {}
+    response.setdefault("type", "texto")
+    response.setdefault("content", "")
+    response.setdefault("url", "")
+    button["response"] = response
+    mensagens["button"] = button
+    mensagens["botao_label"] = button.get("label") or "Mensagem do sistema"
+    mensagens.setdefault("lastMSG", {})
+    db["mensagens"] = mensagens
+    return mensagens
+
+
+def _format_mensagem_tipo(value: str) -> str:
+    text = str(value or "").strip().lower()
+    if text == "embed":
+        return "Embed"
+    if text == "container":
+        return "Container"
+    return "Simples"
+
+
+def _format_button_mode(value: str) -> str:
+    text = str(value or "").strip().lower()
+    if text == "none":
+        return "Nenhum"
+    if text == "interactive":
+        return "Interativo"
+    return "Desativado"
+
+
+def _format_button_response(value: dict) -> str:
+    if not isinstance(value, dict):
+        return "`Nao definido`"
+    resp_type = _normalize_response_type(value.get("type") or "texto")
+    content = str(value.get("content") or "").strip()
+    url = str(value.get("url") or "").strip()
+    if resp_type in ("audio", "musica", "video", "imagem"):
+        if url:
+            return f"`{resp_type}` + url"
+        return f"`{resp_type}`"
+    if content:
+        return "`texto`"
+    return "`Nao definido`"
+
+
+def _format_button_style(value: str) -> str:
+    text = str(value or "").strip().lower()
+    if text == "primary":
+        return "Primario"
+    if text == "success":
+        return "Sucesso"
+    if text == "danger":
+        return "Perigo"
+    return "Secundario"
+
+
+def _normalize_button_mode(value: str) -> str:
+    text = str(value or "").strip().lower()
+    if text in ("none", "disabled", "interactive"):
+        return text
+    return "disabled"
+
+
+def _normalize_button_style(value: str) -> str:
+    text = str(value or "").strip().lower()
+    if text in ("primary", "secondary", "success", "danger"):
+        return text
+    return "secondary"
+
+
+def _normalize_response_type(value: str) -> str:
+    text = str(value or "").strip().lower()
+    if text in ("texto", "audio", "musica", "video", "imagem", "image"):
+        return "imagem" if text == "image" else text
+    return "texto"
+
+
+MEDIA_EXTENSIONS = {
+    "imagem": {".png", ".jpg", ".jpeg", ".gif", ".webp"},
+    "audio": {".mp3", ".wav", ".ogg", ".m4a", ".flac", ".aac"},
+    "musica": {".mp3", ".wav", ".ogg", ".m4a", ".flac", ".aac"},
+    "video": {".mp4", ".webm", ".mov", ".mkv"},
+}
+MAX_MEDIA_BYTES = 8 * 1024 * 1024
+DEFAULT_MEDIA_EXT = {
+    "imagem": ".png",
+    "audio": ".mp3",
+    "musica": ".mp3",
+    "video": ".mp4",
+}
+CONTENT_TYPE_EXT = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/gif": ".gif",
+    "image/webp": ".webp",
+    "audio/mpeg": ".mp3",
+    "audio/ogg": ".ogg",
+    "audio/wav": ".wav",
+    "audio/x-wav": ".wav",
+    "audio/mp4": ".m4a",
+    "audio/flac": ".flac",
+    "audio/aac": ".aac",
+    "video/mp4": ".mp4",
+    "video/webm": ".webm",
+    "video/quicktime": ".mov",
+    "video/x-matroska": ".mkv",
+}
+
+
+def _url_extension(url: str) -> str:
+    if not url:
+        return ""
+    base = url.split("?", 1)[0].split("#", 1)[0]
+    if "." not in base:
+        return ""
+    return "." + base.rsplit(".", 1)[1].lower()
+
+
+def _media_title(resp_type: str) -> str:
+    if resp_type == "imagem":
+        return "Imagem"
+    if resp_type == "audio":
+        return "Audio"
+    if resp_type == "musica":
+        return "Musica"
+    if resp_type == "video":
+        return "Video"
+    return "Midia"
+
+
+def _build_media_embed(resp_type: str, content: str, url: str) -> disnake.Embed:
+    title = _media_title(resp_type)
+    embed = disnake.Embed(title=title)
+    if content:
+        embed.description = content
+    if url:
+        embed.add_field(name="Link", value=f"[Abrir midia]({url})", inline=False)
+    return embed
+
+
+async def _download_media(url: str, max_bytes: int) -> Optional[tuple[bytes, str]]:
+    try:
+        timeout = aiohttp.ClientTimeout(total=12)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(url) as resp:
+                if resp.status != 200:
+                    return None
+                size = resp.headers.get("Content-Length")
+                if size and int(size) > max_bytes:
+                    return None
+                data = await resp.read()
+                if len(data) > max_bytes:
+                    return None
+                content_type = resp.headers.get("Content-Type", "")
+                return data, content_type
+    except Exception:
+        return None
+
+
+def _parse_channel_id(value: str) -> str:
+    text = (value or "").strip()
+    if text.startswith("<#") and text.endswith(">"):
+        text = text[2:-1]
+    if not text.isdigit():
+        return ""
+    return text
+
+
+def _parse_channel_ids(value: str) -> List[str]:
+    ids = []
+    for line in (value or "").splitlines():
+        channel_id = _parse_channel_id(line)
+        if channel_id:
+            ids.append(channel_id)
+    return ids
+
+
+def _merge_dicts(base, override):
+    if not isinstance(base, dict):
+        base = {}
+    if not isinstance(override, dict):
+        return base
+    merged = dict(base)
+    merged.update(override)
+    return merged
+
+
+def _ensure_por_canal_entry(mensagens: dict, channel_id: str) -> dict:
+    overrides = mensagens.get("por_canal")
+    if not isinstance(overrides, dict):
+        overrides = {}
+    entry = overrides.get(str(channel_id))
+    if isinstance(entry, str):
+        entry = {"content": entry}
+    elif not isinstance(entry, dict):
+        entry = {}
+    overrides[str(channel_id)] = entry
+    mensagens["por_canal"] = overrides
+    return entry
+
+
+def _remove_por_canal_entry(mensagens: dict, channel_id: str) -> None:
+    overrides = mensagens.get("por_canal")
+    if isinstance(overrides, dict):
+        overrides.pop(str(channel_id), None)
+    mensagens["por_canal"] = overrides if isinstance(overrides, dict) else {}
+
+
+def _dict_has_value(value: Any) -> bool:
+    if not isinstance(value, dict):
+        return False
+    for item in value.values():
+        if isinstance(item, str) and item.strip():
+            return True
+        if isinstance(item, (int, float)) and item:
+            return True
+    return False
+
+
+def _format_por_canal_list(inter: disnake.MessageInteraction, mensagens: dict, limit: int = 5) -> str:
+    overrides = mensagens.get("por_canal", {})
+    if not isinstance(overrides, dict) or not overrides:
+        return f"{negativo} `Nenhum canal configurado`"
+
+    lines = []
+    total = len(overrides)
+    for idx, (channel_id, override) in enumerate(overrides.items()):
+        if idx >= limit:
+            break
+        channel = None
+        if inter.guild:
+            try:
+                channel = inter.guild.get_channel(int(channel_id))
+            except Exception:
+                channel = None
+        channel_label = channel.mention if channel else f"`{channel_id}`"
+        tipo = mensagens.get("tipo", "simple")
+        button_cfg = mensagens.get("button", {})
+        content_override = False
+        embed_override = False
+        container_override = False
+
+        if isinstance(override, str):
+            content_override = bool(override.strip())
+        elif isinstance(override, dict):
+            if override.get("tipo"):
+                tipo = override.get("tipo")
+            if override.get("content"):
+                content_override = True
+            embed_override = _dict_has_value(override.get("embed"))
+            container_override = _dict_has_value(override.get("container"))
+            if isinstance(override.get("button"), dict):
+                button_cfg = _merge_dicts(button_cfg, override.get("button"))
+
+        tipo_text = _format_mensagem_tipo(tipo)
+        button_text = _format_button_mode(button_cfg.get("mode"))
+        flags = []
+        if content_override:
+            flags.append("msg")
+        if embed_override:
+            flags.append("embed")
+        if container_override:
+            flags.append("container")
+        flags_text = ", ".join(flags) if flags else "nenhum"
+        lines.append(f"{channel_label} | tipo: {tipo_text} | botao: {button_text} | ajustes: {flags_text}")
+
+    if total > limit:
+        lines.append(f"... e mais {total - limit}")
+    return "\n".join(lines)
+
+
+def _resolve_mensagem_override(mensagens: dict, channel_id: str) -> dict:
+    cfg = {"button": mensagens.get("button", {}), "content": mensagens.get("content", "")}
+    overrides = mensagens.get("por_canal", {})
+    channel_override = overrides.get(str(channel_id)) if isinstance(overrides, dict) else None
+    if isinstance(channel_override, dict) and "button" in channel_override:
+        override_button = channel_override.get("button")
+        if isinstance(override_button, dict):
+            merged = dict(cfg["button"] or {})
+            merged.update(override_button)
+            cfg["button"] = merged
+    if isinstance(channel_override, str):
+        cfg["content"] = channel_override
+    if isinstance(channel_override, dict) and "content" in channel_override:
+        cfg["content"] = channel_override.get("content", cfg["content"])
+    return cfg
+
+
+async def _handle_auto_mensagem_button(inter: disnake.MessageInteraction) -> None:
+    db = ObterDatabase()
+    mensagens = _ensure_mensagens(db)
+    custom_id = inter.component.custom_id or ""
+    channel_id = str(inter.channel.id) if inter.channel else ""
+    if ":" in custom_id:
+        channel_id = custom_id.split(":", 1)[1].strip() or channel_id
+
+    cfg = _resolve_mensagem_override(mensagens, channel_id)
+    button_cfg = cfg.get("button", mensagens.get("button", {}))
+    response_cfg = button_cfg.get("response", {}) if isinstance(button_cfg, dict) else {}
+
+    resp_type = _normalize_response_type(response_cfg.get("type") or "texto")
+    content = str(response_cfg.get("content") or "").strip()
+    url = str(response_cfg.get("url") or "").strip()
+
+    if resp_type in ("audio", "musica", "video", "imagem"):
+        if not url:
+            embed = _build_media_embed(resp_type, content, "")
+            await inter.response.send_message(content=f"{negativo} URL nao configurada.", embed=embed, ephemeral=True)
+            return
+        media = await _download_media(url, MAX_MEDIA_BYTES)
+        if not media:
+            embed = _build_media_embed(resp_type, content, url)
+            await inter.response.send_message(content=f"{negativo} Nao foi possivel carregar a midia.", embed=embed, ephemeral=True)
+            return
+        payload, content_type = media
+        ext = _url_extension(url)
+        if content_type:
+            ct = content_type.split(";", 1)[0].strip().lower()
+            ext = CONTENT_TYPE_EXT.get(ct, ext)
+        if ext not in MEDIA_EXTENSIONS.get(resp_type, set()):
+            ext = DEFAULT_MEDIA_EXT.get(resp_type, ".bin")
+        filename = f"resposta_{resp_type}{ext}"
+        file = disnake.File(fp=io.BytesIO(payload), filename=filename)
+        embed = _build_media_embed(resp_type, content, url)
+        if resp_type == "imagem":
+            embed.set_image(url=f"attachment://{filename}")
+        await inter.response.send_message(embed=embed, file=file, ephemeral=True)
+        return
+
+    if not content:
+        content = "Resposta nao configurada."
+
+    await inter.response.send_message(content=content, ephemeral=True)
+
+
 # modais para alterar
 class Modals():
     class AlterarLimpezaModal(disnake.ui.Modal):
@@ -151,7 +527,7 @@ class Modals():
             try:
                 delay = int(delay)
             except:
-                components = Panels.ObterPainelMensagens(inter)
+                components = Panels.ObterPainelLimpeza(inter)
                 await _v2_edit_original(inter, components)
                 await inter.followup.send(f"{negativo} Não foi possível transformar o delay em minutos.", ephemeral=True, delete_after=3)
                 return
@@ -179,8 +555,7 @@ class Modals():
     class AlterarMensagensModal(disnake.ui.Modal):
         def __init__(self):
             db = ObterDatabase()
-            mensagens = db["mensagens"]
-
+            mensagens = _ensure_mensagens(db)
             components = [
                 disnake.ui.TextInput(
                     label="IDs dos canais para mensagens (linha)",
@@ -188,7 +563,7 @@ class Modals():
                     custom_id="idscanais",
                     style=TextInputStyle.long,
                     required=False,
-                    value="\n".join(mensagens["canal"]) if mensagens["canal"] else ""
+                    value="\n".join(mensagens.get("canal", [])) if mensagens.get("canal") else ""
                 ),
                 disnake.ui.TextInput(
                     label="Delay das mensagens",
@@ -196,54 +571,797 @@ class Modals():
                     custom_id="delay",
                     style=TextInputStyle.short,
                     required=False,
-                    value=str(mensagens["delay"]) if mensagens["delay"] else ""
-                ),
-                disnake.ui.TextInput(
-                    label="Conteúdo da mensagem",
-                    placeholder="Conteúdo da mensagem automática",
-                    custom_id="content",
-                    style=TextInputStyle.long,
-                    required=False,
-                    value=mensagens["content"]
-                ),
-                disnake.ui.TextInput(
-                    label="Texto do botao",
-                    placeholder="Mensagem do sistema",
-                    custom_id="botao_label",
-                    style=TextInputStyle.short,
-                    required=False,
-                    value=mensagens.get("botao_label", "Mensagem do sistema"),
+                    value=str(mensagens.get("delay")) if mensagens.get("delay") else ""
                 ),
             ]
-            super().__init__(title="Configurar Mensagens Automáticas", components=components)
+            super().__init__(title="Configurar Mensagens", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
             await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
             canais = inter.text_values["idscanais"]
             delay = inter.text_values["delay"]
-            content = inter.text_values["content"]
-            botao_label = (inter.text_values["botao_label"] or "Mensagem do sistema").strip()
 
             try:
                 delay = int(delay) if delay else None
             except ValueError:
-                components = Panels.ObterPainelMensagens(inter)
+                components = Panels.ObterPainelMensagensConfig(inter)
                 await _v2_edit_original(inter, components)
                 await inter.followup.send(f"{negativo} Não foi possível transformar o delay em minutos.", ephemeral=True, delete_after=3)
                 return
 
-            canais = canais.split("\n") if canais else []
+            canais = [item.strip() for item in canais.splitlines()] if canais else []
+            canais = [item for item in canais if item]
 
             db = ObterDatabase()
-            db["mensagens"]["canal"] = canais
-            db["mensagens"]["delay"] = delay
-            db["mensagens"]["content"] = content
-            db["mensagens"]["botao_label"] = botao_label
+            mensagens = _ensure_mensagens(db)
+            mensagens["canal"] = canais
+            mensagens["delay"] = delay
 
             with open("Database/Server/acoesauto.json", "w") as f:
                 json.dump(db, f, indent=4)
 
-            components = Panels.ObterPainelMensagens(inter)
+            components = Panels.ObterPainelMensagensConfig(inter)
+            await _v2_edit_original(inter, components)
+
+    class AlterarMensagensConteudoModal(disnake.ui.Modal):
+        def __init__(self):
+            db = ObterDatabase()
+            mensagens = _ensure_mensagens(db)
+
+            components = [
+                disnake.ui.TextInput(
+                    label="Conteudo da mensagem",
+                    placeholder="Texto padrao para enviar",
+                    custom_id="content",
+                    style=TextInputStyle.long,
+                    required=False,
+                    value=mensagens.get("content", ""),
+                ),
+            ]
+            super().__init__(title="Configurar Conteudo", components=components)
+
+        async def callback(self, inter: disnake.ModalInteraction):
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            content = inter.text_values.get("content") or ""
+
+            db = ObterDatabase()
+            mensagens = _ensure_mensagens(db)
+            mensagens["content"] = content
+
+            with open("Database/Server/acoesauto.json", "w") as f:
+                json.dump(db, f, indent=4)
+
+            components = Panels.ObterPainelMensagensConfig(inter)
+            await _v2_edit_original(inter, components)
+
+    class AlterarMensagensEmbedModal(disnake.ui.Modal):
+        def __init__(self):
+            db = ObterDatabase()
+            mensagens = _ensure_mensagens(db)
+            embed_cfg = mensagens.get("embed", {})
+
+            components = [
+                disnake.ui.TextInput(
+                    label="Titulo do embed",
+                    placeholder="Opcional",
+                    custom_id="title",
+                    style=TextInputStyle.short,
+                    required=False,
+                    value=embed_cfg.get("title", ""),
+                ),
+                disnake.ui.TextInput(
+                    label="Descricao do embed",
+                    placeholder="Texto principal do embed",
+                    custom_id="description",
+                    style=TextInputStyle.long,
+                    required=False,
+                    value=embed_cfg.get("description", ""),
+                ),
+                disnake.ui.TextInput(
+                    label="Cor (hex)",
+                    placeholder="#00ffcc",
+                    custom_id="color",
+                    style=TextInputStyle.short,
+                    required=False,
+                    value=str(embed_cfg.get("color", "") or ""),
+                ),
+                disnake.ui.TextInput(
+                    label="Footer",
+                    placeholder="Opcional",
+                    custom_id="footer",
+                    style=TextInputStyle.short,
+                    required=False,
+                    value=embed_cfg.get("footer", ""),
+                ),
+                disnake.ui.TextInput(
+                    label="Imagem URL",
+                    placeholder="https://",
+                    custom_id="image",
+                    style=TextInputStyle.short,
+                    required=False,
+                    value=embed_cfg.get("image", ""),
+                ),
+            ]
+            super().__init__(title="Configurar Embed", components=components)
+
+        async def callback(self, inter: disnake.ModalInteraction):
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            title = inter.text_values.get("title") or ""
+            description = inter.text_values.get("description") or ""
+            color = inter.text_values.get("color") or ""
+            footer = inter.text_values.get("footer") or ""
+            image = inter.text_values.get("image") or ""
+
+            db = ObterDatabase()
+            mensagens = _ensure_mensagens(db)
+            mensagens["embed"] = {
+                "title": title,
+                "description": description,
+                "color": color,
+                "thumbnail": mensagens.get("embed", {}).get("thumbnail", ""),
+                "image": image,
+                "footer": footer,
+            }
+
+            with open("Database/Server/acoesauto.json", "w") as f:
+                json.dump(db, f, indent=4)
+
+            components = Panels.ObterPainelMensagensConfig(inter)
+            await _v2_edit_original(inter, components)
+
+    class AlterarMensagensContainerModal(disnake.ui.Modal):
+        def __init__(self):
+            db = ObterDatabase()
+            mensagens = _ensure_mensagens(db)
+            container_cfg = mensagens.get("container", {})
+
+            components = [
+                disnake.ui.TextInput(
+                    label="Titulo do container",
+                    placeholder="Opcional",
+                    custom_id="header",
+                    style=TextInputStyle.short,
+                    required=False,
+                    value=container_cfg.get("header", ""),
+                ),
+                disnake.ui.TextInput(
+                    label="Corpo do container",
+                    placeholder="Texto principal",
+                    custom_id="body",
+                    style=TextInputStyle.long,
+                    required=False,
+                    value=container_cfg.get("body", ""),
+                ),
+                disnake.ui.TextInput(
+                    label="Rodape do container",
+                    placeholder="Opcional",
+                    custom_id="footer",
+                    style=TextInputStyle.short,
+                    required=False,
+                    value=container_cfg.get("footer", ""),
+                ),
+            ]
+            super().__init__(title="Configurar Container", components=components)
+
+        async def callback(self, inter: disnake.ModalInteraction):
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            header = inter.text_values.get("header") or ""
+            body = inter.text_values.get("body") or ""
+            footer = inter.text_values.get("footer") or ""
+
+            db = ObterDatabase()
+            mensagens = _ensure_mensagens(db)
+            mensagens["container"] = {
+                "header": header,
+                "body": body,
+                "footer": footer,
+            }
+
+            with open("Database/Server/acoesauto.json", "w") as f:
+                json.dump(db, f, indent=4)
+
+            components = Panels.ObterPainelMensagensConfig(inter)
+            await _v2_edit_original(inter, components)
+
+    class AlterarMensagensBotaoModal(disnake.ui.Modal):
+        def __init__(self):
+            db = ObterDatabase()
+            mensagens = _ensure_mensagens(db)
+            button_cfg = mensagens.get("button", {})
+
+            components = [
+                disnake.ui.TextInput(
+                    label="Modo do botao",
+                    placeholder="none, disabled, interactive",
+                    custom_id="mode",
+                    style=TextInputStyle.short,
+                    required=False,
+                    value=str(button_cfg.get("mode", "disabled") or "disabled"),
+                ),
+                disnake.ui.TextInput(
+                    label="Texto do botao",
+                    placeholder="Mensagem do sistema",
+                    custom_id="label",
+                    style=TextInputStyle.short,
+                    required=False,
+                    value=button_cfg.get("label", "Mensagem do sistema"),
+                ),
+                disnake.ui.TextInput(
+                    label="Estilo do botao",
+                    placeholder="primary, secondary, success, danger",
+                    custom_id="style",
+                    style=TextInputStyle.short,
+                    required=False,
+                    value=str(button_cfg.get("style", "secondary") or "secondary"),
+                ),
+            ]
+            super().__init__(title="Configurar Botao", components=components)
+
+        async def callback(self, inter: disnake.ModalInteraction):
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            mode = _normalize_button_mode(inter.text_values.get("mode") or "disabled")
+            label = (inter.text_values.get("label") or "Mensagem do sistema").strip()
+            style = _normalize_button_style(inter.text_values.get("style") or "secondary")
+
+            db = ObterDatabase()
+            mensagens = _ensure_mensagens(db)
+            mensagens.setdefault("button", {})
+            mensagens["button"]["mode"] = mode
+            mensagens["button"]["label"] = label
+            mensagens["button"]["style"] = style
+            mensagens["botao_label"] = label
+
+            with open("Database/Server/acoesauto.json", "w") as f:
+                json.dump(db, f, indent=4)
+
+            components = Panels.ObterPainelMensagensBotao(inter)
+            await _v2_edit_original(inter, components)
+
+    class AlterarMensagensBotaoLabelModal(disnake.ui.Modal):
+        def __init__(self):
+            db = ObterDatabase()
+            mensagens = _ensure_mensagens(db)
+            button_cfg = mensagens.get("button", {})
+            label = button_cfg.get("label") or mensagens.get("botao_label", "Mensagem do sistema")
+
+            components = [
+                disnake.ui.TextInput(
+                    label="Texto do botao",
+                    placeholder="Mensagem do sistema",
+                    custom_id="label",
+                    style=TextInputStyle.short,
+                    required=False,
+                    value=label,
+                ),
+            ]
+            super().__init__(title="Texto do Botao", components=components)
+
+        async def callback(self, inter: disnake.ModalInteraction):
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            label = (inter.text_values.get("label") or "Mensagem do sistema").strip()
+
+            db = ObterDatabase()
+            mensagens = _ensure_mensagens(db)
+            mensagens.setdefault("button", {})
+            mensagens["button"]["label"] = label
+            mensagens["botao_label"] = label
+
+            with open("Database/Server/acoesauto.json", "w") as f:
+                json.dump(db, f, indent=4)
+
+            components = Panels.ObterPainelMensagensBotao(inter)
+            await _v2_edit_original(inter, components)
+
+    class AlterarMensagensBotaoRespostaModal(disnake.ui.Modal):
+        def __init__(self):
+            db = ObterDatabase()
+            mensagens = _ensure_mensagens(db)
+            button_cfg = mensagens.get("button", {})
+            response_cfg = button_cfg.get("response", {})
+
+            components = [
+                disnake.ui.TextInput(
+                    label="Tipo da resposta",
+                    placeholder="texto, imagem, audio, musica, video",
+                    custom_id="type",
+                    style=TextInputStyle.short,
+                    required=False,
+                    value=str(response_cfg.get("type", "texto") or "texto"),
+                ),
+                disnake.ui.TextInput(
+                    label="Conteudo da resposta",
+                    placeholder="Texto enviado no botao",
+                    custom_id="content",
+                    style=TextInputStyle.long,
+                    required=False,
+                    value=response_cfg.get("content", ""),
+                ),
+                disnake.ui.TextInput(
+                    label="URL da resposta",
+                    placeholder="https://",
+                    custom_id="url",
+                    style=TextInputStyle.short,
+                    required=False,
+                    value=response_cfg.get("url", ""),
+                ),
+            ]
+            super().__init__(title="Resposta do Botao", components=components)
+
+        async def callback(self, inter: disnake.ModalInteraction):
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            resp_type = _normalize_response_type(inter.text_values.get("type") or "texto")
+            content = inter.text_values.get("content") or ""
+            url = inter.text_values.get("url") or ""
+
+            db = ObterDatabase()
+            mensagens = _ensure_mensagens(db)
+            mensagens.setdefault("button", {})
+            mensagens["button"].setdefault("response", {})
+            mensagens["button"]["response"]["type"] = resp_type
+            mensagens["button"]["response"]["content"] = content
+            mensagens["button"]["response"]["url"] = url
+
+            with open("Database/Server/acoesauto.json", "w") as f:
+                json.dump(db, f, indent=4)
+
+            components = Panels.ObterPainelMensagensBotao(inter)
+            await _v2_edit_original(inter, components)
+
+    class AlterarMensagensPorCanalSimplesModal(disnake.ui.Modal):
+        def __init__(self):
+            components = [
+                disnake.ui.TextInput(
+                    label="Canal (ID ou mencao)",
+                    placeholder="Ex: 123456 ou #canal",
+                    custom_id="channel_id",
+                    style=TextInputStyle.short,
+                    required=True,
+                ),
+                disnake.ui.TextInput(
+                    label="Conteudo da mensagem",
+                    placeholder="Deixe vazio para remover o conteudo",
+                    custom_id="content",
+                    style=TextInputStyle.long,
+                    required=False,
+                ),
+            ]
+            super().__init__(title="Mensagem simples por canal", components=components)
+
+        async def callback(self, inter: disnake.ModalInteraction):
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            raw_channel = inter.text_values.get("channel_id") or ""
+            channel_id = _parse_channel_id(raw_channel)
+            channel = None
+            if channel_id and inter.guild:
+                channel = inter.guild.get_channel(int(channel_id))
+            if not channel:
+                components = Panels.ObterPainelMensagensPorCanal(inter)
+                await _v2_edit_original(inter, components)
+                await inter.followup.send(f"{negativo} Canal invalido.", ephemeral=True, delete_after=3)
+                return
+
+            content = inter.text_values.get("content") or ""
+            db = ObterDatabase()
+            mensagens = _ensure_mensagens(db)
+            entry = _ensure_por_canal_entry(mensagens, channel_id)
+            entry["tipo"] = "simple"
+            if content.strip():
+                entry["content"] = content
+            else:
+                entry.pop("content", None)
+
+            with open("Database/Server/acoesauto.json", "w") as f:
+                json.dump(db, f, indent=4)
+
+            components = Panels.ObterPainelMensagensPorCanal(inter)
+            await _v2_edit_original(inter, components)
+
+    class AlterarMensagensPorCanalEmbedModal(disnake.ui.Modal):
+        def __init__(self):
+            components = [
+                disnake.ui.TextInput(
+                    label="Canal (ID ou mencao)",
+                    placeholder="Ex: 123456 ou #canal",
+                    custom_id="channel_id",
+                    style=TextInputStyle.short,
+                    required=True,
+                ),
+                disnake.ui.TextInput(
+                    label="Titulo do embed",
+                    placeholder="Opcional",
+                    custom_id="title",
+                    style=TextInputStyle.short,
+                    required=False,
+                ),
+                disnake.ui.TextInput(
+                    label="Descricao do embed",
+                    placeholder="Texto principal",
+                    custom_id="description",
+                    style=TextInputStyle.long,
+                    required=False,
+                ),
+                disnake.ui.TextInput(
+                    label="Cor (hex)",
+                    placeholder="#00ffcc",
+                    custom_id="color",
+                    style=TextInputStyle.short,
+                    required=False,
+                ),
+                disnake.ui.TextInput(
+                    label="Imagem URL",
+                    placeholder="https://",
+                    custom_id="image",
+                    style=TextInputStyle.short,
+                    required=False,
+                ),
+            ]
+            super().__init__(title="Mensagem embed por canal", components=components)
+
+        async def callback(self, inter: disnake.ModalInteraction):
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            raw_channel = inter.text_values.get("channel_id") or ""
+            channel_id = _parse_channel_id(raw_channel)
+            channel = None
+            if channel_id and inter.guild:
+                channel = inter.guild.get_channel(int(channel_id))
+            if not channel:
+                components = Panels.ObterPainelMensagensPorCanal(inter)
+                await _v2_edit_original(inter, components)
+                await inter.followup.send(f"{negativo} Canal invalido.", ephemeral=True, delete_after=3)
+                return
+
+            title = inter.text_values.get("title") or ""
+            description = inter.text_values.get("description") or ""
+            color = inter.text_values.get("color") or ""
+            image = inter.text_values.get("image") or ""
+
+            db = ObterDatabase()
+            mensagens = _ensure_mensagens(db)
+            entry = _ensure_por_canal_entry(mensagens, channel_id)
+            entry["tipo"] = "embed"
+            embed_override = entry.get("embed", {})
+            if not isinstance(embed_override, dict):
+                embed_override = {}
+            if title.strip():
+                embed_override["title"] = title
+            if description.strip():
+                embed_override["description"] = description
+            if color.strip():
+                embed_override["color"] = color
+            if image.strip():
+                embed_override["image"] = image
+            if embed_override:
+                entry["embed"] = embed_override
+
+            with open("Database/Server/acoesauto.json", "w") as f:
+                json.dump(db, f, indent=4)
+
+            components = Panels.ObterPainelMensagensPorCanal(inter)
+            await _v2_edit_original(inter, components)
+
+    class AlterarMensagensPorCanalContainerModal(disnake.ui.Modal):
+        def __init__(self):
+            components = [
+                disnake.ui.TextInput(
+                    label="Canal (ID ou mencao)",
+                    placeholder="Ex: 123456 ou #canal",
+                    custom_id="channel_id",
+                    style=TextInputStyle.short,
+                    required=True,
+                ),
+                disnake.ui.TextInput(
+                    label="Titulo do container",
+                    placeholder="Opcional",
+                    custom_id="header",
+                    style=TextInputStyle.short,
+                    required=False,
+                ),
+                disnake.ui.TextInput(
+                    label="Corpo do container",
+                    placeholder="Texto principal",
+                    custom_id="body",
+                    style=TextInputStyle.long,
+                    required=False,
+                ),
+                disnake.ui.TextInput(
+                    label="Rodape do container",
+                    placeholder="Opcional",
+                    custom_id="footer",
+                    style=TextInputStyle.short,
+                    required=False,
+                ),
+            ]
+            super().__init__(title="Mensagem container por canal", components=components)
+
+        async def callback(self, inter: disnake.ModalInteraction):
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            raw_channel = inter.text_values.get("channel_id") or ""
+            channel_id = _parse_channel_id(raw_channel)
+            channel = None
+            if channel_id and inter.guild:
+                channel = inter.guild.get_channel(int(channel_id))
+            if not channel:
+                components = Panels.ObterPainelMensagensPorCanal(inter)
+                await _v2_edit_original(inter, components)
+                await inter.followup.send(f"{negativo} Canal invalido.", ephemeral=True, delete_after=3)
+                return
+
+            header = inter.text_values.get("header") or ""
+            body = inter.text_values.get("body") or ""
+            footer = inter.text_values.get("footer") or ""
+
+            db = ObterDatabase()
+            mensagens = _ensure_mensagens(db)
+            entry = _ensure_por_canal_entry(mensagens, channel_id)
+            entry["tipo"] = "container"
+            container_override = entry.get("container", {})
+            if not isinstance(container_override, dict):
+                container_override = {}
+            if header.strip():
+                container_override["header"] = header
+            if body.strip():
+                container_override["body"] = body
+            if footer.strip():
+                container_override["footer"] = footer
+            if container_override:
+                entry["container"] = container_override
+
+            with open("Database/Server/acoesauto.json", "w") as f:
+                json.dump(db, f, indent=4)
+
+            components = Panels.ObterPainelMensagensPorCanal(inter)
+            await _v2_edit_original(inter, components)
+
+    class AlterarMensagensPorCanalBotaoModal(disnake.ui.Modal):
+        def __init__(self):
+            components = [
+                disnake.ui.TextInput(
+                    label="Canal (ID ou mencao)",
+                    placeholder="Ex: 123456 ou #canal",
+                    custom_id="channel_id",
+                    style=TextInputStyle.short,
+                    required=True,
+                ),
+                disnake.ui.TextInput(
+                    label="Modo do botao",
+                    placeholder="none, disabled, interactive",
+                    custom_id="mode",
+                    style=TextInputStyle.short,
+                    required=False,
+                ),
+                disnake.ui.TextInput(
+                    label="Texto do botao",
+                    placeholder="Mensagem do sistema",
+                    custom_id="label",
+                    style=TextInputStyle.short,
+                    required=False,
+                ),
+                disnake.ui.TextInput(
+                    label="Estilo do botao",
+                    placeholder="primary, secondary, success, danger",
+                    custom_id="style",
+                    style=TextInputStyle.short,
+                    required=False,
+                ),
+            ]
+            super().__init__(title="Botao por canal", components=components)
+
+        async def callback(self, inter: disnake.ModalInteraction):
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            raw_channel = inter.text_values.get("channel_id") or ""
+            channel_id = _parse_channel_id(raw_channel)
+            channel = None
+            if channel_id and inter.guild:
+                channel = inter.guild.get_channel(int(channel_id))
+            if not channel:
+                components = Panels.ObterPainelMensagensPorCanal(inter)
+                await _v2_edit_original(inter, components)
+                await inter.followup.send(f"{negativo} Canal invalido.", ephemeral=True, delete_after=3)
+                return
+
+            mode = inter.text_values.get("mode") or ""
+            label = (inter.text_values.get("label") or "").strip()
+            style = inter.text_values.get("style") or ""
+
+            db = ObterDatabase()
+            mensagens = _ensure_mensagens(db)
+            entry = _ensure_por_canal_entry(mensagens, channel_id)
+            entry.setdefault("button", {})
+            if mode.strip():
+                entry["button"]["mode"] = _normalize_button_mode(mode)
+            if label:
+                entry["button"]["label"] = label
+            if style.strip():
+                entry["button"]["style"] = _normalize_button_style(style)
+
+            with open("Database/Server/acoesauto.json", "w") as f:
+                json.dump(db, f, indent=4)
+
+            components = Panels.ObterPainelMensagensPorCanal(inter)
+            await _v2_edit_original(inter, components)
+
+    class AlterarMensagensPorCanalRespostaModal(disnake.ui.Modal):
+        def __init__(self):
+            components = [
+                disnake.ui.TextInput(
+                    label="Canal (ID ou mencao)",
+                    placeholder="Ex: 123456 ou #canal",
+                    custom_id="channel_id",
+                    style=TextInputStyle.short,
+                    required=True,
+                ),
+                disnake.ui.TextInput(
+                    label="Tipo da resposta",
+                    placeholder="texto, imagem, audio, musica, video",
+                    custom_id="type",
+                    style=TextInputStyle.short,
+                    required=False,
+                ),
+                disnake.ui.TextInput(
+                    label="Conteudo da resposta",
+                    placeholder="Texto enviado no botao",
+                    custom_id="content",
+                    style=TextInputStyle.long,
+                    required=False,
+                ),
+                disnake.ui.TextInput(
+                    label="URL da resposta",
+                    placeholder="https://",
+                    custom_id="url",
+                    style=TextInputStyle.short,
+                    required=False,
+                ),
+            ]
+            super().__init__(title="Resposta por canal", components=components)
+
+        async def callback(self, inter: disnake.ModalInteraction):
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            raw_channel = inter.text_values.get("channel_id") or ""
+            channel_id = _parse_channel_id(raw_channel)
+            channel = None
+            if channel_id and inter.guild:
+                channel = inter.guild.get_channel(int(channel_id))
+            if not channel:
+                components = Panels.ObterPainelMensagensPorCanal(inter)
+                await _v2_edit_original(inter, components)
+                await inter.followup.send(f"{negativo} Canal invalido.", ephemeral=True, delete_after=3)
+                return
+
+            resp_type = inter.text_values.get("type") or ""
+            content = inter.text_values.get("content") or ""
+            url = inter.text_values.get("url") or ""
+
+            db = ObterDatabase()
+            mensagens = _ensure_mensagens(db)
+            entry = _ensure_por_canal_entry(mensagens, channel_id)
+            entry.setdefault("button", {})
+            entry["button"].setdefault("response", {})
+            if resp_type.strip():
+                entry["button"]["response"]["type"] = _normalize_response_type(resp_type)
+            if content.strip():
+                entry["button"]["response"]["content"] = content
+            if url.strip():
+                entry["button"]["response"]["url"] = url
+
+            with open("Database/Server/acoesauto.json", "w") as f:
+                json.dump(db, f, indent=4)
+
+            components = Panels.ObterPainelMensagensPorCanal(inter)
+            await _v2_edit_original(inter, components)
+
+    class AlterarMensagensPorCanalRemoverModal(disnake.ui.Modal):
+        def __init__(self):
+            components = [
+                disnake.ui.TextInput(
+                    label="Canais para remover (um por linha)",
+                    placeholder="Ex: 123456 ou #canal",
+                    custom_id="channels",
+                    style=TextInputStyle.long,
+                    required=True,
+                ),
+            ]
+            super().__init__(title="Remover overrides por canal", components=components)
+
+        async def callback(self, inter: disnake.ModalInteraction):
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            raw = inter.text_values.get("channels") or ""
+            channel_ids = _parse_channel_ids(raw)
+            if not channel_ids:
+                components = Panels.ObterPainelMensagensPorCanal(inter)
+                await _v2_edit_original(inter, components)
+                await inter.followup.send(f"{negativo} Nenhum canal valido.", ephemeral=True, delete_after=3)
+                return
+
+            db = ObterDatabase()
+            mensagens = _ensure_mensagens(db)
+            for channel_id in channel_ids:
+                _remove_por_canal_entry(mensagens, channel_id)
+
+            with open("Database/Server/acoesauto.json", "w") as f:
+                json.dump(db, f, indent=4)
+
+            components = Panels.ObterPainelMensagensPorCanal(inter)
+            await _v2_edit_original(inter, components)
+
+    class AlterarMensagensPorCanalLimparModal(disnake.ui.Modal):
+        def __init__(self):
+            components = [
+                disnake.ui.TextInput(
+                    label="Confirmacao",
+                    placeholder="Digite CONFIRMAR para limpar tudo",
+                    custom_id="confirm",
+                    style=TextInputStyle.short,
+                    required=True,
+                ),
+            ]
+            super().__init__(title="Limpar overrides por canal", components=components)
+
+        async def callback(self, inter: disnake.ModalInteraction):
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            confirm = (inter.text_values.get("confirm") or "").strip().upper()
+            if confirm != "CONFIRMAR":
+                components = Panels.ObterPainelMensagensPorCanal(inter)
+                await _v2_edit_original(inter, components)
+                await inter.followup.send(f"{negativo} Confirmacao incorreta.", ephemeral=True, delete_after=3)
+                return
+
+            db = ObterDatabase()
+            mensagens = _ensure_mensagens(db)
+            mensagens["por_canal"] = {}
+
+            with open("Database/Server/acoesauto.json", "w") as f:
+                json.dump(db, f, indent=4)
+
+            components = Panels.ObterPainelMensagensPorCanal(inter)
+            await _v2_edit_original(inter, components)
+
+    class AlterarMensagensPorCanalModal(disnake.ui.Modal):
+        def __init__(self):
+            db = ObterDatabase()
+            mensagens = _ensure_mensagens(db)
+            por_canal = mensagens.get("por_canal", {})
+            linhas = []
+            if isinstance(por_canal, dict):
+                for channel_id, content in por_canal.items():
+                    linhas.append(f"{channel_id} | {content}")
+            value = "\n".join(linhas)
+
+            components = [
+                disnake.ui.TextInput(
+                    label="Mensagens por canal",
+                    placeholder="channel_id | conteudo",
+                    custom_id="por_canal",
+                    style=TextInputStyle.long,
+                    required=False,
+                    value=value,
+                ),
+            ]
+            super().__init__(title="Mensagens por Canal", components=components)
+
+        async def callback(self, inter: disnake.ModalInteraction):
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            raw = inter.text_values.get("por_canal") or ""
+            overrides = {}
+            for line in raw.splitlines():
+                if not line.strip():
+                    continue
+                if "|" not in line:
+                    continue
+                channel_id, content = line.split("|", 1)
+                channel_id = channel_id.strip()
+                content = content.strip()
+                if not channel_id:
+                    continue
+                overrides[channel_id] = content
+
+            db = ObterDatabase()
+            mensagens = _ensure_mensagens(db)
+            mensagens["por_canal"] = overrides
+
+            with open("Database/Server/acoesauto.json", "w") as f:
+                json.dump(db, f, indent=4)
+
+            components = Panels.ObterPainelMensagensConfig(inter)
             await _v2_edit_original(inter, components)
 
     class AlterarFechamentoModal(disnake.ui.Modal):
@@ -471,6 +1589,7 @@ def ObterDatabase():
     if not isinstance(db, dict):
         db = {}
     _ensure_fechamento(db)
+    _ensure_mensagens(db)
     return db
 
 
@@ -634,17 +1753,26 @@ class Panels():
     @staticmethod
     def ObterPainelMensagens(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
         db = ObterDatabase()
-        mensagens = db.get("mensagens", {})
-        sistema = bool(mensagens.get("sistema")) if isinstance(mensagens, dict) else False
-        canais = mensagens.get("canal", []) if isinstance(mensagens, dict) else []
-        delay = mensagens.get("delay") if isinstance(mensagens, dict) else None
-        content = mensagens.get("content", "") if isinstance(mensagens, dict) else ""
-        botao_label = mensagens.get("botao_label", "Mensagem do sistema") if isinstance(mensagens, dict) else "Mensagem do sistema"
+        mensagens = _ensure_mensagens(db)
+        sistema = bool(mensagens.get("sistema"))
+        canais = mensagens.get("canal", [])
+        delay = mensagens.get("delay")
+        content = mensagens.get("content", "")
+        tipo = mensagens.get("tipo", "simple")
+        button_cfg = mensagens.get("button", {})
+        button_mode = button_cfg.get("mode", "disabled")
+        botao_label = button_cfg.get("label") or mensagens.get("botao_label", "Mensagem do sistema")
+        button_response = button_cfg.get("response", {})
+        por_canal = mensagens.get("por_canal", {})
+        por_canal_total = len(por_canal) if isinstance(por_canal, dict) else 0
 
         status = _status_text(sistema)
         delay_text = _format_delay(delay)
         canais_text = _format_channels(inter, canais)
         content_text = _format_content(content)
+        tipo_text = _format_mensagem_tipo(tipo)
+        button_text = _format_button_mode(button_mode)
+        response_text = _format_button_response(button_response)
 
         button_label = "Desabilitar" if sistema else "Habilitar"
         button_style = disnake.ButtonStyle.danger if sistema else disnake.ButtonStyle.success
@@ -655,8 +1783,11 @@ class Panels():
             f"{bot} **Sistema:** {status}\n"  # noqa: F403
             f"{clock} **Delay:** {delay_text}\n"  # noqa: F403
             f"{canal} **Canais:**\n{canais_text}\n"  # noqa: F403
+            f"{mensagem} **Tipo:** `{tipo_text}`\n"  # noqa: F403
             f"{mensagem} **Conteudo:**\n{content_text}\n"  # noqa: F403
-            f"{fields} **Botao:** `{botao_label}`"  # noqa: F403
+            f"{fields} **Botao:** `{button_text}` | `{botao_label}`\n"  # noqa: F403
+            f"{fields} **Resposta:** {response_text}\n"  # noqa: F403
+            f"{canal} **Por canal:** `{por_canal_total}`"  # noqa: F403
         )
 
         return [
@@ -669,8 +1800,183 @@ class Panels():
                 ui.Separator(),
                 ui.ActionRow(
                     ui.Button(label=button_label, style=button_style, emoji=bot, custom_id="AtivarDesativarSistemaAcoesAuto_mensagens"),
-                    ui.Button(label="Configurar", style=disnake.ButtonStyle.primary, emoji=editar, custom_id="ConfigurarSistemaMensagens"),
+                    ui.Button(label="Personalizar", style=disnake.ButtonStyle.primary, emoji=editar, custom_id="ConfigurarSistemaMensagens"),
                     ui.Button(label="Voltar", emoji=voltar, custom_id="GerenciarAcoesAutomaticas", style=disnake.ButtonStyle.secondary),
+                ),
+            )
+        ]
+
+    @staticmethod
+    def ObterPainelMensagensTipo(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
+        db = ObterDatabase()
+        mensagens = _ensure_mensagens(db)
+        tipo_text = _format_mensagem_tipo(mensagens.get("tipo", "simple"))
+
+        header = "**Mensagens**\n-# Escolha o tipo"
+        details = f"{mensagem} **Tipo atual:** `{tipo_text}`"  # noqa: F403
+        notes = "-# Selecione o tipo para liberar a personalizacao."
+
+        return [
+            ui.Container(
+                _section_with_thumb(header, inter),
+                ui.Separator(),
+                ui.TextDisplay(details),
+                ui.Separator(),
+                ui.TextDisplay(notes),
+                ui.Separator(),
+                ui.ActionRow(
+                    ui.Button(label="Mensagem normal", style=disnake.ButtonStyle.success, emoji=mensagem, custom_id="MensagensTipo_simple"),  # noqa: F403
+                    ui.Button(label="Mensagem embed", style=disnake.ButtonStyle.success, emoji=embedE, custom_id="MensagensTipo_embed"),  # noqa: F403
+                    ui.Button(label="Mensagem container", style=disnake.ButtonStyle.success, emoji=preview, custom_id="MensagensTipo_container"),  # noqa: F403
+                ),
+                ui.ActionRow(
+                    ui.Button(label="Voltar", emoji=voltar, custom_id="AcessarMensagensAcoesAuto", style=disnake.ButtonStyle.secondary),  # noqa: F403
+                ),
+            )
+        ]
+
+    @staticmethod
+    def ObterPainelMensagensConfig(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
+        db = ObterDatabase()
+        mensagens = _ensure_mensagens(db)
+        tipo_raw = str(mensagens.get("tipo") or "simple").strip().lower()
+        if tipo_raw not in ("simple", "embed", "container"):
+            tipo_raw = "simple"
+        tipo_text = _format_mensagem_tipo(tipo_raw)
+        button_cfg = mensagens.get("button", {})
+        button_mode = _format_button_mode(button_cfg.get("mode"))
+        button_label = button_cfg.get("label") or mensagens.get("botao_label", "Mensagem do sistema")
+        response_text = _format_button_response(button_cfg.get("response", {}))
+        button_mode_raw = str(button_cfg.get("mode") or "disabled").strip().lower()
+        response_disabled = button_mode_raw != "interactive"
+        por_canal = mensagens.get("por_canal", {})
+        por_canal_total = len(por_canal) if isinstance(por_canal, dict) else 0
+
+        header = f"**Mensagens**\n-# Personalizacao {tipo_text}"
+        details = (
+            f"{mensagem} **Tipo:** `{tipo_text}`\n"  # noqa: F403
+            f"{fields} **Botao:** `{button_mode}` | `{button_label}`\n"  # noqa: F403
+            f"{fields} **Resposta:** {response_text}\n"  # noqa: F403
+            f"{canal} **Por canal:** `{por_canal_total}`"  # noqa: F403
+        )
+        notes = "-# Use os botoes abaixo para configurar conteudo, botao e overrides."
+
+        config_buttons = [
+            ui.Button(label="Basico", style=disnake.ButtonStyle.primary, emoji=config2, custom_id="MensagensBasico"),  # noqa: F403
+        ]
+        if tipo_raw == "embed":
+            config_buttons.append(
+                ui.Button(label="Embed", style=disnake.ButtonStyle.primary, emoji=embedE, custom_id="MensagensEmbed")  # noqa: F403
+            )
+        elif tipo_raw == "container":
+            config_buttons.append(
+                ui.Button(label="Container", style=disnake.ButtonStyle.primary, emoji=preview, custom_id="MensagensContainer")  # noqa: F403
+            )
+        else:
+            config_buttons.append(
+                ui.Button(label="Conteudo", style=disnake.ButtonStyle.primary, emoji=mensagem, custom_id="MensagensConteudo")  # noqa: F403
+            )
+
+        return [
+            ui.Container(
+                _section_with_thumb(header, inter),
+                ui.Separator(),
+                ui.TextDisplay(details),
+                ui.Separator(),
+                ui.TextDisplay(notes),
+                ui.Separator(),
+                ui.ActionRow(*config_buttons),
+                ui.ActionRow(
+                    ui.Button(label="Botao", style=disnake.ButtonStyle.secondary, emoji=fields, custom_id="MensagensBotao"),  # noqa: F403
+                    ui.Button(label="Por canal", style=disnake.ButtonStyle.secondary, emoji=canal, custom_id="MensagensPorCanal"),  # noqa: F403
+                ),
+                ui.ActionRow(
+                    ui.Button(label="Trocar tipo", style=disnake.ButtonStyle.secondary, emoji=config2, custom_id="MensagensEscolherTipo"),  # noqa: F403
+                    ui.Button(label="Voltar", emoji=voltar, custom_id="AcessarMensagensAcoesAuto", style=disnake.ButtonStyle.secondary),  # noqa: F403
+                ),
+            )
+        ]
+
+    @staticmethod
+    def ObterPainelMensagensBotao(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
+        db = ObterDatabase()
+        mensagens = _ensure_mensagens(db)
+        button_cfg = mensagens.get("button", {})
+        mode = _normalize_button_mode(button_cfg.get("mode"))
+        label = button_cfg.get("label") or mensagens.get("botao_label", "Mensagem do sistema")
+        style = _normalize_button_style(button_cfg.get("style"))
+        response_text = _format_button_response(button_cfg.get("response", {}))
+        response_disabled = mode != "interactive"
+
+        header = "**Mensagens**\n-# Configuracao do botao"
+        details = (
+            f"{fields} **Modo:** `{_format_button_mode(mode)}`\n"  # noqa: F403
+            f"{fields} **Texto:** `{label}`\n"  # noqa: F403
+            f"{fields} **Estilo:** `{_format_button_style(style)}`\n"  # noqa: F403
+            f"{bot} **Resposta:** {response_text}"  # noqa: F403
+        )
+        notes = "-# Modo interativo libera resposta. Modo none remove o botao."
+
+        return [
+            ui.Container(
+                _section_with_thumb(header, inter),
+                ui.Separator(),
+                ui.TextDisplay(details),
+                ui.Separator(),
+                ui.TextDisplay(notes),
+                ui.Separator(),
+                ui.ActionRow(
+                    ui.Button(label="Sem botao", style=disnake.ButtonStyle.danger, emoji=apagar, custom_id="MensagensBotaoModo_none"),  # noqa: F403
+                    ui.Button(label="Botao desativado", style=disnake.ButtonStyle.secondary, emoji=negativo, custom_id="MensagensBotaoModo_disabled"),  # noqa: F403
+                    ui.Button(label="Botao interativo", style=disnake.ButtonStyle.success, emoji=positivo, custom_id="MensagensBotaoModo_interactive"),  # noqa: F403
+                ),
+                ui.ActionRow(
+                    ui.Button(label="Texto do botao", style=disnake.ButtonStyle.primary, emoji=mensagem, custom_id="MensagensBotaoLabel"),  # noqa: F403
+                    ui.Button(label="Primario", style=disnake.ButtonStyle.secondary, emoji=config2, custom_id="MensagensBotaoStyle_primary"),  # noqa: F403
+                    ui.Button(label="Secundario", style=disnake.ButtonStyle.secondary, emoji=config2, custom_id="MensagensBotaoStyle_secondary"),  # noqa: F403
+                    ui.Button(label="Sucesso", style=disnake.ButtonStyle.secondary, emoji=config2, custom_id="MensagensBotaoStyle_success"),  # noqa: F403
+                    ui.Button(label="Perigo", style=disnake.ButtonStyle.secondary, emoji=config2, custom_id="MensagensBotaoStyle_danger"),  # noqa: F403
+                ),
+                ui.ActionRow(
+                    ui.Button(label="Resposta do botao", style=disnake.ButtonStyle.primary, emoji=bot, custom_id="MensagensBotaoResposta", disabled=response_disabled),  # noqa: F403
+                    ui.Button(label="Voltar", emoji=voltar, custom_id="MensagensConfigVoltar", style=disnake.ButtonStyle.secondary),  # noqa: F403
+                ),
+            )
+        ]
+
+    @staticmethod
+    def ObterPainelMensagensPorCanal(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
+        db = ObterDatabase()
+        mensagens = _ensure_mensagens(db)
+        por_canal = mensagens.get("por_canal", {})
+        total = len(por_canal) if isinstance(por_canal, dict) else 0
+        lista = _format_por_canal_list(inter, mensagens)
+
+        header = "**Mensagens**\n-# Configuracao por canal"
+        details = f"{canal} **Overrides ativos:** `{total}`\n{lista}"  # noqa: F403
+        notes = "-# Resposta so funciona se o botao estiver interativo no canal."
+
+        return [
+            ui.Container(
+                _section_with_thumb(header, inter),
+                ui.Separator(),
+                ui.TextDisplay(details),
+                ui.Separator(),
+                ui.TextDisplay(notes),
+                ui.Separator(),
+                ui.ActionRow(
+                    ui.Button(label="Mensagem simples", style=disnake.ButtonStyle.primary, emoji=mensagem, custom_id="MensagensPorCanalSimples"),  # noqa: F403
+                    ui.Button(label="Mensagem embed", style=disnake.ButtonStyle.primary, emoji=embedE, custom_id="MensagensPorCanalEmbed"),  # noqa: F403
+                    ui.Button(label="Mensagem container", style=disnake.ButtonStyle.primary, emoji=preview, custom_id="MensagensPorCanalContainer"),  # noqa: F403
+                ),
+                ui.ActionRow(
+                    ui.Button(label="Botao do canal", style=disnake.ButtonStyle.secondary, emoji=fields, custom_id="MensagensPorCanalBotao"),  # noqa: F403
+                    ui.Button(label="Resposta do botao", style=disnake.ButtonStyle.secondary, emoji=bot, custom_id="MensagensPorCanalResposta"),  # noqa: F403
+                    ui.Button(label="Remover canal", style=disnake.ButtonStyle.danger, emoji=apagar, custom_id="MensagensPorCanalRemover"),  # noqa: F403
+                ),
+                ui.ActionRow(
+                    ui.Button(label="Limpar tudo", style=disnake.ButtonStyle.danger, emoji=apagar, custom_id="MensagensPorCanalLimpar"),  # noqa: F403
+                    ui.Button(label="Voltar", emoji=voltar, custom_id="MensagensConfigVoltar", style=disnake.ButtonStyle.secondary),  # noqa: F403
                 ),
             )
         ]
@@ -817,6 +2123,10 @@ class AcoesAutoCommand(commands.Cog):
 
     @commands.Cog.listener("on_button_click")
     async def AcoesAutoButtonListener(self, inter: disnake.MessageInteraction):
+        if inter.component.custom_id.startswith("AcoesAutoMsgBtn:"):
+            await _handle_auto_mensagem_button(inter)
+            return
+
         if inter.component.custom_id == "GerenciarAcoesAutomaticas":
             await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
             components = Panels.ObterPainelInicial(inter)
@@ -876,11 +2186,94 @@ class AcoesAutoCommand(commands.Cog):
                 await _v2_edit_original(inter, components)
 
 
-        elif inter.component.custom_id == "ConfigurarSistemaLimpeza": await inter.response.send_modal(Modals.AlterarLimpezaModal())
-        elif inter.component.custom_id == "ConfigurarSistemaMensagens": await inter.response.send_modal(Modals.AlterarMensagensModal())
-        elif inter.component.custom_id == "ConfigurarSistemaReacoes": await inter.response.send_modal(Modals.AlterarReacaoModal())
-        elif inter.component.custom_id == "ConfigurarSistemaFechamento": await inter.response.send_modal(Modals.AlterarFechamentoModal())
-        elif inter.component.custom_id == "ConfigurarSistemaFechamentoMensagens": await inter.response.send_modal(Modals.AlterarFechamentoMensagensModal())
+        elif inter.component.custom_id == "ConfigurarSistemaLimpeza":
+            await inter.response.send_modal(Modals.AlterarLimpezaModal())
+        elif inter.component.custom_id == "ConfigurarSistemaMensagens":
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            components = Panels.ObterPainelMensagensTipo(inter)
+            await _v2_edit_original(inter, components)
+        elif inter.component.custom_id == "ConfigurarSistemaReacoes":
+            await inter.response.send_modal(Modals.AlterarReacaoModal())
+        elif inter.component.custom_id == "ConfigurarSistemaFechamento":
+            await inter.response.send_modal(Modals.AlterarFechamentoModal())
+        elif inter.component.custom_id == "ConfigurarSistemaFechamentoMensagens":
+            await inter.response.send_modal(Modals.AlterarFechamentoMensagensModal())
+        elif inter.component.custom_id == "MensagensBasico":
+            await inter.response.send_modal(Modals.AlterarMensagensModal())
+        elif inter.component.custom_id == "MensagensConteudo":
+            await inter.response.send_modal(Modals.AlterarMensagensConteudoModal())
+        elif inter.component.custom_id == "MensagensEmbed":
+            await inter.response.send_modal(Modals.AlterarMensagensEmbedModal())
+        elif inter.component.custom_id == "MensagensContainer":
+            await inter.response.send_modal(Modals.AlterarMensagensContainerModal())
+        elif inter.component.custom_id == "MensagensBotao":
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            components = Panels.ObterPainelMensagensBotao(inter)
+            await _v2_edit_original(inter, components)
+        elif inter.component.custom_id == "MensagensBotaoLabel":
+            await inter.response.send_modal(Modals.AlterarMensagensBotaoLabelModal())
+        elif inter.component.custom_id == "MensagensBotaoResposta":
+            await inter.response.send_modal(Modals.AlterarMensagensBotaoRespostaModal())
+        elif inter.component.custom_id.startswith("MensagensBotaoModo_"):
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            mode = inter.component.custom_id.replace("MensagensBotaoModo_", "").strip()
+            db = ObterDatabase()
+            mensagens = _ensure_mensagens(db)
+            mensagens.setdefault("button", {})
+            mensagens["button"]["mode"] = _normalize_button_mode(mode)
+            with open("Database/Server/acoesauto.json", "w") as f:
+                json.dump(db, f, indent=4)
+            components = Panels.ObterPainelMensagensBotao(inter)
+            await _v2_edit_original(inter, components)
+        elif inter.component.custom_id.startswith("MensagensBotaoStyle_"):
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            style = inter.component.custom_id.replace("MensagensBotaoStyle_", "").strip()
+            db = ObterDatabase()
+            mensagens = _ensure_mensagens(db)
+            mensagens.setdefault("button", {})
+            mensagens["button"]["style"] = _normalize_button_style(style)
+            with open("Database/Server/acoesauto.json", "w") as f:
+                json.dump(db, f, indent=4)
+            components = Panels.ObterPainelMensagensBotao(inter)
+            await _v2_edit_original(inter, components)
+        elif inter.component.custom_id == "MensagensPorCanal":
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            components = Panels.ObterPainelMensagensPorCanal(inter)
+            await _v2_edit_original(inter, components)
+        elif inter.component.custom_id == "MensagensPorCanalSimples":
+            await inter.response.send_modal(Modals.AlterarMensagensPorCanalSimplesModal())
+        elif inter.component.custom_id == "MensagensPorCanalEmbed":
+            await inter.response.send_modal(Modals.AlterarMensagensPorCanalEmbedModal())
+        elif inter.component.custom_id == "MensagensPorCanalContainer":
+            await inter.response.send_modal(Modals.AlterarMensagensPorCanalContainerModal())
+        elif inter.component.custom_id == "MensagensPorCanalBotao":
+            await inter.response.send_modal(Modals.AlterarMensagensPorCanalBotaoModal())
+        elif inter.component.custom_id == "MensagensPorCanalResposta":
+            await inter.response.send_modal(Modals.AlterarMensagensPorCanalRespostaModal())
+        elif inter.component.custom_id == "MensagensPorCanalRemover":
+            await inter.response.send_modal(Modals.AlterarMensagensPorCanalRemoverModal())
+        elif inter.component.custom_id == "MensagensPorCanalLimpar":
+            await inter.response.send_modal(Modals.AlterarMensagensPorCanalLimparModal())
+        elif inter.component.custom_id == "MensagensConfigVoltar":
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            components = Panels.ObterPainelMensagensConfig(inter)
+            await _v2_edit_original(inter, components)
+        elif inter.component.custom_id == "MensagensEscolherTipo":
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            components = Panels.ObterPainelMensagensTipo(inter)
+            await _v2_edit_original(inter, components)
+        elif inter.component.custom_id.startswith("MensagensTipo_"):
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            tipo = inter.component.custom_id.replace("MensagensTipo_", "").strip()
+            db = ObterDatabase()
+            mensagens = _ensure_mensagens(db)
+            if tipo not in ("simple", "embed", "container"):
+                tipo = "simple"
+            mensagens["tipo"] = tipo or "simple"
+            with open("Database/Server/acoesauto.json", "w") as f:
+                json.dump(db, f, indent=4)
+            components = Panels.ObterPainelMensagensConfig(inter)
+            await _v2_edit_original(inter, components)
         elif inter.component.custom_id.startswith("AlternarNotifFechamento_"):
             await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
             tipo = inter.component.custom_id.replace("AlternarNotifFechamento_", "")

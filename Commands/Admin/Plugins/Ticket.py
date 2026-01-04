@@ -13,8 +13,72 @@ from disnake.ext import commands, tasks
 
 from Functions.CarregarEmojis import *  # noqa: F403
 
+from Functions.VerificarPerms import verificar_acesso_sistema
+
 
 _CUSTOM_EMOJI_RE = re.compile(r"^<a?:\w+:\d+>$")
+
+_TICKET_CUSTOM_ID_PREFIXES = (
+    "AbrirCategoriaDropdown_",
+    "AbrirTicketCategoria_",
+    "ApagarCategoria_",
+    "ApagarTicketAberto_",
+    "ApagarTicket_",
+    "CatAllowedRoles_",
+    "CatMentionRoles_",
+    "CategoriaTicket_",
+    "CategoriasTicket_",
+    "ClearCatAllowed_",
+    "ClearCatMentions_",
+    "ClearStaffRoles_",
+    "ConfigTicket_",
+    "ConfirmarApagarTicket_",
+    "CriarCategoria_",
+    "EditarAutoClose_",
+    "EditarCategoria_",
+    "EditarConfigGeral_",
+    "EditarMsgAbertura_",
+    "EditarMsgAutoClose_",
+    "EditarMsgFechamentoLogs_",
+    "EditarMsgFechamento_",
+    "EditarMsgLembrete_",
+    "EditarMsgLogs_",
+    "EditarMsgPublica_",
+    "EditarTicket_",
+    "EnviarTicket_",
+    "GerenciarCategoriasTicket_",
+    "GerenciarTicket_",
+    "LembrarUsuario_",
+    "LimparCategoriaTicket_",
+    "MensagensTicket_",
+    "PermStaffRoles_",
+    "PermissoesCategoria_",
+    "PermissoesTicket_",
+    "PreviewTicket_",
+    "SelecionarCanalTicket_",
+    "SelecionarCategoriaTicket_",
+    "SincronizarTicket_",
+    "TicketAssumir_",
+    "TicketFechar_",
+    "TicketLembrar_",
+    "ToggleUserClose_",
+)
+_TICKET_CUSTOM_ID_EXACT = {
+    "CriarTicket",
+    "GerenciarPainelTicket",
+    "GerenciarTicket",
+    "RecarregarPainelTickets",
+}
+
+def _is_ticket_custom_id(cid: str) -> bool:
+    if not cid:
+        return False
+    if cid in _TICKET_CUSTOM_ID_EXACT:
+        return True
+    for prefix in _TICKET_CUSTOM_ID_PREFIXES:
+        if cid.startswith(prefix):
+            return True
+    return False
 
 _TICKET_DB_PATH = "Database/Tickets/ticket.json"
 _OPEN_DB_PATH = "Database/Tickets/ticketsAbertos.json"
@@ -3312,6 +3376,10 @@ class TicketSystem(commands.Cog):
     async def on_button_click(self, inter: disnake.MessageInteraction) -> None:
         cid = getattr(inter.component, "custom_id", "") or ""
 
+        if _is_ticket_custom_id(cid):
+            ok, reason = verificar_acesso_sistema(inter.user.id, "ticket")
+            if not ok:
+                return await inter.response.send_message(components=_error_components(inter, reason), ephemeral=True)
         if cid == "GerenciarPainelTicket":
             if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
                 return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)
@@ -3600,6 +3668,10 @@ class TicketSystem(commands.Cog):
     async def on_dropdown(self, inter: disnake.MessageInteraction) -> None:
         cid = getattr(inter.component, "custom_id", "") or ""
 
+        if _is_ticket_custom_id(cid):
+            ok, reason = verificar_acesso_sistema(inter.user.id, "ticket")
+            if not ok:
+                return await inter.response.send_message(components=_error_components(inter, reason), ephemeral=True)
         if cid == "GerenciarTicket":
             if not isinstance(inter.user, disnake.Member) or not self._is_admin(inter.user):
                 return await inter.response.send_message(components=_error_components(inter, "Faltam permissões."), ephemeral=True)

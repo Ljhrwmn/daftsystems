@@ -47,6 +47,9 @@ class InfoProdutoCommand(commands.Cog):
         id: ID do Pedido
         """
 
+        ok, reason = verificar_acesso_sistema(inter.user.id, "order")
+        if not ok:
+            return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
         if verificar_permissao(inter.user.id):
             await inter.response.send_message(f"{carregarAnimado} Carregando informações", ephemeral=True)
             

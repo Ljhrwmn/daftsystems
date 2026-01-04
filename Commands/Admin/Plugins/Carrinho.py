@@ -25,6 +25,32 @@ from Functions.VendaInfo import *
 tasks = {} # tasks => apagar carrinho 
 tasksPagamento = {} # pagamento => verificar pagamento
 
+_CARRINHO_CUSTOM_ID_PREFIXES = (
+    "AprovarCarrinho_",
+    "AtivarNotificacoesEstoque_",
+    "CancelarCarrinho_",
+    "CodigoCopiaCola_",
+    "ComprarCampo_",
+    "ComprarProduto_",
+    "EditarQuantidade_",
+    "GerenciarEstoqueVenda_",
+    "PagarSaldo_",
+    "ProsseguirPagamento_",
+    "ReembolsarProduto_",
+    "SaldoDescontoRemover_",
+    "SaldoDesconto_",
+    "UsarCupom_",
+    "VendaInfo_",
+)
+
+def _is_carrinho_custom_id(cid: str) -> bool:
+    if not cid:
+        return False
+    for prefix in _CARRINHO_CUSTOM_ID_PREFIXES:
+        if cid.startswith(prefix):
+            return True
+    return False
+
 def ObterDatabase():
     with open("Database/Vendas/produtos.json") as f:
         db = json.load(f)
@@ -1538,6 +1564,9 @@ class CarrinhoExtension(commands.Cog):
         """
         Use to deliver a product to an user
         """
+        ok, reason = verificar_acesso_sistema(inter.user.id, "vendas")
+        if not ok:
+            return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
         if not verificar_permissao(inter.user.id):
             return await inter.response.send_message(f"{negativo} Faltam permissões para executar essa ação.", ephemeral=True)
 
@@ -1585,6 +1614,9 @@ class CarrinhoExtension(commands.Cog):
         self, inter: disnake.ApplicationCommandInteraction, string: str
     ):
         produtos_db = ObterDatabase()
+        ok, reason = verificar_acesso_sistema(inter.user.id, "vendas")
+        if not ok:
+            return [disnake.OptionChoice(name=f"{negativo} {reason}", value="SistemaBloqueado")]
 
         if verificar_permissao(inter.user.id):
             suggestions = []
@@ -1610,6 +1642,11 @@ class CarrinhoExtension(commands.Cog):
 
     @commands.Cog.listener("on_button_click")
     async def CarrinhoListener(self, inter: disnake.MessageInteraction):
+        cid = inter.component.custom_id
+        if _is_carrinho_custom_id(cid):
+            ok, reason = verificar_acesso_sistema(inter.user.id, "carrinho")
+            if not ok:
+                return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
         if inter.component.custom_id.startswith("ComprarProduto_"):
             _, produtoID, campoID = inter.component.custom_id.split("_")
             await Carrinho.CriarCarrinho(inter, produtoID, campoID)
@@ -1787,6 +1824,11 @@ class CarrinhoExtension(commands.Cog):
 
     @commands.Cog.listener("on_dropdown")
     async def CarrinhoDropdownListener(self, inter: disnake.MessageInteraction):
+        cid = inter.component.custom_id
+        if _is_carrinho_custom_id(cid):
+            ok, reason = verificar_acesso_sistema(inter.user.id, "carrinho")
+            if not ok:
+                return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
         if inter.component.custom_id.startswith("ComprarCampo_"):
             produtoID = inter.component.custom_id.replace("ComprarCampo_", "")
             campoID = inter.values[0]

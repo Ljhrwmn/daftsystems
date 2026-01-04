@@ -42,7 +42,16 @@ def _loading_components(inter_or_guild: object, text: str) -> List[ui.UIComponen
     return [ui.TextDisplay(f"{carregarAnimado} **{text}**")]  # noqa: F403
 
 
+def _module_blocked(inter: disnake.MessageInteraction, sistema: str) -> bool:
+    ok, _ = verificar_acesso_sistema(inter.user.id, sistema)
+    return not ok
+
+
 def ObterPainelInicial(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
+    vendas_blocked = _module_blocked(inter, "vendas")
+    ticket_blocked = _module_blocked(inter, "ticket")
+    ecloud_blocked = _module_blocked(inter, "ecloud")
+
     return [
         ui.MediaGallery(disnake.MediaGalleryItem(_PANEL_IMAGE_URL)),
         ui.ActionRow(
@@ -51,12 +60,14 @@ def ObterPainelInicial(inter: disnake.MessageInteraction) -> List[ui.UIComponent
                 label="Sua Loja",
                 emoji=casa,  # noqa: F403
                 custom_id="GerenciarPainelVendas",
+                disabled=vendas_blocked,
             ),
             ui.Button(
                 style=disnake.ButtonStyle.primary,
                 label="Ticket",
                 emoji=ticket,  # noqa: F403
                 custom_id="GerenciarPainelTicket",
+                disabled=ticket_blocked,
             ),
             ui.Button(
                 style=disnake.ButtonStyle.primary,
@@ -83,6 +94,7 @@ def ObterPainelInicial(inter: disnake.MessageInteraction) -> List[ui.UIComponent
                 label="Meu eCloud",
                 emoji=cloud,  # noqa: F403
                 custom_id="GerenciarPainelECloud",
+                disabled=ecloud_blocked,
             ),
             ui.Button(
                 style=disnake.ButtonStyle.success,

@@ -16,7 +16,12 @@ from Functions.Config.Repostagem.Vendas import *
 
 def ObterDatabase():
     with open("Database/Server/acoesauto.json", "r") as f:
-        return json.load(f)
+        db = json.load(f)
+    if not isinstance(db, dict):
+        db = {}
+    _ensure_fechamento(db)
+    _ensure_mensagens(db)
+    return db
 
 def _parse_delay_minutes(value):
     if isinstance(value, str):
@@ -104,6 +109,185 @@ def _ensure_fechamento(db):
     return fechamento
 
 
+def _ensure_mensagens(db):
+    mensagens = db.get("mensagens")
+    if not isinstance(mensagens, dict):
+        mensagens = {}
+    mensagens.setdefault("sistema", False)
+    mensagens.setdefault("canal", [])
+    mensagens.setdefault("delay", "")
+    mensagens.setdefault("content", "")
+    mensagens.setdefault("tipo", "simple")
+    mensagens.setdefault(
+        "embed",
+        {
+            "title": "",
+            "description": "",
+            "color": "",
+            "thumbnail": "",
+            "image": "",
+            "footer": "",
+        },
+    )
+    mensagens.setdefault(
+        "container",
+        {
+            "header": "",
+            "body": "",
+            "footer": "",
+        },
+    )
+    mensagens.setdefault("por_canal", {})
+    mensagens.setdefault("botao_label", "Mensagem do sistema")
+
+    button = mensagens.get("button")
+    if not isinstance(button, dict):
+        button = {}
+    button.setdefault("mode", "disabled")
+    button.setdefault("label", mensagens.get("botao_label") or "Mensagem do sistema")
+    button.setdefault("style", "secondary")
+    response = button.get("response")
+    if not isinstance(response, dict):
+        response = {}
+    response.setdefault("type", "texto")
+    response.setdefault("content", "")
+    response.setdefault("url", "")
+    button["response"] = response
+    mensagens["button"] = button
+    mensagens["botao_label"] = button.get("label") or "Mensagem do sistema"
+
+    mensagens.setdefault("lastMSG", {})
+    db["mensagens"] = mensagens
+    return mensagens
+
+
+def _parse_color(value):
+    if value is None:
+        return None
+    if isinstance(value, int):
+        return value
+    text = str(value).strip().lower()
+    if not text:
+        return None
+    if text.startswith("#"):
+        text = text[1:]
+    if text.startswith("0x"):
+        text = text[2:]
+    try:
+        return int(text, 16)
+    except ValueError:
+        return None
+
+
+def _merge_dicts(base, override):
+    if not isinstance(base, dict):
+        base = {}
+    if not isinstance(override, dict):
+        return base
+    merged = dict(base)
+    merged.update(override)
+    return merged
+
+
+def _resolve_mensagem_cfg(mensagens, channel_id):
+    cfg = {
+        "tipo": mensagens.get("tipo", "simple"),
+        "content": mensagens.get("content", ""),
+        "embed": mensagens.get("embed", {}),
+        "container": mensagens.get("container", {}),
+        "button": mensagens.get("button", {}),
+    }
+    overrides = mensagens.get("por_canal", {})
+    channel_override = overrides.get(str(channel_id)) if isinstance(overrides, dict) else None
+    if isinstance(channel_override, dict):
+        if "tipo" in channel_override:
+            cfg["tipo"] = channel_override.get("tipo", cfg["tipo"])
+        if "content" in channel_override:
+            cfg["content"] = channel_override.get("content", cfg["content"])
+        if "embed" in channel_override:
+            cfg["embed"] = _merge_dicts(cfg["embed"], channel_override.get("embed"))
+        if "container" in channel_override:
+            cfg["container"] = _merge_dicts(cfg["container"], channel_override.get("container"))
+        if "button" in channel_override:
+            cfg["button"] = _merge_dicts(cfg["button"], channel_override.get("button"))
+    elif isinstance(channel_override, str):
+        cfg["content"] = channel_override
+    return cfg
+
+
+def _parse_button_style(value):
+    style = str(value or "").strip().lower()
+    if style == "primary":
+        return disnake.ButtonStyle.primary
+    if style == "success":
+        return disnake.ButtonStyle.success
+    if style == "danger":
+        return disnake.ButtonStyle.danger
+    return disnake.ButtonStyle.secondary
+
+
+def _build_embed(embed_cfg, channel, now_dt, content_fallback):
+    if not isinstance(embed_cfg, dict):
+        embed_cfg = {}
+    title = _render_template(embed_cfg.get("title", ""), channel, now_dt, "mensagens").strip()
+    description_raw = embed_cfg.get("description", "") or content_fallback
+    description = _render_template(description_raw, channel, now_dt, "mensagens").strip()
+    color = _parse_color(embed_cfg.get("color"))
+    if not title and not description:
+        return None
+    embed = disnake.Embed(title=title or None, description=description or None, color=color)
+    thumb = str(embed_cfg.get("thumbnail", "") or "").strip()
+    image = str(embed_cfg.get("image", "") or "").strip()
+    footer = str(embed_cfg.get("footer", "") or "").strip()
+    if thumb:
+        embed.set_thumbnail(url=thumb)
+    if image:
+        embed.set_image(url=image)
+    if footer:
+        embed.set_footer(text=footer)
+    return embed
+
+
+def _build_container(container_cfg, channel, now_dt, content_fallback):
+    if not isinstance(container_cfg, dict):
+        container_cfg = {}
+    header = _render_template(container_cfg.get("header", ""), channel, now_dt, "mensagens").strip()
+    body_raw = container_cfg.get("body", "") or content_fallback
+    body = _render_template(body_raw, channel, now_dt, "mensagens").strip()
+    footer = _render_template(container_cfg.get("footer", ""), channel, now_dt, "mensagens").strip()
+    parts = []
+    if header:
+        parts.append(disnake.ui.TextDisplay(header))
+    if header and body:
+        parts.append(disnake.ui.Separator())
+    if body:
+        parts.append(disnake.ui.TextDisplay(body))
+    if footer:
+        parts.append(disnake.ui.Separator())
+        parts.append(disnake.ui.TextDisplay(footer))
+    if not parts:
+        return None
+    return disnake.ui.Container(*parts)
+
+
+def _build_button_row(button_cfg, channel_id, fallback_label):
+    if not isinstance(button_cfg, dict):
+        button_cfg = {}
+    mode = str(button_cfg.get("mode") or "disabled").strip().lower()
+    label = str(button_cfg.get("label") or fallback_label or "Mensagem do sistema").strip()
+    if mode == "none" or not label:
+        return None
+    if mode == "disabled":
+        button = disnake.ui.Button(label=label, disabled=True)
+        return disnake.ui.ActionRow(button)
+    if mode == "interactive":
+        style = _parse_button_style(button_cfg.get("style"))
+        custom_id = f"AcoesAutoMsgBtn:{channel_id}"
+        button = disnake.ui.Button(label=label, style=style, custom_id=custom_id)
+        return disnake.ui.ActionRow(button)
+    return None
+
+
 def _render_template(text, channel, now_dt, action_label):
     if not text:
         return ""
@@ -171,23 +355,18 @@ async def acao_mensagens(bot: commands.Bot):
     while True:
         try:
             db = ObterDatabase()
-            mensagens = db.get("mensagens", {})
-            if not isinstance(mensagens, dict):
-                mensagens = {}
-                db["mensagens"] = mensagens
+            mensagens = _ensure_mensagens(db)
             if mensagens.get("sistema", False):
                 canais = _normalize_ids(mensagens.get("canal", []))
-                content = mensagens.get("content", "")
-                if not isinstance(content, str):
-                    content = str(content)
                 delay = _parse_delay_minutes(mensagens.get("delay", 0))
+                now = _now_brasilia()
 
-                lastMSG = _normalize_ids(mensagens.get("lastMSG", []))
-                if lastMSG and canais:
-                    for message_id in lastMSG:
-                        for canal in canais:
+                lastMSG = mensagens.get("lastMSG", {})
+                if canais and lastMSG:
+                    if isinstance(lastMSG, dict):
+                        for channel_id, message_id in lastMSG.items():
                             try:
-                                channel = bot.get_channel(int(canal))
+                                channel = bot.get_channel(int(channel_id))
                             except (TypeError, ValueError):
                                 continue
                             if not channel:
@@ -195,16 +374,31 @@ async def acao_mensagens(bot: commands.Bot):
                             try:
                                 msg = await channel.fetch_message(int(message_id))
                                 await msg.delete()
-                                break
                             except disnake.NotFound:
                                 continue
                             except Exception as e:
                                 print(f"Erro ao tentar apagar as mensagens anteriores: {e}")
-                                break
+                    elif isinstance(lastMSG, list):
+                        for message_id in _normalize_ids(lastMSG):
+                            for canal in canais:
+                                try:
+                                    channel = bot.get_channel(int(canal))
+                                except (TypeError, ValueError):
+                                    continue
+                                if not channel:
+                                    continue
+                                try:
+                                    msg = await channel.fetch_message(int(message_id))
+                                    await msg.delete()
+                                    break
+                                except disnake.NotFound:
+                                    continue
+                                except Exception as e:
+                                    print(f"Erro ao tentar apagar as mensagens anteriores: {e}")
+                                    break
 
-                if content and canais:
-                    botao_label = mensagens.get("botao_label") or "Mensagem do sistema"
-                    new_message_ids = []
+                if canais:
+                    new_message_map = {}
                     for canal in canais:
                         try:
                             channel = bot.get_channel(int(canal))
@@ -213,14 +407,53 @@ async def acao_mensagens(bot: commands.Bot):
                         if not channel:
                             print(f"Canal invalido para mensagens automaticas: {canal}")
                             continue
+
+                        cfg = _resolve_mensagem_cfg(mensagens, channel.id)
+                        tipo = str(cfg.get("tipo") or "simple").strip().lower()
+                        content_raw = cfg.get("content", "")
+                        if not isinstance(content_raw, str):
+                            content_raw = str(content_raw)
+                        content = _render_template(content_raw, channel, now, "mensagens")
+
+                        embed = None
+                        components = []
+
+                        if tipo == "embed":
+                            embed = _build_embed(cfg.get("embed", {}), channel, now, content)
+                        elif tipo == "container":
+                            container = _build_container(cfg.get("container", {}), channel, now, content)
+                            if container:
+                                components.append(container)
+
+                        button_row = _build_button_row(cfg.get("button", {}), channel.id, mensagens.get("botao_label"))
+                        if button_row:
+                            components.append(button_row)
+
+                        send_kwargs = {}
+                        if embed:
+                            send_kwargs["embed"] = embed
+                            if not embed.description and content:
+                                send_kwargs["content"] = content
+                        elif tipo != "container":
+                            if content:
+                                send_kwargs["content"] = content
+                        else:
+                            if not components and content:
+                                send_kwargs["content"] = content
+
+                        if components:
+                            send_kwargs["components"] = components
+
+                        if not send_kwargs:
+                            continue
+
                         try:
-                            components = [disnake.ui.Button(label=botao_label, disabled=True)]
-                            newmsg = await channel.send(content=content, components=components)
-                            new_message_ids.append(str(newmsg.id))
+                            newmsg = await channel.send(**send_kwargs)
+                            new_message_map[str(channel.id)] = str(newmsg.id)
                         except Exception as e:
                             print(f"Erro ao enviar mensagem no canal {canal}: {e}")
 
-                    mensagens["lastMSG"] = new_message_ids
+                    mensagens["lastMSG"] = new_message_map
                     with open("Database/Server/acoesauto.json", "w") as f:
                         json.dump(db, f, indent=4)
 

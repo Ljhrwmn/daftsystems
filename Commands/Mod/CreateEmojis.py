@@ -384,45 +384,5 @@ class CreateEmojis(commands.Cog):
         if restart and updated:
             os.execv(sys.executable, ["python"] + sys.argv)
 
-    @commands.slash_command(name="add_emoji", description="Add/sync application emojis.")
-    async def add_emoji(
-        self,
-        inter: disnake.ApplicationCommandInteraction,
-        modo: str = commands.Param(
-            default="single",
-            choices=["single", "bulk", "sync"],
-            description="single, bulk (Emojis/), or sync (app -> db)",
-        ),
-        emoji: Optional[str] = commands.Param(
-            default=None,
-            description="Custom emoji (<:name:id>) or URL (single mode)",
-        ),
-        nome: Optional[str] = commands.Param(
-            default=None,
-            description="Override emoji name (optional)",
-        ),
-        substituir: bool = commands.Param(
-            default=False,
-            description="Replace existing emoji if name already exists",
-        ),
-        reiniciar: bool = commands.Param(
-            default=False,
-            description="Restart bot after update",
-        ),
-    ):
-        await self._run(inter, modo, emoji, nome, substituir, reiniciar)
-
-    @commands.slash_command(name="add_emojis", description="Bulk upload emojis from Emojis/.")
-    async def add_emojis(
-        self,
-        inter: disnake.ApplicationCommandInteraction,
-        reiniciar: bool = commands.Param(
-            default=True,
-            description="Restart bot after upload",
-        ),
-    ):
-        await self._run(inter, "bulk", None, None, False, reiniciar)
-
-
 def setup(bot: commands.Bot):
     bot.add_cog(CreateEmojis(bot))

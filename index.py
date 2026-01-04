@@ -7,6 +7,7 @@ import os
 
 from Events.OnBotStart import *
 from Events.AcoesAutomaticas import executar_acoes
+from Functions.AutoEmojiSync import sync_emojis
 
 with open("config.json") as file:
     config = json.load(file)
@@ -38,6 +39,9 @@ async def on_ready():
     )
     alterar_descricao_bot(bot)
     await startBotlogs(bot)
+    if not getattr(bot, "_emoji_sync_started", False):
+        bot._emoji_sync_started = True
+        bot.loop.create_task(sync_emojis(bot))
     bot.loop.create_task(executar_acoes(bot))
 
 bot.load_extension("Commands.Admin.Perms")

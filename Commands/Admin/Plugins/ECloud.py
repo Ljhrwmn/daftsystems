@@ -68,6 +68,26 @@ async def _v2_edit_response(inter: Any, components: List[ui.UIComponent]) -> Non
 async def _v2_edit_original(inter: Any, components: List[ui.UIComponent]) -> None:
     await inter.edit_original_message(embeds=[], components=components)
 
+
+_ECLOUD_CUSTOM_IDS = {
+    "GerenciarPainelECloud",
+    "ConfigurarSistemaOAuth2",
+    "ECloudApiInfo",
+    "CustomizarMensagemOAuth2",
+    "ConfigurarOAuth2",
+    "PersonalizarOAuth2_Mensagem",
+    "PersonalizarOAuth2_Embed",
+    "VerificarOAuth2",
+    "EnviarMensagemOAuth2",
+    "EnviarDropdownMensagemOAuth2",
+    "RecuperarMembrosOAuth2",
+    "ECloudRemoverCargoVerificado",
+    "ECloudCriarCargoVerificado",
+    "ECloudRoleSelect_Verificado",
+}
+
+def _is_ecloud_custom_id(cid: str) -> bool:
+    return bool(cid and cid in _ECLOUD_CUSTOM_IDS)
 def _normalize_url(url: str) -> str:
     value = str(url or "").strip()
     if not value:
@@ -206,7 +226,11 @@ def _pullmembers_stream(url: str, authorization: str, guild_id: str) -> Dict[str
             if data.get("message"):
                 _append_log_line(result, f"info | {data.get('message')}")
     except Exception as exc:
-        result["error"] = f"Falha ao ler stream ({exc})."
+        if result["lines"] or result["total"] or result["valid"] or result["invalid"]:
+            result["warning"] = "Conexao com a API foi encerrada antes do fim."
+            result["warning_detail"] = str(exc)
+        else:
+            result["error"] = f"Falha ao ler stream ({exc})."
 
     return result
 
@@ -637,7 +661,14 @@ class Configurar():
 
         async def callback(self, inter: disnake.ModalInteraction):
             id = inter.text_values["id"]
-            add_url = f"https://discord.com/api/oauth2/authorize?client_id={inter.bot.id}&permissions=8&scope=bot"
+            bot_user = inter.bot.user
+            bot_id = bot_user.id if bot_user else inter.bot.application_id
+            if not bot_id:
+                return await inter.response.send_message(
+                    components=_error_components(inter, "Nao foi possivel obter o ID do bot."),
+                    ephemeral=True,
+                )
+            add_url = f"https://discord.com/api/oauth2/authorize?client_id={bot_id}&permissions=8&scope=bot"
             add_components = [
                 ui.Container(
                     _section_with_thumb(f"{negativo} O bot nao esta no servidor.", inter),  # noqa: F403
@@ -693,7 +724,14 @@ class Configurar():
             truncated = result.get("truncated", False)
             lines = result.get("lines") or []
             log_block = "```\nSem logs retornados.\n```" if not lines else "```\n" + "\n".join(lines[-30:]) + "\n```"
-            note = "-# Log truncado para manter a tela leve." if truncated else "-# Log resumido da ultima execucao."
+            warning = result.get("warning")
+            warning_detail = result.get("warning_detail")
+            note_lines = ["-# Log truncado para manter a tela leve." if truncated else "-# Log resumido da ultima execucao."]
+            if warning:
+                note_lines.append(f"-# {warning}")
+                if warning_detail:
+                    note_lines.append(f"-# Detalhe: {warning_detail}")
+            note = "\n".join(note_lines)
 
             components = [
                 ui.Container(
@@ -817,6 +855,11 @@ class ECloudCommand(commands.Cog):
 
     @commands.Cog.listener("on_button_click")
     async def ECloudButtonListener(self, inter: disnake.MessageInteraction):
+        cid = inter.component.custom_id
+        if _is_ecloud_custom_id(cid):
+            ok, reason = verificar_acesso_sistema(inter.user.id, "ecloud")
+            if not ok:
+                return await inter.response.send_message(components=_error_components(inter, reason), ephemeral=True)
         if inter.component.custom_id == "GerenciarPainelECloud":
             await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
             components = ObterPainelPrincipal(inter)
@@ -904,6 +947,11 @@ class ECloudCommand(commands.Cog):
 
     @commands.Cog.listener("on_dropdown")
     async def ECloudDropdownListener(self, inter: disnake.MessageInteraction):
+        cid = inter.component.custom_id
+        if _is_ecloud_custom_id(cid):
+            ok, reason = verificar_acesso_sistema(inter.user.id, "ecloud")
+            if not ok:
+                return await inter.response.send_message(components=_error_components(inter, reason), ephemeral=True)
         if inter.component.custom_id == "EnviarDropdownMensagemOAuth2":
             await _v2_edit_response(inter, _loading_components(inter, "Aguarde um momento..."))
             db = ObterDatabase()

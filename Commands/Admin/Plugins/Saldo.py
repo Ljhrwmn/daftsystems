@@ -40,6 +40,38 @@ _USER_HISTORY_SIZE = 10
 _DEFAULT_ADMIN_LIVE_INTERVAL = 5  # segundos
 _DEFAULT_ADMIN_LIVE_DURATION = 2 * 60  # 2 minutos
 
+_SALDO_CUSTOM_ID_PREFIXES = (
+    "SaldoAdminApprove_",
+    "SaldoAdminCancel_",
+    "SaldoAdminCheck_",
+    "SaldoAdminLive_",
+    "SaldoAdminRefresh_",
+    "SaldoAdminSelect_",
+    "SaldoAdminShowPix_",
+    "SaldoCancelar_",
+    "SaldoCheck_",
+    "SaldoMetodo_",
+    "SaldoRefresh_",
+    "SaldoUserBack_",
+    "SaldoUserHistory_",
+    "SaldoUserSelect_",
+)
+_SALDO_CUSTOM_ID_EXACT = {
+    "GerenciarSistemaDeSaldo",
+    "SaldoAdminList",
+    "SaldoToggle",
+}
+
+def _is_saldo_custom_id(cid: str) -> bool:
+    if not cid:
+        return False
+    if cid in _SALDO_CUSTOM_ID_EXACT:
+        return True
+    for prefix in _SALDO_CUSTOM_ID_PREFIXES:
+        if cid.startswith(prefix):
+            return True
+    return False
+
 
 # =========================
 # Utilidades de persistência
@@ -1491,6 +1523,9 @@ class SaldoCommand(commands.Cog):
             return await inter.response.send_message(
                 f"{negativo} Use este comando apenas em servidores.", ephemeral=True  # noqa: F403
             )
+        ok, reason = verificar_acesso_sistema(inter.user.id, "saldo")
+        if not ok:
+            return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
 
         await inter.response.defer(ephemeral=True, with_message=False)
 
@@ -1700,6 +1735,10 @@ class SaldoCommand(commands.Cog):
     @commands.Cog.listener("on_button_click")
     async def SaldoButtonListener(self, inter: disnake.MessageInteraction):
         cid = inter.component.custom_id
+        if _is_saldo_custom_id(cid):
+            ok, reason = verificar_acesso_sistema(inter.user.id, "saldo")
+            if not ok:
+                return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
 
         # =================
         # ADMIN: Dashboard
@@ -2099,6 +2138,10 @@ class SaldoCommand(commands.Cog):
     @commands.Cog.listener("on_dropdown")
     async def SaldoDropdownListener(self, inter: disnake.MessageInteraction):
         cid = inter.component.custom_id
+        if _is_saldo_custom_id(cid):
+            ok, reason = verificar_acesso_sistema(inter.user.id, "saldo")
+            if not ok:
+                return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
 
         # ADMIN select
         if cid.startswith("SaldoAdminSelect_"):

@@ -179,6 +179,68 @@ def _product_colour(produto: Dict[str, Any], fallback: disnake.Colour) -> disnak
     return fallback
 
 
+
+_VENDAS_CUSTOM_ID_PREFIXES = (
+    "AdicionarCupom_",
+    "AdicionarEstoqueFantasma_",
+    "AdicionarEstoque_",
+    "ApagarCampo_",
+    "ApagarCupom_",
+    "ApagarProduto_",
+    "AtivarDesativarEntregaAuto_",
+    "Avancados_",
+    "ColocarVenda_",
+    "ConfirmarApagarCampo_",
+    "ConfirmarApagarCupom_",
+    "ConfirmarApagarProduto_",
+    "ConfirmarLimparEstoque_",
+    "CriarCampo_",
+    "EditarCampo_",
+    "EditarCupom_",
+    "EditarProduto_",
+    "EnviarArquivoEstoque_",
+    "EnviarProduto_",
+    "GerenciarCampo_",
+    "GerenciarCampos_",
+    "GerenciarCargos_",
+    "GerenciarCondicoes_",
+    "GerenciarCupons_",
+    "GerenciarEstoque_",
+    "GerenciarProduto_",
+    "LimparEstoque_",
+    "LojaAlertar_",
+    "LojaComprar_",
+    "LojaConfirmarCompra_",
+    "LojaDetalhe_",
+    "LojaInstrucoes_",
+    "LojaSelecionarCampo_",
+    "PegarItemEstoque_",
+    "SincronizarProduto_",
+    "VerEstoque_",
+    "VoltarCupom_",
+)
+_VENDAS_CUSTOM_ID_EXACT = {
+    "CriarProdutoVendas",
+    "DefinirInstrucoesVendas",
+    "GerenciarMarcaVendas",
+    "GerenciarPainelVendas",
+    "GerenciarPersonalizarLoja",
+    "GerenciarProdutosVendas",
+    "LojaFechar",
+    "SelecionarCampoDropdownVendas",
+    "SelecionarCupomDropdownVendas",
+    "SelecionarProdutoDropdownVendas",
+}
+
+def _is_vendas_custom_id(cid: str) -> bool:
+    if not cid:
+        return False
+    if cid in _VENDAS_CUSTOM_ID_EXACT:
+        return True
+    for prefix in _VENDAS_CUSTOM_ID_PREFIXES:
+        if cid.startswith(prefix):
+            return True
+    return False
 # =============================================================================
 # Components v2 Builders (NO EMBEDS)
 # =============================================================================
@@ -2268,6 +2330,9 @@ class VendasCommand(commands.Cog):
     async def manage(self, inter: disnake.ApplicationCommandInteraction):
         if not VerificarDM(inter):
             return await inter.response.send_message(f"{negativo} Use este comando apenas em servidores.", ephemeral=True)  # noqa: F403
+        ok, reason = verificar_acesso_sistema(inter.user.id, "vendas")
+        if not ok:
+            return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
         if not verificar_permissao(inter.user.id):
             return await inter.response.send_message(f"{negativo} Faltam permissões.", ephemeral=True)  # noqa: F403
         await inter.response.send_message(components=ObterPainelPrincipal(inter), ephemeral=True)
@@ -2281,6 +2346,9 @@ class VendasCommand(commands.Cog):
         if not VerificarDM(inter):
             return await inter.response.send_message(f"{negativo} Use este comando apenas em servidores.", ephemeral=True)  # noqa: F403
 
+        ok, reason = verificar_acesso_sistema(inter.user.id, "vendas")
+        if not ok:
+            return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
         if produto != "FaltamPermissoes":
             await inter.response.send_message(components=ObterPainelGerenciarProduto(inter, produto), ephemeral=True)
         else:
@@ -2290,6 +2358,9 @@ class VendasCommand(commands.Cog):
     async def produto_autocomplete(self, inter: disnake.ApplicationCommandInteraction, string: str):
         produtos_db = ObterDatabase()
 
+        ok, reason = verificar_acesso_sistema(inter.user.id, "vendas")
+        if not ok:
+            return [disnake.OptionChoice(name=f"{negativo} {reason}", value="SistemaBloqueado")]
         if verificar_permissao(inter.user.id):
             suggestions = [
                 disnake.OptionChoice(
@@ -2313,6 +2384,9 @@ class VendasCommand(commands.Cog):
         if not VerificarDM(inter):
             return await inter.response.send_message(f"{negativo} Use este comando apenas em servidores.", ephemeral=True)  # noqa: F403
 
+        ok, reason = verificar_acesso_sistema(inter.user.id, "vendas")
+        if not ok:
+            return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
         if opcao != "FaltamPermissoes":
             produto_id, campo_id = opcao.split(":")
             await inter.response.send_message(components=ObterPainelGerenciarCampo(inter, produto_id, campo_id), ephemeral=True)
@@ -2323,6 +2397,9 @@ class VendasCommand(commands.Cog):
     async def campo_autocomplete(self, inter: disnake.ApplicationCommandInteraction, string: str):
         produtos_db = ObterDatabase()
 
+        ok, reason = verificar_acesso_sistema(inter.user.id, "vendas")
+        if not ok:
+            return [disnake.OptionChoice(name=f"{negativo} {reason}", value="SistemaBloqueado")]
         if verificar_permissao(inter.user.id):
             suggestions: List[disnake.OptionChoice] = []
             for produto_id, produto_data in produtos_db.items():
@@ -2351,6 +2428,11 @@ class VendasCommand(commands.Cog):
     async def VendasButtonListener(self, inter: disnake.MessageInteraction):
         cid = inter.component.custom_id
 
+        if _is_vendas_custom_id(cid):
+            ok, reason = verificar_acesso_sistema(inter.user.id, "vendas")
+            if not ok:
+                await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
+                return
         if cid == "GerenciarPainelVendas":
             await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Carregando painel..."))
             await inter.edit_original_message(content="", embed=None, components=ObterPainelPrincipal(inter))
@@ -2746,6 +2828,11 @@ class VendasCommand(commands.Cog):
     async def VendasDropdownListener(self, inter: disnake.MessageInteraction):
         cid = inter.component.custom_id
 
+        if _is_vendas_custom_id(cid):
+            ok, reason = verificar_acesso_sistema(inter.user.id, "vendas")
+            if not ok:
+                await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
+                return
         if cid == "SelecionarProdutoDropdownVendas":
             value = inter.values[0]
             if value == "__none__":

@@ -35,6 +35,19 @@ function getBaseUrl(config) {
   return String(config.url || "").trim().replace(/\/$/, "");
 }
 
+function logPullMembers(level, tag, message, extra) {
+  const stamp = new Date().toISOString();
+  const payload = extra ? ` | ${JSON.stringify(extra)}` : "";
+  const prefix = `[PullMembers${tag ? `:${tag}` : ""}]`;
+  if (level === "error") {
+    console.error(`${stamp} ${prefix} ${message}${payload}`);
+  } else if (level === "warn") {
+    console.warn(`${stamp} ${prefix} ${message}${payload}`);
+  } else {
+    console.log(`${stamp} ${prefix} ${message}${payload}`);
+  }
+}
+
 router.get("/guild", async (req, res) => {
   const config = loadConfig();
 
@@ -148,20 +161,75 @@ router.get("/2", async (req, res) => {
       return res.status(400).json({ status: 400, message: "url nao configurada" });
   }
 
+  const requestId = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  const tag = `${guildID}:${requestId}`;
+
   res.writeHead(200, {
     "Content-Type": "text/event-stream",
     "Cache-Control": "no-cache",
-    "Connection": "keep-alive"
+    "Connection": "keep-alive",
+    "X-Accel-Buffering": "no"
   });
+  if (typeof res.flushHeaders === "function") {
+    res.flushHeaders();
+  }
 
-  const sendEvent = (data) => {
-    res.write(`data: ${JSON.stringify(data)}\n\n`);
+  let closed = false;
+  let heartbeat = null;
+
+  const markClosed = (reason, err) => {
+    if (closed) return;
+    closed = true;
+    if (heartbeat) {
+      clearInterval(heartbeat);
+      heartbeat = null;
+    }
+    const detail = err ? (err.message || String(err)) : undefined;
+    logPullMembers("warn", tag, `conexao encerrada (${reason})`, detail ? { detail } : undefined);
   };
+
+  const safeWrite = (payload) => {
+    if (closed || res.writableEnded || res.destroyed) {
+      return false;
+    }
+    try {
+      res.write(payload);
+      return true;
+    } catch (err) {
+      markClosed("write_failed", err);
+      return false;
+    }
+  };
+
+  const sendEvent = (data) => safeWrite(`data: ${JSON.stringify(data)}\n\n`);
+  const sendPing = () => safeWrite(": ping\n\n");
+
+  req.on("close", () => markClosed("client_closed"));
+  req.on("aborted", () => markClosed("client_aborted"));
+  res.on("close", () => markClosed("response_closed"));
+  res.on("error", (err) => markClosed("response_error", err));
+  if (req.socket) {
+    req.socket.setKeepAlive(true);
+    req.socket.on("error", (err) => markClosed("socket_error", err));
+  }
 
   const userIds = Object.keys(usersData);
   let processed = 0;
+  logPullMembers("info", tag, "stream iniciado", { total: userIds.length });
+
+  heartbeat = setInterval(() => {
+    if (!sendPing()) {
+      if (heartbeat) {
+        clearInterval(heartbeat);
+        heartbeat = null;
+      }
+    }
+  }, 15000);
 
   for (const userId of userIds) {
+    if (closed) {
+      break;
+    }
     const userData = usersData[userId];
     try {
       const token = await getTokens({
@@ -195,25 +263,36 @@ router.get("/2", async (req, res) => {
 
       await axios.put(url, payload, { headers });
 
-      sendEvent({
+      if (!sendEvent({
         status: "valid",
         user: { id: userId, email: userData.email || "não informado" },
         message: `membro puxado com sucesso (${++processed}/${userIds.length})`
-      });
+      })) {
+        break;
+      }
     } catch (error) {
-      sendEvent({
+      if (!sendEvent({
         status: "invalid",
         user: { id: userId },
         error: error.response?.data || error.message,
         message: `erro ao puxar o membro ${userId} (${++processed}/${userIds.length})`
-      });
+      })) {
+        break;
+      }
     }
 
     await new Promise(resolve => setTimeout(resolve, 500));
   }
 
-  sendEvent({ message: "processo de puxar membros concluído" });
-  res.end();
+  if (!closed) {
+    sendEvent({ message: "processo de puxar membros concluído" });
+    res.end();
+  }
+  if (heartbeat) {
+    clearInterval(heartbeat);
+    heartbeat = null;
+  }
+  logPullMembers("info", tag, "stream finalizado", { processed, closed });
 });
 
 module.exports = router;
