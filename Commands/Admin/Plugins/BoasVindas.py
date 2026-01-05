@@ -7,6 +7,7 @@ from disnake import ui
 from disnake.ext import commands
 
 from Functions.CarregarEmojis import *  # noqa: F403
+from Functions.VerificarPerms import avaliar_permissao
 
 _DB_BOASVINDAS = "Database/Server/boasvindas.json"
 _DB_CANAIS = "Database/Server/canais.json"
@@ -145,6 +146,18 @@ def _shorten_text(text: str, limit: int = 380) -> str:
     if len(value) <= limit:
         return value
     return value[: limit - 3] + "..."
+
+
+def _boasvindas_scope(cid: str) -> Optional[str]:
+    if not cid:
+        return None
+    if cid == "GerenciarPainelBoasVindas":
+        return "boasvindas.panel"
+    if cid in {"GerenciarMensagemBoasVindas", "AtivarDesativarMensagemBoasVindas", "EditarMensagemBoasVindas", "PreviewMensagemBoasVindas"}:
+        return "boasvindas.mensagem"
+    if cid in {"GerenciarAutoRoleBoasVindas", "AtivarDesativarAutoRole"}:
+        return "boasvindas.autorole"
+    return None
 
 
 class BoasVindas:
@@ -437,6 +450,11 @@ class BoasVindasCommand(commands.Cog):
 
     @commands.Cog.listener("on_button_click")
     async def BoasVindasButtunListener(self, inter: disnake.MessageInteraction):
+        scope = _boasvindas_scope(inter.component.custom_id)
+        if scope:
+            ok, reason = avaliar_permissao(inter.user.id, scope)
+            if not ok:
+                return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)  # noqa: F403
         if inter.component.custom_id == "GerenciarPainelBoasVindas":
             await inter.response.edit_message(embeds=[], components=BoasVindas.obterPainelPrincipal(inter))
 

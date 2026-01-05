@@ -4,6 +4,7 @@ from disnake.ext import commands
 from typing import Any, Dict, List, Optional
 
 from Functions.CarregarEmojis import *  # noqa: F403
+from Functions.VerificarPerms import avaliar_permissao
 from Functions.ProtectionConfig import load_protection_db, save_protection_db
 
 
@@ -119,6 +120,51 @@ def _selectable_roles(inter: disnake.MessageInteraction) -> List[disnake.Role]:
         return []
     return [role for role in inter.guild.roles if not role.is_default()]
 
+
+
+
+def _protecao_scope(cid: str) -> Optional[str]:
+    if not cid:
+        return None
+    if cid == "GerenciarProtecaoServidor":
+        return "protecao.panel"
+    if cid == "ProtecaoToggleGlobal":
+        return "protecao.global"
+    if cid == "ProtecaoPainelImunidade" or cid in {"ProtecaoClearImunidade", "ProtecaoImunidadeRoles"}:
+        return "protecao.imunidade"
+    if cid == "ProtecaoPainelPunicoes" or cid == "ProtecaoPunishmentDefault":
+        return "protecao.punicoes"
+    if cid == "ProtecaoWhitelistBots":
+        return "protecao.bots"
+    if cid == "ProtecaoWhitelistWebhooks":
+        return "protecao.webhooks"
+    if cid in {"ProtecaoClearAllowedRoles", "ProtecaoAllowedRoles"}:
+        return "protecao.member_roles"
+    if cid.startswith("ProtecaoModulo_"):
+        module_key = cid.replace("ProtecaoModulo_", "")
+        return {
+            "roles": "protecao.roles",
+            "channels": "protecao.channels",
+            "server": "protecao.server",
+            "permissions": "protecao.permissions",
+            "mentions": "protecao.mentions",
+            "bots": "protecao.bots",
+            "webhooks": "protecao.webhooks",
+            "member_roles": "protecao.member_roles",
+        }.get(module_key)
+    if cid.startswith("ProtecaoToggle_") or cid.startswith("ProtecaoClearLog_") or cid.startswith("ProtecaoLog_"):
+        module_key = cid.replace("ProtecaoToggle_", "").replace("ProtecaoClearLog_", "").replace("ProtecaoLog_", "")
+        return {
+            "roles": "protecao.roles",
+            "channels": "protecao.channels",
+            "server": "protecao.server",
+            "permissions": "protecao.permissions",
+            "mentions": "protecao.mentions",
+            "bots": "protecao.bots",
+            "webhooks": "protecao.webhooks",
+            "member_roles": "protecao.member_roles",
+        }.get(module_key)
+    return None
 
 class Panels:
     @staticmethod
@@ -390,6 +436,11 @@ class ProtectionCommand(commands.Cog):
     @commands.Cog.listener("on_button_click")
     async def ProtectionButtonListener(self, inter: disnake.MessageInteraction):
         cid = inter.component.custom_id
+        scope = _protecao_scope(cid)
+        if scope:
+            ok, reason = avaliar_permissao(inter.user.id, scope)
+            if not ok:
+                return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)  # noqa: F403
 
         if cid == "GerenciarProtecaoServidor":
             await _v2_edit_response(inter, _loading_components(inter, "Carregando protecao..."))

@@ -1,4 +1,4 @@
-import disnake
+﻿import disnake
 from disnake.ext import commands
 from Functions.CarregarEmojis import *
 from Functions.VerificarPerms import *
@@ -14,10 +14,10 @@ class ClsDMCommand(commands.Cog):
 
         Parameters
         ----------
-        user: usuário em que as mensagens serão apagadas
+        user: usuario em que as mensagens serao apagadas
         """
         await inter.response.send_message(f"{carregarAnimado} Aguarde um momento", ephemeral=True)
-        if verificar_permissao(inter.user.id):
+        if verificar_permissao(inter.user.id, "mod.clsdm"):
             try:
                 dm_channel = await user.create_dm()
                 async for message in dm_channel.history(limit=100):
@@ -25,8 +25,9 @@ class ClsDMCommand(commands.Cog):
                         await message.delete()
                 await inter.edit_original_message(f"{positivo} Todas as mensagens foram apagadas.")
             except:
-                await inter.edit_original_message(f"{negativo} Não foi possível apagar as mensagens.")
-        else: await inter.edit_original_message(f"{negativo} Faltam permissões para executar essa ação")
+                await inter.edit_original_message(f"{negativo} Nao foi possivel apagar as mensagens.")
+        else:
+            await inter.edit_original_message(f"{negativo} Faltam permissoes para executar essa acao")
 
 def setup(bot: commands.Bot):
     bot.add_cog(ClsDMCommand(bot))

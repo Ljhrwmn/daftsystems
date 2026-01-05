@@ -163,7 +163,8 @@ class ConnectHandler(BaseHTTPRequestHandler):
 
         if path == "/perms":
             perms = runtime.load_perms()
-            self._send_json(200, {"count": len(perms), "ids": sorted(perms.keys())})
+            users = perms.get("users", {}) if isinstance(perms.get("users", {}), dict) else {}
+            self._send_json(200, {"count": len(users), "ids": sorted(users.keys())})
             return
 
         self._send_json(404, {"error": "not_found"})
@@ -197,7 +198,8 @@ class ConnectHandler(BaseHTTPRequestHandler):
             restart = (query.get("restart") or ["0"])[0].lower() in ("1", "true", "yes")
             updated = runtime.save_perms(payload, replace=True)
             status = runtime.get_status()
-            self._send_json(200, {"count": len(updated), "status": status})
+            users = updated.get("users", {}) if isinstance(updated.get("users", {}), dict) else {}
+            self._send_json(200, {"count": len(users), "status": status})
             self._maybe_restart(status, forced=restart)
             return
 
@@ -220,7 +222,8 @@ class ConnectHandler(BaseHTTPRequestHandler):
             ids = payload.get("ids") if isinstance(payload, dict) else payload
             updated = runtime.save_perms(ids, replace=False)
             status = runtime.get_status()
-            self._send_json(200, {"count": len(updated), "status": status})
+            users = updated.get("users", {}) if isinstance(updated.get("users", {}), dict) else {}
+            self._send_json(200, {"count": len(users), "status": status})
             self._maybe_restart(status, forced=restart)
             return
 
@@ -229,7 +232,8 @@ class ConnectHandler(BaseHTTPRequestHandler):
             ids = payload.get("ids") if isinstance(payload, dict) else payload
             updated = runtime.remove_perms(ids or [])
             status = runtime.get_status()
-            self._send_json(200, {"count": len(updated), "status": status})
+            users = updated.get("users", {}) if isinstance(updated.get("users", {}), dict) else {}
+            self._send_json(200, {"count": len(users), "status": status})
             self._maybe_restart(status, forced=restart)
             return
 

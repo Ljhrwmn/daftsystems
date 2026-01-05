@@ -42,15 +42,23 @@ def _loading_components(inter_or_guild: object, text: str) -> List[ui.UIComponen
     return [ui.TextDisplay(f"{carregarAnimado} **{text}**")]  # noqa: F403
 
 
-def _module_blocked(inter: disnake.MessageInteraction, sistema: str) -> bool:
-    ok, _ = verificar_acesso_sistema(inter.user.id, sistema)
+def _module_blocked(inter: disnake.MessageInteraction, scope: str) -> bool:
+    ok, _ = avaliar_permissao(inter.user.id, scope)
     return not ok
 
 
 def ObterPainelInicial(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
-    vendas_blocked = _module_blocked(inter, "vendas")
-    ticket_blocked = _module_blocked(inter, "ticket")
-    ecloud_blocked = _module_blocked(inter, "ecloud")
+    vendas_blocked = _module_blocked(inter, "vendas.panel")
+    ticket_blocked = _module_blocked(inter, "ticket.panel")
+    ecloud_blocked = _module_blocked(inter, "ecloud.panel")
+    boasvindas_blocked = _module_blocked(inter, "boasvindas.panel")
+    acoes_blocked = _module_blocked(inter, "acoes_auto.panel")
+    personalizacao_blocked = _module_blocked(inter, "personalizacao.panel")
+    rendimentos_blocked = _module_blocked(inter, "rendimentos.panel")
+    definicoes_blocked = _module_blocked(inter, "definicoes.panel")
+    giveaways_blocked = _module_blocked(inter, "giveaways.panel")
+    protecao_blocked = _module_blocked(inter, "protecao.panel")
+    estatisticas_blocked = _module_blocked(inter, "estatisticas.panel")
 
     return [
         ui.MediaGallery(disnake.MediaGalleryItem(_PANEL_IMAGE_URL)),
@@ -74,12 +82,14 @@ def ObterPainelInicial(inter: disnake.MessageInteraction) -> List[ui.UIComponent
                 label="Boas-vindas",
                 emoji=sino,  # noqa: F403
                 custom_id="GerenciarPainelBoasVindas",
+                disabled=boasvindas_blocked,
             ),
             ui.Button(
                 style=disnake.ButtonStyle.secondary,
                 label="Acoes automaticas",
                 emoji=reload,  # noqa: F403
                 custom_id="GerenciarAcoesAutomaticas",
+                disabled=acoes_blocked,
             ),
         ),
         ui.ActionRow(
@@ -88,6 +98,7 @@ def ObterPainelInicial(inter: disnake.MessageInteraction) -> List[ui.UIComponent
                 label="Personalizacao",
                 emoji=wand,  # noqa: F403
                 custom_id="GerenciarPainelPersonalizar",
+                disabled=personalizacao_blocked,
             ),
             ui.Button(
                 style=disnake.ButtonStyle.primary,
@@ -101,12 +112,14 @@ def ObterPainelInicial(inter: disnake.MessageInteraction) -> List[ui.UIComponent
                 label="Rendimento",
                 emoji=carteira,  # noqa: F403
                 custom_id="GerenciarPainelRendimento",
+                disabled=rendimentos_blocked,
             ),
             ui.Button(
                 style=disnake.ButtonStyle.secondary,
                 label="Definicoes",
                 emoji=config2,  # noqa: F403
                 custom_id="GerenciarPainelConfigurar",
+                disabled=definicoes_blocked,
             ),
         ),
         ui.ActionRow(
@@ -115,19 +128,21 @@ def ObterPainelInicial(inter: disnake.MessageInteraction) -> List[ui.UIComponent
                 label="Estatisticas gerais do servidor",
                 emoji=canal,  # noqa: F403
                 custom_id="GerenciarPainelEstatisticas",
-                disabled=True,
+                disabled=estatisticas_blocked,
             ),
             ui.Button(
                 style=disnake.ButtonStyle.success,
                 label="Sistema de Giveaways",
                 emoji="<:giveaway:1358865686813741147>",
                 custom_id="GerenciarPainelGiveaways",
+                disabled=giveaways_blocked,
             ),
             ui.Button(
                 style=disnake.ButtonStyle.secondary,
                 label="Protecao",
                 emoji="<:protection:1358876611595993158>",
                 custom_id="GerenciarProtecaoServidor",
+                disabled=protecao_blocked,
             ),
         ),
     ]
@@ -143,10 +158,10 @@ class ConfigurarCommand(commands.Cog):
         """
         
         await inter.response.defer(ephemeral=True)
-        if verificar_permissao(inter.user.id):
+        if tem_acesso_painel(inter.user.id):
             await inter.followup.send(components=ObterPainelInicial(inter), ephemeral=True)
         else:
-            await inter.followup.send(f"{negativo} Faltam permissões para executar essa ação", ephemeral=True, delete_after=3)  # noqa: F403
+            await inter.followup.send(f"{negativo} Faltam permissoes para executar essa acao", ephemeral=True, delete_after=3)  # noqa: F403
     
     @commands.Cog.listener("on_button_click")
     async def PainelListener(self, inter: disnake.MessageInteraction):

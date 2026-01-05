@@ -21,6 +21,12 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "server": "0",
 }
 
+DEFAULT_PERMS_DB: Dict[str, Any] = {
+    "version": 2,
+    "defaults": {"allow": [], "deny": []},
+    "users": {},
+}
+
 _EMOJI_KEY_RE = re.compile(r"emojis\[['\"]([^'\"]+)['\"]\]")
 
 
@@ -254,7 +260,7 @@ def _default_json_files() -> Iterable[Tuple[Path, Dict[str, Any], bool]]:
     return (
         (ROOT / "config.json", DEFAULT_CONFIG, True),
         (ROOT / "Database" / "emojis.json", _default_emojis(), True),
-        (ROOT / "Database" / "perms.json", {}, False),
+        (ROOT / "Database" / "perms.json", DEFAULT_PERMS_DB, False),
         (ROOT / "Database" / "Auth" / "oauth.json", DEFAULT_AUTH_OAUTH, True),
         (ROOT / "Database" / "Giveaways" / "config.json", DEFAULT_GIVEAWAYS_CONFIG, True),
         (ROOT / "Database" / "Giveaways" / "drafts.json", {}, False),

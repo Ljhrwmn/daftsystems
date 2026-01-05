@@ -241,6 +241,32 @@ def _is_vendas_custom_id(cid: str) -> bool:
         if cid.startswith(prefix):
             return True
     return False
+
+
+def _vendas_scope_for_custom_id(cid: str) -> Optional[str]:
+    if not cid:
+        return None
+    if cid.startswith("Loja") or cid in {"LojaFechar"}:
+        return None
+    if cid == "GerenciarPainelVendas":
+        return "vendas.panel"
+    if cid in {"DefinirInstrucoesVendas", "GerenciarMarcaVendas"}:
+        return "vendas.marca"
+    if cid == "GerenciarPersonalizarLoja":
+        return "vendas.loja"
+    if cid in {"CriarProdutoVendas", "GerenciarProdutosVendas", "SelecionarProdutoDropdownVendas"}:
+        return "vendas.produtos"
+    if cid.startswith(("EditarProduto_", "GerenciarProduto_", "ApagarProduto_", "ConfirmarApagarProduto_", "SincronizarProduto_", "EnviarProduto_", "ColocarVenda_")):
+        return "vendas.produtos"
+    if cid.startswith(("GerenciarCampos_", "GerenciarCampo_", "CriarCampo_", "EditarCampo_", "ApagarCampo_", "ConfirmarApagarCampo_")) or cid == "SelecionarCampoDropdownVendas":
+        return "vendas.campos"
+    if cid.startswith(("GerenciarEstoque_", "AdicionarEstoque_", "AdicionarEstoqueFantasma_", "LimparEstoque_", "ConfirmarLimparEstoque_", "PegarItemEstoque_", "VerEstoque_", "EnviarArquivoEstoque_")):
+        return "vendas.estoque"
+    if cid.startswith(("GerenciarCupons_", "AdicionarCupom_", "EditarCupom_", "ApagarCupom_", "ConfirmarApagarCupom_", "VoltarCupom_")) or cid == "SelecionarCupomDropdownVendas":
+        return "vendas.cupons"
+    if cid.startswith(("GerenciarCondicoes_", "GerenciarCargos_", "AtivarDesativarEntregaAuto_", "Avancados_")):
+        return "vendas.config"
+    return None
 # =============================================================================
 # Components v2 Builders (NO EMBEDS)
 # =============================================================================
@@ -2330,11 +2356,9 @@ class VendasCommand(commands.Cog):
     async def manage(self, inter: disnake.ApplicationCommandInteraction):
         if not VerificarDM(inter):
             return await inter.response.send_message(f"{negativo} Use este comando apenas em servidores.", ephemeral=True)  # noqa: F403
-        ok, reason = verificar_acesso_sistema(inter.user.id, "vendas")
+        ok, reason = avaliar_permissao(inter.user.id, "vendas.panel")
         if not ok:
             return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
-        if not verificar_permissao(inter.user.id):
-            return await inter.response.send_message(f"{negativo} Faltam permissões.", ephemeral=True)  # noqa: F403
         await inter.response.send_message(components=ObterPainelPrincipal(inter), ephemeral=True)
 
     @manage.sub_command(description="Use para gerenciar um produto específico")
@@ -2346,7 +2370,7 @@ class VendasCommand(commands.Cog):
         if not VerificarDM(inter):
             return await inter.response.send_message(f"{negativo} Use este comando apenas em servidores.", ephemeral=True)  # noqa: F403
 
-        ok, reason = verificar_acesso_sistema(inter.user.id, "vendas")
+        ok, reason = avaliar_permissao(inter.user.id, "vendas.produtos")
         if not ok:
             return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
         if produto != "FaltamPermissoes":
@@ -2361,7 +2385,7 @@ class VendasCommand(commands.Cog):
         ok, reason = verificar_acesso_sistema(inter.user.id, "vendas")
         if not ok:
             return [disnake.OptionChoice(name=f"{negativo} {reason}", value="SistemaBloqueado")]
-        if verificar_permissao(inter.user.id):
+        if verificar_permissao(inter.user.id, "vendas.produtos"):
             suggestions = [
                 disnake.OptionChoice(
                     name=f"{caixa} {dados.get('nome','Produto')}"[:100],  # noqa: F403
@@ -2384,7 +2408,7 @@ class VendasCommand(commands.Cog):
         if not VerificarDM(inter):
             return await inter.response.send_message(f"{negativo} Use este comando apenas em servidores.", ephemeral=True)  # noqa: F403
 
-        ok, reason = verificar_acesso_sistema(inter.user.id, "vendas")
+        ok, reason = avaliar_permissao(inter.user.id, "vendas.campos")
         if not ok:
             return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
         if opcao != "FaltamPermissoes":
@@ -2400,7 +2424,7 @@ class VendasCommand(commands.Cog):
         ok, reason = verificar_acesso_sistema(inter.user.id, "vendas")
         if not ok:
             return [disnake.OptionChoice(name=f"{negativo} {reason}", value="SistemaBloqueado")]
-        if verificar_permissao(inter.user.id):
+        if verificar_permissao(inter.user.id, "vendas.campos"):
             suggestions: List[disnake.OptionChoice] = []
             for produto_id, produto_data in produtos_db.items():
                 if not isinstance(produto_data, dict):
@@ -2430,6 +2454,12 @@ class VendasCommand(commands.Cog):
 
         if _is_vendas_custom_id(cid):
             ok, reason = verificar_acesso_sistema(inter.user.id, "vendas")
+            if not ok:
+                await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
+                return
+        scope = _vendas_scope_for_custom_id(cid)
+        if scope:
+            ok, reason = avaliar_permissao(inter.user.id, scope)
             if not ok:
                 await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
                 return
@@ -2616,10 +2646,7 @@ class VendasCommand(commands.Cog):
         elif cid.startswith("GerenciarEstoque_"):
             _, produtoID, campoID = cid.split("_", 2)
             await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Carregando estoque..."))
-            if verificar_permissao(inter.user.id):
-                await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarEstoque(inter, produtoID, campoID))
-            else:
-                await inter.edit_original_message(content="", embed=None, components=_error_components(inter, "Você não tem permissão para executar essa função."))
+            await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarEstoque(inter, produtoID, campoID))
 
         elif cid.startswith("LimparEstoque_"):
             _, produtoID, campoID = cid.split("_", 2)
@@ -2830,6 +2857,12 @@ class VendasCommand(commands.Cog):
 
         if _is_vendas_custom_id(cid):
             ok, reason = verificar_acesso_sistema(inter.user.id, "vendas")
+            if not ok:
+                await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
+                return
+        scope = _vendas_scope_for_custom_id(cid)
+        if scope:
+            ok, reason = avaliar_permissao(inter.user.id, scope)
             if not ok:
                 await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
                 return

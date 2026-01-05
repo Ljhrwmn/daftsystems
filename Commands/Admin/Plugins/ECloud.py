@@ -88,6 +88,24 @@ _ECLOUD_CUSTOM_IDS = {
 
 def _is_ecloud_custom_id(cid: str) -> bool:
     return bool(cid and cid in _ECLOUD_CUSTOM_IDS)
+
+
+def _ecloud_scope_for_custom_id(cid: str) -> Optional[str]:
+    if not cid:
+        return None
+    if cid == "GerenciarPainelECloud":
+        return "ecloud.panel"
+    if cid in {"ConfigurarSistemaOAuth2", "ECloudRemoverCargoVerificado", "ECloudCriarCargoVerificado", "ECloudRoleSelect_Verificado"}:
+        return "ecloud.permissoes"
+    if cid == "ECloudApiInfo":
+        return "ecloud.api"
+    if cid in {"CustomizarMensagemOAuth2", "PersonalizarOAuth2_Mensagem", "PersonalizarOAuth2_Embed", "EnviarMensagemOAuth2"}:
+        return "ecloud.mensagem"
+    if cid in {"ConfigurarOAuth2", "VerificarOAuth2"}:
+        return "ecloud.oauth"
+    if cid == "RecuperarMembrosOAuth2":
+        return "ecloud.membros"
+    return None
 def _normalize_url(url: str) -> str:
     value = str(url or "").strip()
     if not value:
@@ -876,6 +894,11 @@ class ECloudCommand(commands.Cog):
             ok, reason = verificar_acesso_sistema(inter.user.id, "ecloud")
             if not ok:
                 return await inter.response.send_message(components=_error_components(inter, reason), ephemeral=True)
+        scope = _ecloud_scope_for_custom_id(cid)
+        if scope:
+            ok, reason = avaliar_permissao(inter.user.id, scope)
+            if not ok:
+                return await inter.response.send_message(components=_error_components(inter, reason), ephemeral=True)
         if inter.component.custom_id == "GerenciarPainelECloud":
             await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
             components = ObterPainelPrincipal(inter)
@@ -966,6 +989,11 @@ class ECloudCommand(commands.Cog):
         cid = inter.component.custom_id
         if _is_ecloud_custom_id(cid):
             ok, reason = verificar_acesso_sistema(inter.user.id, "ecloud")
+            if not ok:
+                return await inter.response.send_message(components=_error_components(inter, reason), ephemeral=True)
+        scope = _ecloud_scope_for_custom_id(cid)
+        if scope:
+            ok, reason = avaliar_permissao(inter.user.id, scope)
             if not ok:
                 return await inter.response.send_message(components=_error_components(inter, reason), ephemeral=True)
         if inter.component.custom_id == "EnviarDropdownMensagemOAuth2":

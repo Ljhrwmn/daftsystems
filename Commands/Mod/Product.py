@@ -50,7 +50,7 @@ class InfoProdutoCommand(commands.Cog):
         ok, reason = verificar_acesso_sistema(inter.user.id, "order")
         if not ok:
             return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
-        if verificar_permissao(inter.user.id):
+        if verificar_permissao(inter.user.id, "vendas.pedidos"):
             await inter.response.send_message(f"{carregarAnimado} Carregando informações", ephemeral=True)
             
             embed, components = ObterVendaPainel(inter, id)
@@ -60,7 +60,7 @@ class InfoProdutoCommand(commands.Cog):
             await inter.edit_original_message("", embed=embed, components=components, file=disnake.File(f"Database/Vendas/entregas/{id}.txt", filename="itens_comprados.txt"))
 
         else:
-            await inter.response.send_message(f"{negativo} Faltam permissões para executar essa ação", ephemeral=True)
+            await inter.response.send_message(f"{negativo} Faltam permissoes para executar essa acao", ephemeral=True)
 
 def setup(bot: commands.Bot):
     bot.add_cog(InfoProdutoCommand(bot))

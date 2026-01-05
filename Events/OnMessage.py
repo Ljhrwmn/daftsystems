@@ -18,11 +18,6 @@ async def AutoReaction(message: disnake.Message):
         canais = reacoes["canal"]
         emoji = reacoes["emoji"]
 
-        if "ease" in message.content.lower():
-            try:
-                await message.add_reaction(emoji=ease)
-            except: pass
-
         if sistema:
             if not canais:
                 return

@@ -7,6 +7,7 @@ from disnake import *
 from disnake import ui
 from typing import Any, List, Optional
 from Functions.CarregarEmojis import *
+from Functions.VerificarPerms import avaliar_permissao
 from datetime import datetime
 
 # helpers (components v2)
@@ -1630,6 +1631,38 @@ def _ensure_fechamento(db: dict) -> dict:
     db["fechamento_canais"] = fechamento
     return fechamento
 
+
+
+def _acoes_scope(cid: str) -> Optional[str]:
+    if not cid:
+        return None
+    if cid.startswith("AcoesAutoMsgBtn:"):
+        return None
+    if cid == "GerenciarAcoesAutomaticas":
+        return "acoes_auto.panel"
+    if cid.startswith("AcessarRepostagemAcoesAuto"):
+        return "acoes_auto.repostagem"
+    if cid.startswith("AcessarLimpezaAcoesAuto"):
+        return "acoes_auto.limpeza"
+    if cid.startswith("AcessarMensagensAcoesAuto") or cid.startswith("Mensagens") or cid.startswith("ConfigurarSistemaMensagens"):
+        return "acoes_auto.mensagens"
+    if cid.startswith("AcessarReacoesAcoesAuto") or cid.startswith("ConfigurarSistemaReacoes"):
+        return "acoes_auto.reacoes"
+    if cid.startswith("AcessarFechamentoAcoesAuto") or cid.startswith("ConfigurarSistemaFechamento") or cid.startswith("AlternarNotifFechamento"):
+        return "acoes_auto.fechamento"
+    if cid.startswith("AtivarDesativarSistemaAcoesAuto_"):
+        sistema = cid.replace("AtivarDesativarSistemaAcoesAuto_", "")
+        return {
+            "repostagem": "acoes_auto.repostagem",
+            "limpeza": "acoes_auto.limpeza",
+            "mensagens": "acoes_auto.mensagens",
+            "reacoes": "acoes_auto.reacoes",
+            "fechamento_canais": "acoes_auto.fechamento",
+        }.get(sistema)
+    if cid.startswith("ConfigurarSistemaLimpeza"):
+        return "acoes_auto.limpeza"
+    return None
+
 class Panels():
     @staticmethod
     def ObterPainelInicial(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
@@ -2126,6 +2159,12 @@ class AcoesAutoCommand(commands.Cog):
         if inter.component.custom_id.startswith("AcoesAutoMsgBtn:"):
             await _handle_auto_mensagem_button(inter)
             return
+
+        scope = _acoes_scope(inter.component.custom_id)
+        if scope:
+            ok, reason = avaliar_permissao(inter.user.id, scope)
+            if not ok:
+                return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)  # noqa: F403
 
         if inter.component.custom_id == "GerenciarAcoesAutomaticas":
             await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))

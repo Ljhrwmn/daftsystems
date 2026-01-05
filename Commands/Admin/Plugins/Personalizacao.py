@@ -69,6 +69,16 @@ def _status_label(status_type: str) -> str:
     }
     return mapping.get(str(status_type or "").lower(), "Online")
 
+def _personalizacao_scope(cid: str) -> Optional[str]:
+    if not cid:
+        return None
+    if cid == "GerenciarPainelPersonalizar":
+        return "personalizacao.panel"
+    if cid == "AlterarInfoBot":
+        return "personalizacao.info"
+    if cid in {"AlterarStatusBot", "AlterarNomeStatus", "EditarStatusBotDropdown"}:
+        return "personalizacao.status"
+    return None
 
 def obterPainel(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
     cfg = _read_config()
@@ -280,6 +290,11 @@ class PersonalizaçãoCommand(commands.Cog):
 
     @commands.Cog.listener("on_button_click")
     async def PersonalizaçãoButtonListener(self, inter: disnake.MessageInteraction):
+        scope = _personalizacao_scope(inter.component.custom_id)
+        if scope:
+            ok, reason = avaliar_permissao(inter.user.id, scope)
+            if not ok:
+                return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)  # noqa: F403
         if inter.component.custom_id == "GerenciarPainelPersonalizar":
             await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
             components = obterPainel(inter)
@@ -296,6 +311,11 @@ class PersonalizaçãoCommand(commands.Cog):
         
     @commands.Cog.listener("on_dropdown")
     async def PersonalizaçãoDropdownListener(self, inter: disnake.MessageInteraction):
+        scope = _personalizacao_scope(inter.component.custom_id)
+        if scope:
+            ok, reason = avaliar_permissao(inter.user.id, scope)
+            if not ok:
+                return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)  # noqa: F403
         if inter.component.custom_id == "EditarStatusBotDropdown":
             await _v2_edit_response(inter, _loading_components(inter, "Salvando..."))
             with open("config.json") as f:

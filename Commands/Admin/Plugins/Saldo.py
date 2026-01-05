@@ -62,12 +62,32 @@ _SALDO_CUSTOM_ID_EXACT = {
     "SaldoToggle",
 }
 
+_SALDO_ADMIN_PREFIXES = (
+    "SaldoAdmin",
+)
+_SALDO_ADMIN_EXACT = {
+    "GerenciarSistemaDeSaldo",
+    "SaldoAdminList",
+    "SaldoToggle",
+}
+
 def _is_saldo_custom_id(cid: str) -> bool:
     if not cid:
         return False
     if cid in _SALDO_CUSTOM_ID_EXACT:
         return True
     for prefix in _SALDO_CUSTOM_ID_PREFIXES:
+        if cid.startswith(prefix):
+            return True
+    return False
+
+
+def _is_saldo_admin_custom_id(cid: str) -> bool:
+    if not cid:
+        return False
+    if cid in _SALDO_ADMIN_EXACT:
+        return True
+    for prefix in _SALDO_ADMIN_PREFIXES:
         if cid.startswith(prefix):
             return True
     return False
@@ -1739,12 +1759,16 @@ class SaldoCommand(commands.Cog):
             ok, reason = verificar_acesso_sistema(inter.user.id, "saldo")
             if not ok:
                 return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
+        if _is_saldo_admin_custom_id(cid):
+            ok, reason = avaliar_permissao(inter.user.id, "vendas.saldo")
+            if not ok:
+                return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
 
         # =================
         # ADMIN: Dashboard
         # =================
         if cid == "GerenciarSistemaDeSaldo":
-            if not verificar_permissao(inter.user.id):
+            if not verificar_permissao(inter.user.id, "vendas.saldo"):
                 return await inter.response.send_message(f"{negativo} Faltam permissões.", ephemeral=True)  # noqa: F403
             # se estava em LIVE, desliga ao sair da lista
             self._stop_admin_live(inter.message.id)
@@ -1753,7 +1777,7 @@ class SaldoCommand(commands.Cog):
             return
 
         if cid == "SaldoToggle":
-            if not verificar_permissao(inter.user.id):
+            if not verificar_permissao(inter.user.id, "vendas.saldo"):
                 return await inter.response.send_message(f"{negativo} Faltam permissões.", ephemeral=True)  # noqa: F403
             self._stop_admin_live(inter.message.id)
             cfg = _load_config()
@@ -1768,7 +1792,7 @@ class SaldoCommand(commands.Cog):
         # ADMIN: Lista
         # =================
         if cid.startswith("SaldoAdminList"):
-            if not verificar_permissao(inter.user.id):
+            if not verificar_permissao(inter.user.id, "vendas.saldo"):
                 return await inter.response.send_message(f"{negativo} Faltam permissões.", ephemeral=True)  # noqa: F403
 
             # compat: "SaldoAdminList" antigo
@@ -1795,7 +1819,7 @@ class SaldoCommand(commands.Cog):
             return
 
         if cid.startswith("SaldoAdminRefresh_"):
-            if not verificar_permissao(inter.user.id):
+            if not verificar_permissao(inter.user.id, "vendas.saldo"):
                 return await inter.response.send_message(f"{negativo} Faltam permissões.", ephemeral=True)  # noqa: F403
 
             parts = cid.split("_")
@@ -1825,7 +1849,7 @@ class SaldoCommand(commands.Cog):
             return
 
         if cid.startswith("SaldoAdminLive_"):
-            if not verificar_permissao(inter.user.id):
+            if not verificar_permissao(inter.user.id, "vendas.saldo"):
                 return await inter.response.send_message(f"{negativo} Faltam permissões.", ephemeral=True)  # noqa: F403
 
             parts = cid.split("_")
@@ -1869,7 +1893,7 @@ class SaldoCommand(commands.Cog):
         # ADMIN: Detalhe / Ações
         # =================
         if cid.startswith("SaldoAdminShowPix_"):
-            if not verificar_permissao(inter.user.id):
+            if not verificar_permissao(inter.user.id, "vendas.saldo"):
                 return await inter.response.send_message(f"{negativo} Faltam permissões.", ephemeral=True)  # noqa: F403
             topup_id = cid.replace("SaldoAdminShowPix_", "")
             topup = _load_topups().get(topup_id)
@@ -1882,7 +1906,7 @@ class SaldoCommand(commands.Cog):
             return
 
         if cid.startswith("SaldoAdminApprove_"):
-            if not verificar_permissao(inter.user.id):
+            if not verificar_permissao(inter.user.id, "vendas.saldo"):
                 return await inter.response.send_message(f"{negativo} Faltam permissões.", ephemeral=True)  # noqa: F403
             topup_id = cid.replace("SaldoAdminApprove_", "")
             topups = _load_topups()
@@ -1905,7 +1929,7 @@ class SaldoCommand(commands.Cog):
             return
 
         if cid.startswith("SaldoAdminCancel_"):
-            if not verificar_permissao(inter.user.id):
+            if not verificar_permissao(inter.user.id, "vendas.saldo"):
                 return await inter.response.send_message(f"{negativo} Faltam permissões.", ephemeral=True)  # noqa: F403
             topup_id = cid.replace("SaldoAdminCancel_", "")
             topups = _load_topups()
@@ -1931,7 +1955,7 @@ class SaldoCommand(commands.Cog):
             return
 
         if cid.startswith("SaldoAdminCheck_"):
-            if not verificar_permissao(inter.user.id):
+            if not verificar_permissao(inter.user.id, "vendas.saldo"):
                 return await inter.response.send_message(f"{negativo} Faltam permissões.", ephemeral=True)  # noqa: F403
             topup_id = cid.replace("SaldoAdminCheck_", "")
             topups = _load_topups()
@@ -2145,7 +2169,7 @@ class SaldoCommand(commands.Cog):
 
         # ADMIN select
         if cid.startswith("SaldoAdminSelect_"):
-            if not verificar_permissao(inter.user.id):
+            if not verificar_permissao(inter.user.id, "vendas.saldo"):
                 return await inter.response.send_message(f"{negativo} Faltam permissões.", ephemeral=True)  # noqa: F403
 
             parts = cid.split("_")

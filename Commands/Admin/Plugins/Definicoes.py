@@ -496,6 +496,33 @@ class BloquearBancos():
         with open("Database/Vendas/bancosbloqueados.json", "w", encoding="utf-8") as vendasfile:
             json.dump(vendasdb, vendasfile, indent=4)
 
+
+
+def _definicoes_scope(cid: str) -> Optional[str]:
+    if not cid:
+        return None
+    if cid == "GerenciarPainelConfigurar":
+        return "definicoes.panel"
+    if cid.startswith("PainelConfigurar_"):
+        tipo = cid.replace("PainelConfigurar_", "")
+        if tipo == "Canais":
+            return "definicoes.canais"
+        if tipo == "Cargos":
+            return "definicoes.cargos"
+        if tipo == "AntiFake":
+            return "definicoes.antifake"
+        if tipo == "FormasPagamento":
+            return "definicoes.formas_pagamento"
+    if cid.startswith(("RemoverCanal_", "CriarCanal_", "AlterarCanal_")) or cid == "ConfigurarDropdown_Canais":
+        return "definicoes.canais"
+    if cid.startswith(("RemoverCargo_", "CriarCargo_", "AlterarCargo_")) or cid == "ConfigurarDropdown_Cargos":
+        return "definicoes.cargos"
+    if cid in {"GerenciarPainelBancosBloqueados", "select_bancos_bloqueados"}:
+        return "definicoes.bancos_bloqueados"
+    if cid.startswith("GerenciarDefinicoesFormasPagamento_") or cid == "VerDocumentacaoFormasPagamento":
+        return "definicoes.formas_pagamento"
+    return None
+
 ############################ INICIO ############################
 class DefiniçõesCommand(commands.Cog):
     def __init__(self, bot: commands.Bot):
@@ -503,6 +530,11 @@ class DefiniçõesCommand(commands.Cog):
     
     @commands.Cog.listener("on_button_click")
     async def ConfigurarButtonListener(self, inter: disnake.MessageInteraction):
+        scope = _definicoes_scope(inter.component.custom_id)
+        if scope:
+            ok, reason = avaliar_permissao(inter.user.id, scope)
+            if not ok:
+                return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)  # noqa: F403
         if inter.component.custom_id == "GerenciarPainelConfigurar":
             await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
             components = ObterComponentsPainelInicial(inter)
@@ -616,6 +648,11 @@ Esta documentação fornece uma visão geral das formas de pagamento que o bot p
 
     @commands.Cog.listener("on_dropdown")
     async def ConfigurarDropdownListener(self, inter: disnake.MessageInteraction):
+        scope = _definicoes_scope(inter.component.custom_id)
+        if scope:
+            ok, reason = avaliar_permissao(inter.user.id, scope)
+            if not ok:
+                return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)  # noqa: F403
         if inter.component.custom_id == "ConfigurarDropdown_Canais":
             canal_selecionado = inter.values[0]
             await Canais.GerenciarCanal(inter, canal_selecionado)

@@ -495,6 +495,27 @@ def _status_label(status: str) -> str:
 
 
 # =============================================================================
+
+
+def _giveaways_scope(cid: str) -> Optional[str]:
+    if not cid:
+        return None
+    if cid.startswith("GWJ_") or cid.startswith("GWI_"):
+        return None
+    if cid in {"GerenciarPainelGiveaways", "GW_MAIN"}:
+        return "giveaways.panel"
+    if cid == "GW_MAIN_CREATE" or cid.startswith("GW_DRAFT_START_"):
+        return "giveaways.criar"
+    if cid in {"GW_MAIN_LIST", "GW_SELECT_GIVEAWAY"} or cid.startswith("GW_SELECT_GIVEAWAY"):
+        return "giveaways.listar"
+    if cid == "GW_MAIN_CONFIG" or cid.startswith("GW_CFG_"):
+        return "giveaways.config"
+    if cid == "GW_MAIN_DRAFTS" or cid == "GW_SELECT_DRAFT" or cid.startswith("GW_DRAFT_"):
+        return "giveaways.rascunhos"
+    if cid.startswith(("GW_END_", "GW_CANCEL_", "GW_REFRESH_", "GW_EXPORT_", "GW_REROLL_")):
+        return "giveaways.acoes"
+    return None
+
 # Panels
 # =============================================================================
 
@@ -1883,9 +1904,9 @@ class GiveawaysCommand(commands.Cog):
             )
             return await inter.response.send_message(components=_info_components(inter, body), ephemeral=True)
 
-        if cid == "GerenciarPainelGiveaways" or cid.startswith("GW_"):
-            if not verificar_permissao(inter.user.id):
-                return await inter.response.send_message(f"{negativo} Faltam permissoes.", ephemeral=True)  # noqa: F403
+        scope = _giveaways_scope(cid)
+        if scope and not verificar_permissao(inter.user.id, scope):
+            return await inter.response.send_message(f"{negativo} Faltam permissoes.", ephemeral=True)  # noqa: F403
 
         if cid == "GerenciarPainelGiveaways" or cid == "GW_MAIN":
             await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Carregando painel..."))
@@ -2138,10 +2159,9 @@ class GiveawaysCommand(commands.Cog):
     @commands.Cog.listener("on_dropdown")
     async def GiveawaysDropdownListener(self, inter: disnake.MessageInteraction):
         cid = inter.component.custom_id
-
-        if cid.startswith("GW_"):
-            if not verificar_permissao(inter.user.id):
-                return await inter.response.send_message(f"{negativo} Faltam permissoes.", ephemeral=True)  # noqa: F403
+        scope = _giveaways_scope(cid)
+        if scope and not verificar_permissao(inter.user.id, scope):
+            return await inter.response.send_message(f"{negativo} Faltam permissoes.", ephemeral=True)  # noqa: F403
 
         if cid == "GW_SELECT_GIVEAWAY":
             value = inter.values[0]

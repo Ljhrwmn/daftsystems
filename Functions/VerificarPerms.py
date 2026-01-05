@@ -1,5 +1,32 @@
+import fnmatch
 import json
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
 import disnake
+
+PERMS_VERSION = 2
+PERMS_PATH = "Database/perms.json"
+
+_DEFAULT_PERMS_DB: Dict[str, Any] = {
+    "version": PERMS_VERSION,
+    "defaults": {"allow": [], "deny": []},
+    "users": {},
+}
+
+_PANEL_ACCESS_SCOPES = [
+    "panel",
+    "vendas.panel",
+    "ticket.panel",
+    "boasvindas.panel",
+    "acoes_auto.panel",
+    "personalizacao.panel",
+    "ecloud.panel",
+    "rendimentos.panel",
+    "definicoes.panel",
+    "giveaways.panel",
+    "protecao.panel",
+    "estatisticas.panel",
+]
 
 def _load_config():
     try:
@@ -8,6 +35,173 @@ def _load_config():
             return data if isinstance(data, dict) else {}
     except Exception:
         return {}
+
+
+def _atomic_write_json(path: str, payload: Any) -> None:
+    temp_path = f"{path}.tmp"
+    with open(temp_path, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, indent=4, ensure_ascii=True)
+    try:
+        import os
+
+        os.replace(temp_path, path)
+    except Exception:
+        try:
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, indent=4, ensure_ascii=True)
+        finally:
+            try:
+                import os
+
+                if os.path.exists(temp_path):
+                    os.remove(temp_path)
+            except Exception:
+                pass
+
+
+def _normalize_scope_list(values: Any) -> List[str]:
+    if not isinstance(values, list):
+        values = []
+    output: List[str] = []
+    for item in values:
+        text = str(item).strip()
+        if text and text not in output:
+            output.append(text)
+    return output
+
+
+def _normalize_user_entry(entry: Any) -> Dict[str, Any]:
+    data = entry if isinstance(entry, dict) else {}
+    normalized = {
+        "allow": _normalize_scope_list(data.get("allow")),
+        "deny": _normalize_scope_list(data.get("deny")),
+    }
+    label = data.get("label")
+    if label is not None:
+        normalized["label"] = str(label).strip()
+    return normalized
+
+
+def _normalize_perms_db(payload: Any) -> Dict[str, Any]:
+    if isinstance(payload, dict) and "users" in payload:
+        users = payload.get("users") if isinstance(payload.get("users"), dict) else {}
+        defaults = payload.get("defaults") if isinstance(payload.get("defaults"), dict) else {}
+        normalized = {
+            "version": PERMS_VERSION,
+            "defaults": {
+                "allow": _normalize_scope_list(defaults.get("allow")),
+                "deny": _normalize_scope_list(defaults.get("deny")),
+            },
+            "users": {str(uid): _normalize_user_entry(data) for uid, data in users.items()},
+        }
+        return normalized
+
+    if isinstance(payload, dict) and payload:
+        if any(isinstance(value, dict) for value in payload.values()):
+            return _normalize_perms_db({"users": payload})
+        users = {str(uid): {"allow": ["*"], "deny": []} for uid in payload.keys()}
+        return _normalize_perms_db({"users": users})
+
+    if isinstance(payload, list):
+        users = {str(uid): {"allow": ["*"], "deny": []} for uid in payload}
+        return _normalize_perms_db({"users": users})
+
+    return dict(_DEFAULT_PERMS_DB)
+
+
+def load_perms_db() -> Dict[str, Any]:
+    try:
+        with open(PERMS_PATH, "r", encoding="utf-8") as handle:
+            raw = json.load(handle)
+    except Exception:
+        raw = {}
+    normalized = _normalize_perms_db(raw)
+    if raw != normalized:
+        _atomic_write_json(PERMS_PATH, normalized)
+    return normalized
+
+
+def save_perms_db(payload: Any) -> Dict[str, Any]:
+    normalized = _normalize_perms_db(payload)
+    _atomic_write_json(PERMS_PATH, normalized)
+    return normalized
+
+
+def _is_owner(user_id: Any, config: Optional[Dict[str, Any]] = None) -> bool:
+    cfg = config or _load_config()
+    owner_id = cfg.get("owner")
+    if owner_id is None:
+        return False
+    return str(user_id) == str(owner_id)
+
+
+def _scope_system(scope: str) -> str:
+    if not scope:
+        return ""
+    text = str(scope).strip().lower()
+    if text.startswith("panel."):
+        text = text.split(".", 1)[1]
+    base = text.split(".", 1)[0]
+    if base in ("vendas", "saldo", "carrinho", "pedido", "order"):
+        return "vendas"
+    if base in ("ticket",):
+        return "ticket"
+    if base in ("ecloud", "daftcloud"):
+        return "ecloud"
+    return ""
+
+
+def _scope_matches(pattern: str, scope: str) -> bool:
+    if not pattern or not scope:
+        return False
+    return fnmatch.fnmatchcase(scope, pattern)
+
+
+def verificar_permissao(user_id: Any, scope: Optional[str] = None) -> bool:
+    config = _load_config()
+    if _is_owner(user_id, config):
+        return True
+
+    perms = load_perms_db()
+    users = perms.get("users", {}) if isinstance(perms.get("users", {}), dict) else {}
+    user_entry = users.get(str(user_id))
+
+    if scope is None:
+        return user_entry is not None
+
+    defaults = perms.get("defaults") if isinstance(perms.get("defaults"), dict) else {}
+    allow = _normalize_scope_list(defaults.get("allow"))
+    deny = _normalize_scope_list(defaults.get("deny"))
+    if isinstance(user_entry, dict):
+        allow += _normalize_scope_list(user_entry.get("allow"))
+        deny += _normalize_scope_list(user_entry.get("deny"))
+
+    if any(_scope_matches(pattern, scope) for pattern in deny):
+        return False
+    return any(_scope_matches(pattern, scope) for pattern in allow)
+
+
+def avaliar_permissao(user_id: Any, scope: Optional[str] = None, *, sistema: Optional[str] = None) -> Tuple[bool, str]:
+    if scope:
+        system = sistema or _scope_system(scope)
+        if system:
+            ok, reason = verificar_acesso_sistema(user_id, system)
+            if not ok:
+                return False, reason
+    if verificar_permissao(user_id, scope):
+        return True, ""
+    return False, "Faltam permissoes."
+
+
+def tem_qualquer_permissao(user_id: Any, scopes: Iterable[str]) -> bool:
+    for scope in scopes:
+        if verificar_permissao(user_id, scope):
+            return True
+    return False
+
+
+def tem_acesso_painel(user_id: Any) -> bool:
+    return verificar_permissao(user_id, "panel") or tem_qualquer_permissao(user_id, _PANEL_ACCESS_SCOPES)
 
 def _normalize_owner_access(value):
     text = str(value or "").strip().lower()
@@ -80,15 +274,6 @@ def verificar_acesso_sistema(user_id, sistema):
         if not _owner_access_allows(access, sistema_norm):
             return False, f"Owner sem acesso ao sistema {sistema_norm}."
     return True, ""
-
-def verificar_permissao(user_id):
-    try:
-        with open("Database/perms.json", "r") as perms_file:
-            perms = json.load(perms_file)
-    except FileNotFoundError:
-        return False
-
-    return str(user_id) in perms
 
 def VerificarDM(inter: disnake.MessageInteraction):
     try:

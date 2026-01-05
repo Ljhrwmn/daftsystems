@@ -13,7 +13,7 @@ from disnake.ext import commands, tasks
 
 from Functions.CarregarEmojis import *  # noqa: F403
 
-from Functions.VerificarPerms import verificar_acesso_sistema
+from Functions.VerificarPerms import avaliar_permissao, tem_qualquer_permissao, verificar_acesso_sistema
 
 
 _CUSTOM_EMOJI_RE = re.compile(r"^<a?:\w+:\d+>$")
@@ -79,6 +79,46 @@ def _is_ticket_custom_id(cid: str) -> bool:
         if cid.startswith(prefix):
             return True
     return False
+
+
+_TICKET_ADMIN_SCOPES = [
+    "ticket.panel",
+    "ticket.tickets",
+    "ticket.config",
+    "ticket.categorias",
+    "ticket.permissoes",
+    "ticket.mensagens",
+    "ticket.auto_close",
+    "ticket.canal",
+    "ticket.sync",
+]
+
+def _ticket_scope_for_custom_id(cid: str) -> Optional[str]:
+    if not cid:
+        return None
+    if cid.startswith(("AbrirTicketCategoria_", "AbrirCategoriaDropdown_", "TicketAssumir_", "TicketFechar_", "TicketLembrar_", "LembrarUsuario_", "ApagarTicketAberto_")):
+        return None
+    if cid in {"GerenciarPainelTicket", "RecarregarPainelTickets", "GerenciarTicket"}:
+        return "ticket.panel"
+    if cid == "CriarTicket" or cid.startswith(("GerenciarTicket_", "EditarTicket_", "ApagarTicket_", "ConfirmarApagarTicket_")):
+        return "ticket.tickets"
+    if cid.startswith(("ConfigTicket_", "EditarConfigGeral_")):
+        return "ticket.config"
+    if cid.startswith("EditarAutoClose_"):
+        return "ticket.auto_close"
+    if cid.startswith(("CategoriaTicket_", "SelecionarCategoriaTicket_", "SelecionarCanalTicket_", "LimparCategoriaTicket_")):
+        return "ticket.canal"
+    if cid.startswith(("MensagensTicket_", "EditarMsgPublica_", "EditarMsgAbertura_", "EditarMsgLogs_", "EditarMsgLembrete_", "EditarMsgFechamento_", "EditarMsgFechamentoLogs_", "EditarMsgAutoClose_")):
+        return "ticket.mensagens"
+    if cid.startswith(("PermissoesTicket_", "PermStaffRoles_", "ToggleUserClose_")):
+        return "ticket.permissoes"
+    if cid.startswith(("GerenciarCategoriasTicket_", "CategoriasTicket_", "CriarCategoria_", "EditarCategoria_", "ApagarCategoria_")):
+        return "ticket.categorias"
+    if cid.startswith(("PermissoesCategoria_", "CatAllowedRoles_", "CatMentionRoles_", "ClearCatAllowed_", "ClearCatMentions_")):
+        return "ticket.permissoes"
+    if cid.startswith(("PreviewTicket_", "EnviarTicket_", "SincronizarTicket_")):
+        return "ticket.sync"
+    return None
 
 _TICKET_DB_PATH = "Database/Tickets/ticket.json"
 _OPEN_DB_PATH = "Database/Tickets/ticketsAbertos.json"
@@ -1262,6 +1302,8 @@ class TicketSystem(commands.Cog):
         return _as_int(chan_id)
 
     def _is_admin(self, member: disnake.Member) -> bool:
+        if tem_qualquer_permissao(member.id, _TICKET_ADMIN_SCOPES):
+            return True
         try:
             return bool(member.guild_permissions.administrator)
         except Exception:
@@ -3376,6 +3418,12 @@ class TicketSystem(commands.Cog):
     async def on_button_click(self, inter: disnake.MessageInteraction) -> None:
         cid = getattr(inter.component, "custom_id", "") or ""
 
+        scope = _ticket_scope_for_custom_id(cid)
+        if scope:
+            ok, reason = avaliar_permissao(inter.user.id, scope)
+            if not ok:
+                return await inter.response.send_message(components=_error_components(inter, reason), ephemeral=True)
+
         if _is_ticket_custom_id(cid):
             ok, reason = verificar_acesso_sistema(inter.user.id, "ticket")
             if not ok:
@@ -3667,6 +3715,12 @@ class TicketSystem(commands.Cog):
     @commands.Cog.listener("on_dropdown")
     async def on_dropdown(self, inter: disnake.MessageInteraction) -> None:
         cid = getattr(inter.component, "custom_id", "") or ""
+
+        scope = _ticket_scope_for_custom_id(cid)
+        if scope:
+            ok, reason = avaliar_permissao(inter.user.id, scope)
+            if not ok:
+                return await inter.response.send_message(components=_error_components(inter, reason), ephemeral=True)
 
         if _is_ticket_custom_id(cid):
             ok, reason = verificar_acesso_sistema(inter.user.id, "ticket")

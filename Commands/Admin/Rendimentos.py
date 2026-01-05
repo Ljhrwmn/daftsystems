@@ -439,7 +439,7 @@ class RendimentosCommand(commands.Cog):
                 f"{negativo} Use este comando apenas em servidores", ephemeral=True  # noqa: F403
             )
 
-        if verificar_permissao(inter.user.id):
+        if verificar_permissao(inter.user.id, "rendimentos.panel"):
             resultados = calcular_rendimentos(periodo="total")
             components = _render_rendimentos_panel(inter, "total", resultados)
             await inter.response.send_message(components=components, ephemeral=True)
@@ -452,6 +452,9 @@ class RendimentosCommand(commands.Cog):
 
     @commands.Cog.listener("on_button_click")
     async def RendimentosListener(self, inter: disnake.MessageInteraction):
+        if inter.component.custom_id == "GerenciarPainelRendimento" or inter.component.custom_id.startswith("VisualizarRendimento"):
+            if not verificar_permissao(inter.user.id, "rendimentos.panel"):
+                return await inter.response.send_message(f"{negativo} Faltam permissoes para executar essa acao.", ephemeral=True)  # noqa: F403
         if inter.component.custom_id == "GerenciarPainelRendimento":
             resultados = calcular_rendimentos(periodo="total")
             components = _render_rendimentos_panel(inter, "total", resultados)

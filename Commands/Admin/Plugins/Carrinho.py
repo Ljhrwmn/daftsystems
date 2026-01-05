@@ -1564,11 +1564,9 @@ class CarrinhoExtension(commands.Cog):
         """
         Use to deliver a product to an user
         """
-        ok, reason = verificar_acesso_sistema(inter.user.id, "vendas")
+        ok, reason = avaliar_permissao(inter.user.id, "vendas.entregas")
         if not ok:
             return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
-        if not verificar_permissao(inter.user.id):
-            return await inter.response.send_message(f"{negativo} Faltam permissões para executar essa ação.", ephemeral=True)
 
         if campo == "FaltamPermissoes":
             return await inter.response.send_message(f"{negativo} Faltam permissões para executar essa ação.", ephemeral=True)
@@ -1618,7 +1616,7 @@ class CarrinhoExtension(commands.Cog):
         if not ok:
             return [disnake.OptionChoice(name=f"{negativo} {reason}", value="SistemaBloqueado")]
 
-        if verificar_permissao(inter.user.id):
+        if verificar_permissao(inter.user.id, "vendas.entregas"):
             suggestions = []
             for produto_id, produto_data in produtos_db.items():
                 nome_produto = produto_data["nome"]
@@ -1706,7 +1704,7 @@ class CarrinhoExtension(commands.Cog):
                 inline=True
             )
 
-            if verificar_permissao(inter.user.id):
+            if verificar_permissao(inter.user.id, "vendas.pedidos"):
                 if venda["info"].get("reembolso"):
                     return await inter.edit_original_message(
                         f"{negativo} Este pedido ja foi reembolsado."
@@ -1772,7 +1770,7 @@ class CarrinhoExtension(commands.Cog):
             _, produtoID, campoID = inter.component.custom_id.split("_")
             embed, components = Entrega.ObterPainelGerenciarEstoque(inter, produtoID, campoID)
 
-            if verificar_permissao(inter.user.id):
+            if verificar_permissao(inter.user.id, "vendas.estoque"):
                 await inter.response.send_message(components=components, ephemeral=True)
             else: await inter.response.defer()
 
@@ -1796,7 +1794,7 @@ class CarrinhoExtension(commands.Cog):
             await inter.edit_original_message(mensagem)
 
         elif inter.component.custom_id.startswith("AprovarCarrinho_"):
-            if verificar_permissao(inter.user.id):
+            if verificar_permissao(inter.user.id, "vendas.entregas"):
                 await inter.response.edit_message(
                     f"{positivo} Produto pago com sucesso.\nAguarde um momento enquanto separamos seu pedido.",
                     embed=None, components=None
@@ -1810,7 +1808,7 @@ class CarrinhoExtension(commands.Cog):
 
         elif inter.component.custom_id.startswith("VendaInfo_"):
             vendaID = inter.component.custom_id.replace("VendaInfo_", "")
-            if verificar_permissao(inter.user.id):
+            if verificar_permissao(inter.user.id, "vendas.pedidos"):
                 await inter.response.send_message(f"{carregarAnimado} Carregando informações", ephemeral=True)
                 
                 embed, components = ObterVendaPainel(inter, vendaID)
