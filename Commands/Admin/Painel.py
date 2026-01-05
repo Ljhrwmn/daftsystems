@@ -91,7 +91,7 @@ def ObterPainelInicial(inter: disnake.MessageInteraction) -> List[ui.UIComponent
             ),
             ui.Button(
                 style=disnake.ButtonStyle.primary,
-                label="Meu eCloud",
+                label="Meu daftCloud",
                 emoji=cloud,  # noqa: F403
                 custom_id="GerenciarPainelECloud",
                 disabled=ecloud_blocked,

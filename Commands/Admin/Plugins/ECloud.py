@@ -105,6 +105,25 @@ def _mask_value(value: str, keep: int = 4) -> str:
     return f"{value[:keep]}...{value[-keep:]}"
 
 
+def _load_main_config() -> Dict[str, Any]:
+    try:
+        with open("config.json", "r", encoding="utf-8") as config_file:
+            data = json.load(config_file)
+            return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _get_ecloud_access_code(config: Optional[Dict[str, Any]] = None) -> str:
+    cfg = config if isinstance(config, dict) else _load_main_config()
+    return str(cfg.get("ecloud_access_code") or "").strip()
+
+
+def _get_ecloud_api_url(config: Optional[Dict[str, Any]] = None) -> str:
+    cfg = config if isinstance(config, dict) else _load_main_config()
+    return str(cfg.get("ecloud_url") or "").strip()
+
+
 def _verify_website(url: str, authorization: str) -> bool:
     if not url:
         return False
@@ -236,7 +255,14 @@ def _pullmembers_stream(url: str, authorization: str, guild_id: str) -> Dict[str
 
 def ObterDatabase():
     with open("Database/Auth/oauth.json") as f:
-        return json.load(f)
+        db = json.load(f)
+    if not isinstance(db, dict):
+        db = {}
+    access_code = _get_ecloud_access_code()
+    db["authorization"] = access_code
+    api_url = _get_ecloud_api_url()
+    db["url"] = api_url
+    return db
 
 def ObterPainelPrincipal(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
     db = ObterDatabase()
@@ -267,7 +293,7 @@ def ObterPainelPrincipal(inter: disnake.MessageInteraction) -> List[ui.UICompone
     config_ok = bool(db.get("clientSecret") and display_url and auth and cargo_id)
     config_text = f"{positivo} `Completo`" if config_ok else f"{negativo} `Incompleto`"
 
-    header = "**Meu eCloud Drive**\n-# Gerencie OAuth2 e sincronizacao de membros."
+    header = "**Meu daftCloud Drive**\n-# Gerencie OAuth2 e sincronizacao de membros."
     details = (
         f"{cloud} **OAuth2:** {status_text}\n"  # noqa: F403
         f"{users} **Membros OAuth2:** {members_text}\n"  # noqa: F403
@@ -275,18 +301,11 @@ def ObterPainelPrincipal(inter: disnake.MessageInteraction) -> List[ui.UICompone
         f"{rotas} **URL configurada:** {url_text}\n"  # noqa: F403
         f"{config2} **Dados basicos:** {config_text}"  # noqa: F403
     )
-    notes = (
-        "-# Voce precisa de um DaftShore Auth Website para o OAuth2 funcionar.\n"
-        "-# Use o tutorial para concluir a configuracao do painel."
-    )
-
     return [
         ui.Container(
             _section_with_thumb(header, inter),
             ui.Separator(),
             ui.TextDisplay(details),
-            ui.Separator(),
-            ui.TextDisplay(notes),
             ui.Separator(),
             ui.ActionRow(
                 ui.Button(style=disnake.ButtonStyle.primary, label="Personalizar mensagem", custom_id="CustomizarMensagemOAuth2", emoji=mensagem),  # noqa: F403
@@ -321,7 +340,7 @@ def ObterPainelApiInfo(inter: disnake.MessageInteraction) -> List[ui.UIComponent
     auth_text = f"{positivo} `{_mask_value(auth)}`" if auth else f"{negativo} `Nao configurado`"
     members_text = f"`{members}`"
 
-    header = "**Meu eCloud API**\n-# Informacoes e verificacoes da API."
+    header = "**Meu daftCloud API**\n-# Informacoes e verificacoes da API."
     details = (
         f"{cloud} **Website:** {website_text}\n"  # noqa: F403
         f"{safety} **Chave:** {key_text}\n"  # noqa: F403
@@ -356,7 +375,7 @@ def ObterPainelPermissoes(inter: disnake.MessageInteraction) -> List[ui.UICompon
     cargo_id = cargos.get("verificado") if isinstance(cargos, dict) else None
     cargo_text = f"<@&{cargo_id}>" if cargo_id else f"{negativo} `Nao definido`"
 
-    header = "**Permissoes eCloud**\n-# Defina o cargo de verificado usado no OAuth2."
+    header = "**Permissoes daftCloud**\n-# Defina o cargo de verificado usado no OAuth2."
     details = (
         f"{cargo} **Cargo verificado:** {cargo_text}\n"  # noqa: F403
         "-# Selecione um cargo abaixo para alterar."
@@ -781,28 +800,28 @@ class Configurar():
                     value=f"{db["clientSecret"]}",
                     style=TextInputStyle.short,
                 ),
-                disnake.ui.TextInput(
-                    label="URL da API",
-                    placeholder="https://",
-                    value=f"{db["url"]}",
-                    custom_id="url",
-                    style=TextInputStyle.short,
-                ),
-                disnake.ui.TextInput(
-                    label="Autorização",
-                    value=f"{db["authorization"]}",
-                    custom_id="authorization",
-                    style=TextInputStyle.paragraph,
-                ),
             ]
             super().__init__(title="Configurar OAuth2", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
             await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
             secret = inter.text_values["secret"]
-            url = _normalize_url(inter.text_values["url"])
-            authorization = inter.text_values["authorization"]
-            
+            config = _load_main_config()
+            authorization = _get_ecloud_access_code(config)
+            url = _normalize_url(_get_ecloud_api_url(config))
+            missing_keys = []
+            if not authorization:
+                missing_keys.append("ecloud_access_code")
+            if not url:
+                missing_keys.append("ecloud_url")
+            if missing_keys:
+                components = ObterPainelPrincipal(inter)
+                await _v2_edit_original(inter, components)
+                return await inter.followup.send(
+                    f"{negativo} Configure {', '.join(missing_keys)} no config.json.",
+                    ephemeral=True,
+                )
+
             status = Configurar.VerificarWebsite(url, authorization)
 
             if not status:
@@ -817,9 +836,6 @@ class Configurar():
                 components = ObterPainelPrincipal(inter)
                 await _v2_edit_original(inter, components)
                 return await inter.followup.send(f"{negativo} Você precisa configurar o cargo de verificado primeiro.", ephemeral=True)
-
-            with open("config.json") as f:
-                config = json.load(f)
 
             headers = { "authorization": authorization }
             payload = {

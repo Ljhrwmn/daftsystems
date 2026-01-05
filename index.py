@@ -5,6 +5,10 @@ from disnake.ext import commands
 import json
 import os
 
+from Functions.Bootstrap import ensure_initial_setup
+
+ensure_initial_setup()
+
 from Events.OnBotStart import *
 from Events.AcoesAutomaticas import executar_acoes
 from Functions.AutoEmojiSync import sync_emojis
