@@ -341,6 +341,7 @@ def _ensure_json(path: Path, defaults: Dict[str, Any], merge: bool) -> None:
 
 def ensure_initial_setup() -> None:
     directories = [
+        ROOT / "connect",
         ROOT / "Emojis",
         ROOT / "Database",
         ROOT / "Database" / "Auth",
