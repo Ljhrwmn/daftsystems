@@ -2,6 +2,7 @@ import json
 import os
 import sys
 import threading
+import traceback
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from socketserver import ThreadingMixIn
@@ -20,6 +21,9 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "mask_token_default": True,
     "auto_restart_on_ready": True,
 }
+
+_CONFIG_LOCK = threading.Lock()
+_PERMS_LOCK = threading.Lock()
 
 
 def _atomic_write(path, payload) -> None:
@@ -125,13 +129,9 @@ class ConnectHandler(BaseHTTPRequestHandler):
         return False
 
     def _maybe_restart(self, status: Dict[str, Any], *, forced: bool = False) -> None:
-        if forced:
-            _restart_process()
+        if not forced:
             return
-        if not status.get("pending"):
-            auto_restart = bool(self.server.settings.get("auto_restart_on_ready", True))
-            if auto_restart and self.server.pending_mode:
-                _restart_process()
+        _restart_process()
 
     def do_GET(self) -> None:
         if not self._require_auth():
@@ -172,77 +172,93 @@ class ConnectHandler(BaseHTTPRequestHandler):
     def do_PUT(self) -> None:
         if not self._require_auth():
             return
-
-        parsed = urlparse(self.path)
-        path = parsed.path.rstrip("/") or "/"
-        query = parse_qs(parsed.query)
-        payload = self._read_json()
-        if payload is None:
-            self._send_json(400, {"error": "invalid_json"})
-            return
-
-        if path == "/config":
-            replace = (query.get("replace") or ["0"])[0].lower() in ("1", "true", "yes")
-            restart = (query.get("restart") or ["0"])[0].lower() in ("1", "true", "yes")
-            try:
-                updated = runtime.save_config(payload, replace=replace)
-            except ValueError as exc:
-                self._send_json(400, {"error": str(exc)})
+        try:
+            parsed = urlparse(self.path)
+            path = parsed.path.rstrip("/") or "/"
+            query = parse_qs(parsed.query)
+            payload = self._read_json()
+            if payload is None:
+                self._send_json(400, {"error": "invalid_json"})
                 return
-            status = runtime.get_status()
-            self._send_json(200, {"config": _mask_config(updated), "status": status})
-            self._maybe_restart(status, forced=restart)
-            return
 
-        if path == "/perms":
-            restart = (query.get("restart") or ["0"])[0].lower() in ("1", "true", "yes")
-            updated = runtime.save_perms(payload, replace=True)
-            status = runtime.get_status()
-            users = updated.get("users", {}) if isinstance(updated.get("users", {}), dict) else {}
-            self._send_json(200, {"count": len(users), "status": status})
-            self._maybe_restart(status, forced=restart)
-            return
+            if path == "/config":
+                replace = (query.get("replace") or ["0"])[0].lower() in ("1", "true", "yes")
+                restart = (query.get("restart") or ["0"])[0].lower() in ("1", "true", "yes")
+                try:
+                    with _CONFIG_LOCK:
+                        updated = runtime.save_config(payload, replace=replace)
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+                status = runtime.get_status()
+                self._send_json(200, {"config": _mask_config(updated), "status": status})
+                self._maybe_restart(status, forced=restart)
+                return
 
-        self._send_json(404, {"error": "not_found"})
+            if path == "/perms":
+                restart = (query.get("restart") or ["0"])[0].lower() in ("1", "true", "yes")
+                with _PERMS_LOCK:
+                    updated = runtime.save_perms(payload, replace=True)
+                status = runtime.get_status()
+                users = updated.get("users", {}) if isinstance(updated.get("users", {}), dict) else {}
+                self._send_json(200, {"count": len(users), "status": status})
+                self._maybe_restart(status, forced=restart)
+                return
+
+            self._send_json(404, {"error": "not_found"})
+        except Exception:
+            traceback.print_exc()
+            try:
+                self._send_json(500, {"error": "internal_error"})
+            except Exception:
+                pass
 
     def do_POST(self) -> None:
         if not self._require_auth():
             return
+        try:
+            parsed = urlparse(self.path)
+            path = parsed.path.rstrip("/") or "/"
+            query = parse_qs(parsed.query)
+            payload = self._read_json()
+            if payload is None:
+                self._send_json(400, {"error": "invalid_json"})
+                return
 
-        parsed = urlparse(self.path)
-        path = parsed.path.rstrip("/") or "/"
-        query = parse_qs(parsed.query)
-        payload = self._read_json()
-        if payload is None:
-            self._send_json(400, {"error": "invalid_json"})
-            return
+            if path == "/perms/add":
+                restart = (query.get("restart") or ["0"])[0].lower() in ("1", "true", "yes")
+                ids = payload.get("ids") if isinstance(payload, dict) else payload
+                with _PERMS_LOCK:
+                    updated = runtime.save_perms(ids, replace=False)
+                status = runtime.get_status()
+                users = updated.get("users", {}) if isinstance(updated.get("users", {}), dict) else {}
+                self._send_json(200, {"count": len(users), "status": status})
+                self._maybe_restart(status, forced=restart)
+                return
 
-        if path == "/perms/add":
-            restart = (query.get("restart") or ["0"])[0].lower() in ("1", "true", "yes")
-            ids = payload.get("ids") if isinstance(payload, dict) else payload
-            updated = runtime.save_perms(ids, replace=False)
-            status = runtime.get_status()
-            users = updated.get("users", {}) if isinstance(updated.get("users", {}), dict) else {}
-            self._send_json(200, {"count": len(users), "status": status})
-            self._maybe_restart(status, forced=restart)
-            return
+            if path == "/perms/remove":
+                restart = (query.get("restart") or ["0"])[0].lower() in ("1", "true", "yes")
+                ids = payload.get("ids") if isinstance(payload, dict) else payload
+                with _PERMS_LOCK:
+                    updated = runtime.remove_perms(ids or [])
+                status = runtime.get_status()
+                users = updated.get("users", {}) if isinstance(updated.get("users", {}), dict) else {}
+                self._send_json(200, {"count": len(users), "status": status})
+                self._maybe_restart(status, forced=restart)
+                return
 
-        if path == "/perms/remove":
-            restart = (query.get("restart") or ["0"])[0].lower() in ("1", "true", "yes")
-            ids = payload.get("ids") if isinstance(payload, dict) else payload
-            updated = runtime.remove_perms(ids or [])
-            status = runtime.get_status()
-            users = updated.get("users", {}) if isinstance(updated.get("users", {}), dict) else {}
-            self._send_json(200, {"count": len(users), "status": status})
-            self._maybe_restart(status, forced=restart)
-            return
+            if path == "/actions/restart":
+                self._send_json(202, {"status": "restarting"})
+                self._maybe_restart(runtime.get_status(), forced=True)
+                return
 
-        if path == "/actions/restart":
-            self._send_json(202, {"status": "restarting"})
-            self._maybe_restart(runtime.get_status(), forced=True)
-            return
-
-        self._send_json(404, {"error": "not_found"})
+            self._send_json(404, {"error": "not_found"})
+        except Exception:
+            traceback.print_exc()
+            try:
+                self._send_json(500, {"error": "internal_error"})
+            except Exception:
+                pass
 
     def log_message(self, format: str, *args: Any) -> None:
         print(f"[connect] {self.address_string()} - {format % args}")
