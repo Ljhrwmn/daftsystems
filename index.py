@@ -23,10 +23,31 @@ def _parse_server_id(config):
 
 
 def _build_bot():
-    return commands.Bot(
-        command_prefix=commands.when_mentioned,
-        intents=disnake.Intents.all(),
-    )
+    bot_cls = getattr(commands, "InteractionBot", commands.Bot)
+    kwargs = {"intents": disnake.Intents.all()}
+    if bot_cls is commands.Bot:
+        kwargs["command_prefix"] = commands.when_mentioned
+    return bot_cls(**kwargs)
+
+
+async def _sync_global_commands(bot: commands.Bot) -> bool:
+    sync_methods = ("sync_commands", "sync_all_commands", "_sync_application_commands")
+    for name in sync_methods:
+        method = getattr(bot, name, None)
+        if not callable(method):
+            continue
+        try:
+            await method()
+            print(f"[slash] Comandos globais sincronizados ({name}).")
+            return True
+        except TypeError as exc:
+            print(f"[slash] Sync global nao suportado via {name}: {exc}")
+            continue
+        except Exception as exc:
+            print(f"[slash] Falha ao sincronizar comandos globais ({name}): {exc}")
+            return False
+    print("[slash] Sync global nao suportado nesta versao do disnake.")
+    return False
 
 
 def _register_events(bot):
@@ -51,11 +72,7 @@ def _register_events(bot):
         runtime.mark_ready()
         if not getattr(bot, "_slash_sync_done", False):
             bot._slash_sync_done = True
-            try:
-                await bot.sync_commands()
-                print("[slash] Comandos globais sincronizados.")
-            except Exception as exc:
-                print(f"[slash] Falha ao sincronizar comandos globais: {exc}")
+            await _sync_global_commands(bot)
 
 
 def _load_extensions(bot):
