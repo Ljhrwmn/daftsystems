@@ -3,8 +3,6 @@ from disnake import *
 from disnake.ext import commands
 
 import os
-import asyncio
-import time
 
 from Functions.Bootstrap import ensure_initial_setup
 from connect import runtime
@@ -24,61 +22,12 @@ def _parse_server_id(config):
         return None
 
 
-def _build_bot(server_id):
+def _build_bot():
     return commands.Bot(
         command_prefix=commands.when_mentioned,
         intents=disnake.Intents.all(),
-        test_guilds=[server_id],
     )
 
-
-
-
-def _get_server_id_from_config():
-    return _parse_server_id(runtime.load_config())
-
-
-async def _sync_slash_commands(bot: commands.Bot, guild_id: int) -> bool:
-    if not bot.get_guild(guild_id):
-        print(f"[slash] Bot nao esta no servidor {guild_id}.")
-        return False
-    try:
-        await bot.sync_commands(guild_ids=[guild_id])
-        print(f"[slash] Comandos sincronizados no servidor {guild_id}.")
-        return True
-    except Exception as exc:
-        print(f"[slash] Falha ao sincronizar comandos em {guild_id}: {exc}")
-        return False
-
-
-async def _watch_server_id(bot: commands.Bot) -> None:
-    last_success = getattr(bot, "_slash_sync_guild_id", None)
-    last_attempt_id = None
-    last_attempt_at = 0.0
-    while True:
-        await asyncio.sleep(5)
-        if bot.is_closed():
-            return
-        server_id = _get_server_id_from_config()
-        if not server_id:
-            continue
-        if server_id == last_success:
-            continue
-        now = time.monotonic()
-        if server_id == last_attempt_id and (now - last_attempt_at) < 30:
-            continue
-        last_attempt_id = server_id
-        last_attempt_at = now
-        ok = await _sync_slash_commands(bot, server_id)
-        if ok:
-            last_success = server_id
-            bot._slash_sync_guild_id = server_id
-
-
-async def _sync_and_store(bot: commands.Bot, guild_id: int) -> None:
-    ok = await _sync_slash_commands(bot, guild_id)
-    if ok:
-        bot._slash_sync_guild_id = guild_id
 
 def _register_events(bot):
     @bot.event
@@ -100,12 +49,13 @@ def _register_events(bot):
             bot.loop.create_task(sync_emojis(bot))
         bot.loop.create_task(executar_acoes(bot))
         runtime.mark_ready()
-        if not getattr(bot, "_slash_sync_started", False):
-            bot._slash_sync_started = True
-            current_server_id = _get_server_id_from_config()
-            if current_server_id:
-                bot.loop.create_task(_sync_and_store(bot, current_server_id))
-            bot.loop.create_task(_watch_server_id(bot))
+        if not getattr(bot, "_slash_sync_done", False):
+            bot._slash_sync_done = True
+            try:
+                await bot.sync_commands()
+                print("[slash] Comandos globais sincronizados.")
+            except Exception as exc:
+                print(f"[slash] Falha ao sincronizar comandos globais: {exc}")
 
 
 def _load_extensions(bot):
@@ -170,7 +120,7 @@ if __name__ == "__main__":
         raise SystemExit(0)
 
     connect_server.start_server(pending_mode=False)
-    bot = _build_bot(server)
+    bot = _build_bot()
     _register_events(bot)
     _load_extensions(bot)
     try:
