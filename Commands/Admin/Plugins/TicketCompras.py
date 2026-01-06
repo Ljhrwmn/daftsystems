@@ -44,6 +44,8 @@ _PANEL_TOGGLE_LOG = "VendasTicketCompras_ToggleLog"
 _PANEL_TOGGLE_LOG_CHANNEL = "VendasTicketCompras_ToggleLogChannel"
 _PANEL_SHOW_HELP = "VendasTicketCompras_Help"
 _PANEL_HIDE_HELP = "VendasTicketCompras_HideHelp"
+_PANEL_SHOW_FILTERS = "VendasTicketCompras_ShowFilters"
+_PANEL_HIDE_FILTERS = "VendasTicketCompras_HideFilters"
 
 _TICKET_ADMIN_SCOPES = [
     "ticket.panel",
@@ -557,6 +559,7 @@ class TicketCompras(commands.Cog):
         self._state = _load_state()
         self._state_lock = asyncio.Lock()
         self._help_open_messages: set[int] = set()
+        self._filters_open_messages: set[int] = set()
         self._vendas_patched = False
         self._ensure_vendas_patch()
         self._poll_open_tickets.start()
@@ -679,10 +682,13 @@ class TicketCompras(commands.Cog):
         return components
 
     def _build_ticketcompras_panel(self, inter: disnake.MessageInteraction, cfg: Dict[str, Any]) -> List[ui.UIComponent]:
+        if self._is_filters_open(inter):
+            return self._build_filters_panel(inter, cfg)
         return self._build_config_panel(inter, cfg, show_help=self._is_help_open(inter))
 
     async def _show_vendas_panel(self, inter: disnake.MessageInteraction) -> None:
         self._set_help_open(inter, False)
+        self._set_filters_open(inter, False)
         panel = self._build_vendas_panel(inter)
         if inter.response.is_done():
             await inter.edit_original_message(components=panel, embeds=[])
@@ -704,11 +710,6 @@ class TicketCompras(commands.Cog):
         prompt_age = _safe_int(cfg.get("prompt_max_age_minutes", 30), 30, min_value=1, max_value=1440)
         auto_rename = bool(cfg.get("auto_rename", True))
         send_empty = bool(cfg.get("send_when_empty", True))
-        log_cfg = cfg.get("log", {}) if isinstance(cfg.get("log"), dict) else {}
-        log_enabled = bool(log_cfg.get("enabled", False))
-        log_channel = bool(log_cfg.get("use_ticket_logs_channel", True))
-        only_ids = cfg.get("categorias_apenas", []) if isinstance(cfg.get("categorias_apenas"), list) else []
-        ignore_ids = cfg.get("categorias_ignorar", []) if isinstance(cfg.get("categorias_ignorar"), list) else []
 
         header = "**TicketCompra - Configuracao**\n-# Fluxo de compras recentes dentro do ticket."
         summary = (
@@ -724,17 +725,6 @@ class TicketCompras(commands.Cog):
 
         toggle_label = "Desativar sistema" if enabled else "Ativar sistema"
         toggle_style = disnake.ButtonStyle.danger if enabled else disnake.ButtonStyle.success
-
-        filters = (
-            f"{fields} **Categorias**\n"  # noqa: F403
-            f"-# Somente: `{_format_id_list(only_ids, 'todas')}`\n"
-            f"-# Ignorar: `{_format_id_list(ignore_ids, 'nenhuma')}`"
-        )
-        logs = (
-            f"{db} **Log**\n"  # noqa: F403
-            f"-# Ativo: `{_bool_label(log_enabled)}`\n"
-            f"-# Canal tickets: `{_bool_label(log_channel)}`"
-        )
 
         parts: List[ui.UIComponent] = [
             _section_with_thumb(header, inter),
@@ -771,9 +761,75 @@ class TicketCompras(commands.Cog):
                 ui.Button(label="Textos 3/3", emoji=mensagem, style=disnake.ButtonStyle.primary, custom_id=_PANEL_EDIT_TEXTS_C),  # noqa: F403
                 ui.Button(label="Voltar", emoji=voltar, style=disnake.ButtonStyle.secondary, custom_id=_PANEL_BACK_ID),  # noqa: F403
             ),
+            ui.ActionRow(
+                ui.Button(
+                    label="Filtros e logs",
+                    emoji=fields,
+                    style=disnake.ButtonStyle.primary,
+                    custom_id=_PANEL_SHOW_FILTERS,
+                ),  # noqa: F403
+            ),
         ]
-        panels: List[ui.UIComponent] = [
-            ui.Container(*parts),
+        panels: List[ui.UIComponent] = [ui.Container(*parts)]
+        if show_help:
+            panels.append(self._build_help_panel(inter))
+        return panels
+
+    async def _refresh_config_panel(self, inter: disnake.MessageInteraction) -> None:
+        cfg = _load_config()
+        panel = self._build_ticketcompras_panel(inter, cfg)
+        await _v2_edit_original(inter, panel)
+
+    def _help_message_id(self, inter: disnake.MessageInteraction) -> Optional[int]:
+        message = getattr(inter, "message", None)
+        msg_id = getattr(message, "id", None) if message else None
+        return int(msg_id) if msg_id else None
+
+    def _is_help_open(self, inter: disnake.MessageInteraction) -> bool:
+        msg_id = self._help_message_id(inter)
+        return bool(msg_id and msg_id in self._help_open_messages)
+
+    def _set_help_open(self, inter: disnake.MessageInteraction, value: bool) -> None:
+        msg_id = self._help_message_id(inter)
+        if not msg_id:
+            return
+        if value:
+            self._help_open_messages.add(msg_id)
+        else:
+            self._help_open_messages.discard(msg_id)
+
+    def _is_filters_open(self, inter: disnake.MessageInteraction) -> bool:
+        msg_id = self._help_message_id(inter)
+        return bool(msg_id and msg_id in self._filters_open_messages)
+
+    def _set_filters_open(self, inter: disnake.MessageInteraction, value: bool) -> None:
+        msg_id = self._help_message_id(inter)
+        if not msg_id:
+            return
+        if value:
+            self._filters_open_messages.add(msg_id)
+        else:
+            self._filters_open_messages.discard(msg_id)
+
+    def _build_filters_panel(self, inter: disnake.MessageInteraction, cfg: Dict[str, Any]) -> List[ui.UIComponent]:
+        only_ids = cfg.get("categorias_apenas", []) if isinstance(cfg.get("categorias_apenas"), list) else []
+        ignore_ids = cfg.get("categorias_ignorar", []) if isinstance(cfg.get("categorias_ignorar"), list) else []
+        log_cfg = cfg.get("log", {}) if isinstance(cfg.get("log"), dict) else {}
+        log_enabled = bool(log_cfg.get("enabled", False))
+        log_channel = bool(log_cfg.get("use_ticket_logs_channel", True))
+
+        filters = (
+            f"{fields} **Categorias**\n"  # noqa: F403
+            f"-# Somente: `{_format_id_list(only_ids, 'todas')}`\n"
+            f"-# Ignorar: `{_format_id_list(ignore_ids, 'nenhuma')}`"
+        )
+        logs = (
+            f"{db} **Log**\n"  # noqa: F403
+            f"-# Ativo: `{_bool_label(log_enabled)}`\n"
+            f"-# Canal tickets: `{_bool_label(log_channel)}`"
+        )
+
+        return [
             ui.Container(
                 _section_with_thumb("**Filtros e logs**", inter),
                 ui.Separator(),
@@ -794,35 +850,15 @@ class TicketCompras(commands.Cog):
                         style=disnake.ButtonStyle.primary,
                         custom_id=_PANEL_TOGGLE_LOG_CHANNEL,
                     ),  # noqa: F403
+                    ui.Button(
+                        label="Voltar",
+                        emoji=voltar,  # noqa: F403
+                        style=disnake.ButtonStyle.secondary,
+                        custom_id=_PANEL_HIDE_FILTERS,
+                    ),
                 ),
-            ),
+            )
         ]
-        if show_help:
-            panels.append(self._build_help_panel(inter))
-        return panels
-
-    async def _refresh_config_panel(self, inter: disnake.MessageInteraction) -> None:
-        cfg = _load_config()
-        panel = self._build_config_panel(inter, cfg, show_help=self._is_help_open(inter))
-        await _v2_edit_original(inter, panel)
-
-    def _help_message_id(self, inter: disnake.MessageInteraction) -> Optional[int]:
-        message = getattr(inter, "message", None)
-        msg_id = getattr(message, "id", None) if message else None
-        return int(msg_id) if msg_id else None
-
-    def _is_help_open(self, inter: disnake.MessageInteraction) -> bool:
-        msg_id = self._help_message_id(inter)
-        return bool(msg_id and msg_id in self._help_open_messages)
-
-    def _set_help_open(self, inter: disnake.MessageInteraction, value: bool) -> None:
-        msg_id = self._help_message_id(inter)
-        if not msg_id:
-            return
-        if value:
-            self._help_open_messages.add(msg_id)
-        else:
-            self._help_open_messages.discard(msg_id)
 
     def _build_help_panel(self, inter: disnake.MessageInteraction) -> ui.UIComponent:
         header = "**Instrucoes - TicketCompra**"
@@ -1369,6 +1405,7 @@ class TicketCompras(commands.Cog):
         if cid == _PANEL_OPEN_ID:
             if not await self._require_config_access(inter):
                 return
+            self._set_filters_open(inter, False)
             panel = self._build_ticketcompras_panel(inter, _load_config())
             await _edit_message(panel)
             return
@@ -1376,6 +1413,7 @@ class TicketCompras(commands.Cog):
         if cid == _PANEL_EXPAND_ID:
             if not await self._require_config_access(inter):
                 return
+            self._set_filters_open(inter, False)
             panel = self._build_ticketcompras_panel(inter, _load_config())
             await _edit_message(panel)
             return
@@ -1384,6 +1422,7 @@ class TicketCompras(commands.Cog):
             if not await self._require_config_access(inter):
                 return
             self._set_help_open(inter, True)
+            self._set_filters_open(inter, False)
             panel = self._build_ticketcompras_panel(inter, _load_config())
             await _edit_message(panel)
             return
@@ -1392,6 +1431,23 @@ class TicketCompras(commands.Cog):
             if not await self._require_config_access(inter):
                 return
             self._set_help_open(inter, False)
+            panel = self._build_ticketcompras_panel(inter, _load_config())
+            await _edit_message(panel)
+            return
+
+        if cid == _PANEL_SHOW_FILTERS:
+            if not await self._require_config_access(inter):
+                return
+            self._set_filters_open(inter, True)
+            self._set_help_open(inter, False)
+            panel = self._build_ticketcompras_panel(inter, _load_config())
+            await _edit_message(panel)
+            return
+
+        if cid == _PANEL_HIDE_FILTERS:
+            if not await self._require_config_access(inter):
+                return
+            self._set_filters_open(inter, False)
             panel = self._build_ticketcompras_panel(inter, _load_config())
             await _edit_message(panel)
             return
