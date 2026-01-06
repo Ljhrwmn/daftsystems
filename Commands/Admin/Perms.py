@@ -187,6 +187,38 @@ def _blocked_systems(user_id: Any) -> Dict[str, str]:
     return blocked
 
 
+def _filter_scopes(actor_id: Any, scopes: List[Dict[str, Any]], blocked: Dict[str, str]) -> Tuple[List[Dict[str, Any]], List[str]]:
+    if not scopes:
+        return [], []
+    if not blocked:
+        return [item for item in scopes if verificar_permissao(actor_id, item.get("key", ""))], []
+    filtered: List[Dict[str, Any]] = []
+    blocked_in_group: List[str] = []
+    for item in scopes:
+        prefix = _scope_prefix(item.get("key", ""))
+        if prefix in blocked:
+            blocked_in_group.append(prefix)
+            continue
+        if not verificar_permissao(actor_id, item.get("key", "")):
+            continue
+        filtered.append(item)
+    return filtered, blocked_in_group
+
+
+def _available_groups(actor_id: Any) -> Tuple[List[Dict[str, Any]], Dict[str, str], List[str]]:
+    blocked = _blocked_systems(actor_id)
+    available: List[Dict[str, Any]] = []
+    hidden: List[str] = []
+    for group in PERM_GROUPS:
+        scopes = group.get("scopes", []) if isinstance(group.get("scopes", []), list) else []
+        filtered, _ = _filter_scopes(actor_id, scopes, blocked)
+        if filtered:
+            available.append(group)
+        else:
+            hidden.append(group.get("label", group.get("id", "grupo")))
+    return available, blocked, hidden
+
+
 def _group_by_id(group_id: str) -> Optional[Dict[str, Any]]:
     for group in PERM_GROUPS:
         if group["id"] == group_id:
@@ -236,7 +268,7 @@ def _render_main_panel() -> Tuple[disnake.Embed, List[disnake.ui.Button]]:
     return embed, components
 
 
-def _render_user_panel(user_id: str) -> Tuple[disnake.Embed, List[disnake.ui.UIComponent]]:
+def _render_user_panel(actor_id: Any, user_id: str) -> Tuple[disnake.Embed, List[disnake.ui.UIComponent]]:
     perms = load_perms_db()
     users = perms.get("users", {}) if isinstance(perms.get("users", {}), dict) else {}
     entry = users.get(str(user_id), {"allow": [], "deny": []})
@@ -244,10 +276,35 @@ def _render_user_panel(user_id: str) -> Tuple[disnake.Embed, List[disnake.ui.UIC
     allow = entry.get("allow", []) if isinstance(entry.get("allow", []), list) else []
     deny = entry.get("deny", []) if isinstance(entry.get("deny", []), list) else []
 
+    available_groups, blocked, hidden = _available_groups(actor_id)
+    options = [
+        disnake.SelectOption(label=group["label"], value=group["id"], description=group.get("desc", "")[:90])
+        for group in available_groups
+    ]
+    if not options:
+        options = [
+            disnake.SelectOption(
+                label="Nenhum grupo disponivel",
+                value="__none__",
+                description="Sem modulos acessiveis para editar.",
+            )
+        ]
+
+    blocked_note = ""
+    if blocked:
+        blocked_note = "\nBloqueios: " + " | ".join(sorted(blocked.values()))
+    hidden_note = ""
+    if hidden:
+        hidden_note = "\nGrupos ocultos: " + ", ".join(sorted(hidden))
+    limit_note = ""
+    if len(available_groups) > 25:
+        limit_note = f"\nMostrando 25 de {len(available_groups)} grupos."
+
     description = (
         f"Usuario: <@{user_id}>\n\n"
         f"Allow: {_format_list(allow)}\n"
         f"Deny: {_format_list(deny)}"
+        f"{blocked_note}{hidden_note}{limit_note}"
     )
 
     embed = disnake.Embed(
@@ -259,10 +316,8 @@ def _render_user_panel(user_id: str) -> Tuple[disnake.Embed, List[disnake.ui.UIC
     group_select = disnake.ui.StringSelect(
         placeholder="Selecionar grupo para editar",
         custom_id=f"PermsGroupSelect:{user_id}",
-        options=[
-            disnake.SelectOption(label=group["label"], value=group["id"], description=group.get("desc", "")[:90])
-            for group in PERM_GROUPS
-        ],
+        options=options[:25],
+        disabled=options[0].value == "__none__",
     )
 
     components: List[disnake.ui.UIComponent] = [
@@ -289,15 +344,9 @@ def _render_group_panel(actor_id: Any, user_id: str, group_id: str) -> Tuple[dis
     deny = entry.get("deny", []) if isinstance(entry.get("deny", []), list) else []
 
     group = _group_by_id(group_id)
-    scopes = group.get("scopes", []) if group else []
+    scopes_raw = group.get("scopes", []) if group else []
     blocked = _blocked_systems(actor_id)
-    blocked_in_group: List[str] = []
-    if blocked and scopes:
-        for item in scopes:
-            prefix = _scope_prefix(item["key"])
-            if prefix in blocked:
-                blocked_in_group.append(prefix)
-        scopes = [item for item in scopes if _scope_prefix(item["key"]) not in blocked]
+    scopes, blocked_in_group = _filter_scopes(actor_id, scopes_raw, blocked)
     scope_keys = [item["key"] for item in scopes]
 
     allow_options = [
@@ -327,24 +376,39 @@ def _render_group_panel(actor_id: Any, user_id: str, group_id: str) -> Tuple[dis
         if reasons:
             blocked_note = "\nBloqueios: " + " | ".join(reasons)
 
+    limit_note = ""
+    if len(scopes) > 25:
+        limit_note = f"\nMostrando 25 de {len(scopes)} permissoes."
+    empty_note = ""
+    if not scopes:
+        empty_note = "\nNenhuma permissao disponivel para este grupo com os bloqueios atuais."
+
     embed = disnake.Embed(
         title=f"Grupo: {group['label'] if group else group_id}",
         description=(
             f"Usuario: <@{user_id}>\n"
             f"Scopes: {', '.join(scope_keys) if scope_keys else '(nenhum)'}"
-            f"{blocked_note}"
+            f"{blocked_note}{limit_note}{empty_note}"
         ),
         color=disnake.Color.dark_theme(),
     )
+
+    if not scopes:
+        components = [
+            disnake.ui.ActionRow(
+                disnake.ui.Button(style=disnake.ButtonStyle.secondary, label="Voltar", emoji=voltar, custom_id=f"PermsUserBack:{user_id}"),  # noqa: F403
+            ),
+        ]
+        return embed, components
 
     components: List[disnake.ui.UIComponent] = [
         disnake.ui.ActionRow(
             disnake.ui.StringSelect(
                 placeholder="Permitir",
                 custom_id=f"PermsAllow:{user_id}:{group_id}",
-                options=allow_options,
+                options=allow_options[:25],
                 min_values=0,
-                max_values=len(allow_options) if allow_options else 1,
+                max_values=min(len(allow_options), 25) if allow_options else 1,
                 disabled=not bool(allow_options),
             )
         ),
@@ -352,9 +416,9 @@ def _render_group_panel(actor_id: Any, user_id: str, group_id: str) -> Tuple[dis
             disnake.ui.StringSelect(
                 placeholder="Negar",
                 custom_id=f"PermsDeny:{user_id}:{group_id}",
-                options=deny_options,
+                options=deny_options[:25],
                 min_values=0,
-                max_values=len(deny_options) if deny_options else 1,
+                max_values=min(len(deny_options), 25) if deny_options else 1,
                 disabled=not bool(deny_options),
             )
         ),
@@ -440,7 +504,7 @@ class PermsAdvancedModal(disnake.ui.Modal):
         perms["users"] = users
         save_perms_db(perms)
 
-        embed, components = _render_user_panel(self.user_id)
+        embed, components = _render_user_panel(inter.user.id, self.user_id)
         await inter.response.edit_message(embed=embed, components=components)
 
 
@@ -507,7 +571,7 @@ class PermsCommand(commands.Cog):
             users[str(user_id)] = entry
             perms["users"] = users
             save_perms_db(perms)
-            embed, components = _render_user_panel(user_id)
+            embed, components = _render_user_panel(inter.user.id, user_id)
             return await inter.response.edit_message(embed=embed, components=components)
 
         if cid.startswith("PermsUserClear:"):
@@ -520,7 +584,7 @@ class PermsCommand(commands.Cog):
             users[str(user_id)] = entry
             perms["users"] = users
             save_perms_db(perms)
-            embed, components = _render_user_panel(user_id)
+            embed, components = _render_user_panel(inter.user.id, user_id)
             return await inter.response.edit_message(embed=embed, components=components)
 
         if cid.startswith("PermsUserAdvanced:"):
@@ -539,7 +603,7 @@ class PermsCommand(commands.Cog):
 
         if cid.startswith("PermsUserBack:"):
             user_id = cid.split(":", 1)[1]
-            embed, components = _render_user_panel(user_id)
+            embed, components = _render_user_panel(inter.user.id, user_id)
             return await inter.response.edit_message(embed=embed, components=components)
 
     @commands.Cog.listener("on_dropdown")
@@ -557,12 +621,12 @@ class PermsCommand(commands.Cog):
                 users[str(user_id)] = {"allow": ["*"], "deny": []}
                 perms["users"] = users
                 save_perms_db(perms)
-            embed, components = _render_user_panel(str(user_id))
+            embed, components = _render_user_panel(inter.user.id, str(user_id))
             return await inter.response.edit_message(embed=embed, components=components)
 
         if cid == "PermsSelectEdit":
             user_id = inter.values[0]
-            embed, components = _render_user_panel(str(user_id))
+            embed, components = _render_user_panel(inter.user.id, str(user_id))
             return await inter.response.edit_message(embed=embed, components=components)
 
         if cid == "PermsSelectRemove":
@@ -578,6 +642,8 @@ class PermsCommand(commands.Cog):
         if cid.startswith("PermsGroupSelect:"):
             user_id = cid.split(":", 1)[1]
             group_id = inter.values[0]
+            if group_id == "__none__":
+                return
             embed, components = _render_group_panel(inter.user.id, user_id, group_id)
             return await inter.response.edit_message(embed=embed, components=components)
 
@@ -593,8 +659,13 @@ class PermsCommand(commands.Cog):
             if not group:
                 return
 
-            scope_keys = [item["key"] for item in group.get("scopes", [])]
-            selected = list(inter.values)
+            scopes_raw = group.get("scopes", []) if isinstance(group.get("scopes", []), list) else []
+            scopes, _ = _filter_scopes(inter.user.id, scopes_raw, _blocked_systems(inter.user.id))
+            scope_keys = [item["key"] for item in scopes]
+            if not scope_keys:
+                embed, components = _render_group_panel(inter.user.id, user_id, group_id)
+                return await inter.response.edit_message(embed=embed, components=components)
+            selected = [item for item in inter.values if item in scope_keys]
 
             perms = load_perms_db()
             users = perms.get("users", {}) if isinstance(perms.get("users", {}), dict) else {}
