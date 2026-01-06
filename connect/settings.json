@@ -2,6 +2,6 @@
     "host": "0.0.0.0",
     "port": 8787,
     "api_key": "nwzjd0A42janoemanw39",
-    "mask_token_default": true,
-    "auto_restart_on_ready": true
+    "mask_token_default": false,
+    "auto_restart_on_ready": false
 }
