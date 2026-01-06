@@ -74,6 +74,29 @@ def _restart_process(delay: float = 0.6) -> None:
     threading.Thread(target=_runner, daemon=True).start()
 
 
+
+
+def _pending_watchdog(server, interval: float = 2.0) -> None:
+    while True:
+        time.sleep(interval)
+        if not getattr(server, "pending_mode", False):
+            return
+        status = runtime.get_status()
+        if not status.get("pending"):
+            auto_restart = bool(server.settings.get("auto_restart_on_ready", True))
+            if auto_restart:
+                print("[connect] Config pronta detectada. Reiniciando...")
+                _restart_process()
+            else:
+                print("[connect] Config pronta detectada, auto_restart_off.")
+            return
+
+
+def _start_pending_watchdog(server) -> None:
+    thread = threading.Thread(target=_pending_watchdog, args=(server,), daemon=True)
+    thread.start()
+
+
 class _ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
     daemon_threads = True
 
@@ -255,6 +278,8 @@ def start_server(pending_mode: bool) -> Tuple[_ThreadedHTTPServer, threading.Thr
     host = settings.get("host", "0.0.0.0")
     port = int(settings.get("port", 8787))
     server = _ThreadedHTTPServer((host, port), ConnectHandler, settings, pending_mode)
+    if pending_mode:
+        _start_pending_watchdog(server)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     print(f"[connect] listening on {host}:{port}")
@@ -268,6 +293,8 @@ def serve_forever(pending_mode: bool) -> None:
     host = settings.get("host", "0.0.0.0")
     port = int(settings.get("port", 8787))
     server = _ThreadedHTTPServer((host, port), ConnectHandler, settings, pending_mode)
+    if pending_mode:
+        _start_pending_watchdog(server)
     print(f"[connect] listening on {host}:{port}")
     try:
         server.serve_forever()
