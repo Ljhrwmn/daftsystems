@@ -255,6 +255,41 @@ DEFAULT_VENDAS_CONFIG = {
     "marca": {"cores": {"principal": "000000", "sec": "000000"}, "url": ""},
 }
 
+DEFAULT_TICKET_COMPRAS_CONFIG = {
+    "enabled": True,
+    "window_hours": 24,
+    "max_results": 5,
+    "prompt_max_age_minutes": 30,
+    "send_when_empty": True,
+    "auto_rename": True,
+    "categorias_apenas": [],
+    "categorias_ignorar": [],
+    "texts": {
+        "title": "Compras encontradas",
+        "subtitle": "Encontramos {count} compra(s) feita(s) por voce.",
+        "helper": "Caso este ticket nao seja sobre um produto adquirido, clique em \"{skip_label}\".",
+        "select_placeholder": "Selecione uma das suas ultimas compras",
+        "skip_label": "Nao e sobre um produto adquirido",
+        "empty": "Nenhuma compra recente encontrada neste periodo.",
+        "selected_title": "Pedido selecionado",
+        "selected_intro": "Ticket para tratar sobre o produto {produto}.",
+        "selected_purchase_of": "Confira abaixo os detalhes da compra do {usuario}:",
+        "selected_detail_title": "Detalhes",
+        "selected_stats_title": "Estatisticas",
+        "selected_footer": "Forneca as informacoes necessarias e aguarde a equipe.",
+        "ignored_title": "Ticket sem produto adquirido",
+        "ignored_body": "Voce indicou que este ticket nao e sobre uma compra recente.",
+    },
+    "rename": {
+        "thread_template": "{produto} - {usuario}",
+        "channel_template": "{produto}-{usuario}",
+    },
+    "log": {
+        "enabled": False,
+        "use_ticket_logs_channel": True,
+    },
+}
+
 
 def _default_json_files() -> Iterable[Tuple[Path, Dict[str, Any], bool]]:
     return (
@@ -276,6 +311,8 @@ def _default_json_files() -> Iterable[Tuple[Path, Dict[str, Any], bool]]:
         (ROOT / "Database" / "Server" / "protection.json", DEFAULT_SERVER_PROTECTION, True),
         (ROOT / "Database" / "Tickets" / "ticket.json", {}, False),
         (ROOT / "Database" / "Tickets" / "ticketsAbertos.json", {}, False),
+        (ROOT / "Database" / "Tickets" / "compras_config.json", DEFAULT_TICKET_COMPRAS_CONFIG, True),
+        (ROOT / "Database" / "Tickets" / "compras_state.json", {"version": 1, "entries": {}}, False),
         (ROOT / "Database" / "Vendas" / "bancosbloqueados.json", DEFAULT_VENDAS_BANCOS, True),
         (ROOT / "Database" / "Vendas" / "carrinhos.json", {}, False),
         (ROOT / "Database" / "Vendas" / "cupons.json", {}, False),

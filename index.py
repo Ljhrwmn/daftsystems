@@ -81,6 +81,7 @@ def _load_extensions(bot):
 
     bot.load_extension("Commands.Admin.Plugins.BoasVindas")
     bot.load_extension("Commands.Admin.Plugins.Ticket")
+    bot.load_extension("Commands.Admin.Plugins.TicketCompras")
     bot.load_extension("Commands.Admin.Plugins.Definicoes")
     bot.load_extension("Commands.Admin.Plugins.Personalizacao")
     bot.load_extension("Commands.Admin.Plugins.AcoesAutomaticas")

@@ -179,6 +179,88 @@ def _product_colour(produto: Dict[str, Any], fallback: disnake.Colour) -> disnak
     return fallback
 
 
+_TICKET_COMPRAS_CONFIG_PATH = os.path.join("Database", "Tickets", "compras_config.json")
+_TICKET_COMPRAS_PANEL_ID = "VendasTicketCompras_Expand"
+_ticketcompras_integrated = True
+
+
+def _safe_int(value: Any, default: int, *, min_value: Optional[int] = None, max_value: Optional[int] = None) -> int:
+    try:
+        parsed = int(str(value).strip())
+    except Exception:
+        return default
+    if min_value is not None:
+        parsed = max(min_value, parsed)
+    if max_value is not None:
+        parsed = min(max_value, parsed)
+    return parsed
+
+
+def _safe_float(value: Any, default: float, *, min_value: Optional[float] = None, max_value: Optional[float] = None) -> float:
+    try:
+        parsed = float(str(value).strip().replace(",", "."))
+    except Exception:
+        return default
+    if min_value is not None:
+        parsed = max(min_value, parsed)
+    if max_value is not None:
+        parsed = min(max_value, parsed)
+    return parsed
+
+
+def _load_ticket_compras_config() -> Dict[str, Any]:
+    cfg = _load_json(_TICKET_COMPRAS_CONFIG_PATH, {})
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def _ticket_compras_status(flag: bool) -> str:
+    return "Ativo" if flag else "Desativado"
+
+
+def _build_ticket_compras_entry(inter: disnake.MessageInteraction) -> ui.UIComponent:
+    cfg = _load_ticket_compras_config()
+    enabled = bool(cfg.get("enabled", True))
+    window_hours = _safe_float(cfg.get("window_hours", 24), 24.0, min_value=1.0, max_value=720.0)
+    max_results = _safe_int(cfg.get("max_results", 5), 5, min_value=1, max_value=25)
+
+    vendas_ok, vendas_reason = verificar_acesso_sistema(inter.user.id, "vendas")
+    ticket_ok, ticket_reason = verificar_acesso_sistema(inter.user.id, "ticket")
+    perms_ok, _ = avaliar_permissao(inter.user.id, "vendas.config")
+
+    header = (
+        "**Compras em Tickets**\n"
+        "-# Detecta compras recentes e sugere o produto no ticket."
+    )
+    status_line = f"{ligado if enabled else desligado} **Status:** `{_ticket_compras_status(enabled)}`"  # noqa: F403
+    detail_line = f"{clock} **Janela:** `{window_hours}h` - {caixa} **Max:** `{max_results}`"  # noqa: F403
+
+    extra_lines: List[str] = []
+    if not ticket_ok:
+        extra_lines.append(f"{negativo} {ticket_reason or 'Sistema de ticket bloqueado.'}")  # noqa: F403
+    if not vendas_ok:
+        extra_lines.append(f"{negativo} {vendas_reason or 'Sistema de vendas bloqueado.'}")  # noqa: F403
+    if ticket_ok and vendas_ok and not perms_ok:
+        extra_lines.append(f"{negativo} Sem permissao em `vendas.config`.")  # noqa: F403
+
+    details = "\n".join([status_line, detail_line] + extra_lines)
+    disabled = not (ticket_ok and vendas_ok and perms_ok)
+
+    return ui.Container(
+        _section_with_optional_thumb(header, inter),
+        ui.Separator(),
+        ui.TextDisplay(details),
+        ui.ActionRow(
+            ui.Button(
+                label="Configurar compras no ticket",
+                emoji=recibo,  # noqa: F403
+                style=disnake.ButtonStyle.primary,
+                custom_id=_TICKET_COMPRAS_PANEL_ID,
+                disabled=disabled,
+            )
+        ),
+    )
+
+
 
 _VENDAS_CUSTOM_ID_PREFIXES = (
     "AdicionarCupom_",
@@ -367,7 +449,12 @@ def ObterPainelPrincipal(inter: disnake.MessageInteraction) -> List[ui.UICompone
         f"{config3} **Status:** `Online`"  # noqa: F403
     )
 
-    return [
+    vendas_ok, _ = verificar_acesso_sistema(inter.user.id, "vendas")
+    ticket_ok, _ = verificar_acesso_sistema(inter.user.id, "ticket")
+    perms_ok, _ = avaliar_permissao(inter.user.id, "vendas.config")
+    ticket_button_disabled = not (vendas_ok and ticket_ok and perms_ok)
+
+    components = [
         ui.Container(
             _section_with_optional_thumb(header, inter),
             ui.Separator(),
@@ -410,6 +497,13 @@ def ObterPainelPrincipal(inter: disnake.MessageInteraction) -> List[ui.UICompone
                     disabled=True,
                 ),
                 ui.Button(
+                    style=disnake.ButtonStyle.primary,
+                    label="Compras no Ticket",
+                    emoji=recibo,  # noqa: F403
+                    custom_id=_TICKET_COMPRAS_PANEL_ID,
+                    disabled=ticket_button_disabled,
+                ),
+                ui.Button(
                     style=disnake.ButtonStyle.secondary,
                     label="Voltar",
                     emoji=voltar,  # noqa: F403
@@ -418,6 +512,7 @@ def ObterPainelPrincipal(inter: disnake.MessageInteraction) -> List[ui.UICompone
             ),
         )
     ]
+    return components
 
 
 def _format_optional_text(text: str, empty_label: str) -> str:
@@ -2405,17 +2500,23 @@ class VendasCommand(commands.Cog):
         inter: disnake.ApplicationCommandInteraction,
         opcao: str = commands.Param(description="Selecione um produto e campo", autocomplete=True),
     ):
+        async def _safe_send(*, content: str = "", components=None) -> None:
+            if inter.response.is_done():
+                await inter.followup.send(content=content, components=components, ephemeral=True)
+            else:
+                await inter.response.send_message(content=content, components=components, ephemeral=True)
+
         if not VerificarDM(inter):
-            return await inter.response.send_message(f"{negativo} Use este comando apenas em servidores.", ephemeral=True)  # noqa: F403
+            return await _safe_send(content=f"{negativo} Use este comando apenas em servidores.")  # noqa: F403
 
         ok, reason = avaliar_permissao(inter.user.id, "vendas.campos")
         if not ok:
-            return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
+            return await _safe_send(content=f"{negativo} {reason}")
         if opcao != "FaltamPermissoes":
             produto_id, campo_id = opcao.split(":")
-            await inter.response.send_message(components=ObterPainelGerenciarCampo(inter, produto_id, campo_id), ephemeral=True)
+            await _safe_send(components=ObterPainelGerenciarCampo(inter, produto_id, campo_id))
         else:
-            await inter.response.send_message(f"{negativo} Faltam permissões.", ephemeral=True)  # noqa: F403
+            await _safe_send(content=f"{negativo} Faltam permissoes.")  # noqa: F403
 
     @item.autocomplete("opcao")
     async def campo_autocomplete(self, inter: disnake.ApplicationCommandInteraction, string: str):

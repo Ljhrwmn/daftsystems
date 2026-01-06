@@ -281,7 +281,17 @@ async def _v2_edit_response(inter: Any, components: Optional[List[ui.UIComponent
 
 
 async def _v2_edit_original(inter: Any, components: Optional[List[ui.UIComponent]]) -> None:
-    await inter.edit_original_message(embeds=[], components=components)
+    try:
+        await inter.edit_original_message(embeds=[], components=components)
+    except disnake.NotFound:
+        # Original message may be gone (channel deleted or interaction expired); fall back to ephemeral response.
+        try:
+            if hasattr(inter, "response") and not inter.response.is_done():
+                await inter.response.send_message(components=components, ephemeral=True)
+            else:
+                await inter.followup.send(components=components, ephemeral=True)
+        except Exception:
+            pass
 
 
 async def _v2_msg_edit(message: Any, components: Optional[List[ui.UIComponent]]) -> None:
@@ -2410,7 +2420,7 @@ class TicketSystem(commands.Cog):
                     ui.Button(
                         label="Voltar",
                         emoji=voltar,  # noqa: F403
-                        custom_id=f"GerenciarCategoriasTicket_{ticket_id}",
+                        custom_id=f"CategoriasTicket_{ticket_id}",
                         style=disnake.ButtonStyle.secondary,
                     ),
                 ),
