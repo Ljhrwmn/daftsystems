@@ -155,15 +155,26 @@ def _brand_thumb_url(inter_or_guild: Any) -> str:
     return "https://cdn.discordapp.com/embed/avatars/0.png"
 
 
+def _safe_media_url(url: Any) -> str:
+    text = str(url or "").strip()
+    if not text:
+        return ""
+    if not re.match(r"^https?://", text, re.IGNORECASE):
+        return ""
+    if len(text) > 400:
+        return ""
+    return text
+
+
 def _section_with_optional_thumb(
     text: str,
     inter_or_guild: Any,
     *,
     thumb_url: str = "",
 ) -> ui.UIComponent:
-    url = str(thumb_url or "").strip()
+    url = _safe_media_url(thumb_url)
     if not url:
-        url = _brand_thumb_url(inter_or_guild)
+        url = _safe_media_url(_brand_thumb_url(inter_or_guild))
     if url:
         return ui.Section(ui.TextDisplay(text), accessory=ui.Thumbnail(url))
     return ui.TextDisplay(text)
@@ -544,8 +555,8 @@ def _build_produto_painel_components(
     criado = int(produto.get("criadoEm", int(datetime.now().timestamp())))
     campos = produto.get("campos", {}) if isinstance(produto.get("campos", {}), dict) else {}
     cupons = produto.get("cupons", {}) if isinstance(produto.get("cupons", {}), dict) else {}
-    icon_url = str(produto.get("assets", {}).get("icon", "") or "").strip()
-    banner_url = str(produto.get("assets", {}).get("banner", "") or "").strip()
+    icon_url = _safe_media_url(produto.get("assets", {}).get("icon", ""))
+    banner_url = _safe_media_url(produto.get("assets", {}).get("banner", ""))
 
     accent = _product_colour(produto, _brand_accent(inter_or_guild))
 
@@ -2313,7 +2324,7 @@ def ObterPainelLojaProduto(inter: disnake.MessageInteraction, produtoID: str) ->
         max_values=1,
     )
 
-    icon_url = str(produto.get("assets", {}).get("icon", "") or "").strip()
+    icon_url = _safe_media_url(produto.get("assets", {}).get("icon", ""))
 
     children: List[ui.UIComponent] = [
         _section_with_optional_thumb(header, inter, thumb_url=icon_url),
@@ -2323,7 +2334,7 @@ def ObterPainelLojaProduto(inter: disnake.MessageInteraction, produtoID: str) ->
         ui.ActionRow(select),
     ]
 
-    banner_url = str(produto.get("assets", {}).get("banner", "") or "").strip()
+    banner_url = _safe_media_url(produto.get("assets", {}).get("banner", ""))
     if banner_url:
         children.insert(1, ui.MediaGallery(disnake.MediaGalleryItem(banner_url)))
         children.insert(2, ui.Separator())
