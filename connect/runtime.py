@@ -31,7 +31,18 @@ def _atomic_write_json(path: Path, payload: Any) -> None:
     tmp_path = path.with_suffix(path.suffix + ".tmp")
     with tmp_path.open("w", encoding="utf-8") as handle:
         json.dump(payload, handle, indent=4, ensure_ascii=True)
-    tmp_path.replace(path)
+    try:
+        tmp_path.replace(path)
+    except Exception:
+        try:
+            with path.open("w", encoding="utf-8") as handle:
+                json.dump(payload, handle, indent=4, ensure_ascii=True)
+        finally:
+            try:
+                if tmp_path.exists():
+                    tmp_path.unlink()
+            except Exception:
+                pass
 
 
 def _deep_merge(base: Dict[str, Any], updates: Dict[str, Any]) -> Dict[str, Any]:
