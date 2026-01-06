@@ -206,10 +206,17 @@ class ConnectHandler(BaseHTTPRequestHandler):
                 return
 
             self._send_json(404, {"error": "not_found"})
-        except Exception:
+        except Exception as exc:
             traceback.print_exc()
             try:
-                self._send_json(500, {"error": "internal_error"})
+                self._send_json(
+                    500,
+                    {
+                        "error": "internal_error",
+                        "type": exc.__class__.__name__,
+                        "detail": str(exc),
+                    },
+                )
             except Exception:
                 pass
 
@@ -253,10 +260,17 @@ class ConnectHandler(BaseHTTPRequestHandler):
                 return
 
             self._send_json(404, {"error": "not_found"})
-        except Exception:
+        except Exception as exc:
             traceback.print_exc()
             try:
-                self._send_json(500, {"error": "internal_error"})
+                self._send_json(
+                    500,
+                    {
+                        "error": "internal_error",
+                        "type": exc.__class__.__name__,
+                        "detail": str(exc),
+                    },
+                )
             except Exception:
                 pass
 
