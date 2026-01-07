@@ -10,8 +10,11 @@ from Functions.CarregarEmojis import *
 from Functions.VerificarPerms import *
 from Functions.GerenciarCargosCanais import ObterCargos, salvarCargosDatabase
 import asyncio
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
+_APP_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_DEFAULT_MASTER_KEY = "qwajdndie9w9l.sjn"
+_DEFAULT_ECLOUD_URL = "https://auth.daftshore.shop/"
 def _thumb_url(inter_or_guild: Any) -> str:
     if isinstance(inter_or_guild, disnake.Guild):
         guild = inter_or_guild
@@ -132,14 +135,213 @@ def _load_main_config() -> Dict[str, Any]:
         return {}
 
 
-def _get_ecloud_access_code(config: Optional[Dict[str, Any]] = None) -> str:
-    cfg = config if isinstance(config, dict) else _load_main_config()
-    return str(cfg.get("ecloud_access_code") or "").strip()
+def _save_main_config(payload: Dict[str, Any]) -> None:
+    try:
+        with open("config.json", "w", encoding="utf-8") as config_file:
+            json.dump(payload, config_file, indent=4)
+    except Exception:
+        pass
 
 
-def _get_ecloud_api_url(config: Optional[Dict[str, Any]] = None) -> str:
+def _load_oauth_db() -> Dict[str, Any]:
+    try:
+        with open("Database/Auth/oauth.json", "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+            return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_oauth_db(payload: Dict[str, Any]) -> None:
+    try:
+        with open("Database/Auth/oauth.json", "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=4)
+    except Exception:
+        pass
+
+
+def _normalize_app_id(app_id: Any, fallback: str) -> str:
+    value = str(app_id or "").strip()
+    if value and _APP_ID_RE.fullmatch(value):
+        return value
+    return fallback
+
+
+def _get_ecloud_app_id(config: Optional[Dict[str, Any]] = None, oauth_db: Optional[Dict[str, Any]] = None, *, fallback: str = "default") -> str:
     cfg = config if isinstance(config, dict) else _load_main_config()
-    return str(cfg.get("ecloud_url") or "").strip()
+    db = oauth_db if isinstance(oauth_db, dict) else _load_oauth_db()
+    for key in ("ecloud_app_id", "ecloud_appid"):
+        raw = cfg.get(key)
+        if raw:
+            return _normalize_app_id(raw, fallback)
+    raw = db.get("appId") or db.get("app")
+    if raw:
+        return _normalize_app_id(raw, fallback)
+    return _normalize_app_id(fallback, "default")
+
+
+def _get_ecloud_admin_key(config: Optional[Dict[str, Any]] = None, oauth_db: Optional[Dict[str, Any]] = None) -> str:
+    cfg = config if isinstance(config, dict) else _load_main_config()
+    db = oauth_db if isinstance(oauth_db, dict) else _load_oauth_db()
+    value = str(cfg.get("ecloud_admin_key") or "").strip()
+    if value:
+        return value
+    value = str(db.get("adminKey") or "").strip()
+    if value:
+        return value
+    return ""
+
+
+def _get_ecloud_master_key(config: Optional[Dict[str, Any]] = None, oauth_db: Optional[Dict[str, Any]] = None) -> str:
+    cfg = config if isinstance(config, dict) else _load_main_config()
+    db = oauth_db if isinstance(oauth_db, dict) else _load_oauth_db()
+    value = str(cfg.get("ecloud_master_key") or "").strip()
+    if value:
+        return value
+    return str(db.get("masterKey") or "").strip()
+
+
+def _get_ecloud_access_code(config: Optional[Dict[str, Any]] = None, oauth_db: Optional[Dict[str, Any]] = None) -> str:
+    cfg = config if isinstance(config, dict) else _load_main_config()
+    db = oauth_db if isinstance(oauth_db, dict) else _load_oauth_db()
+    token = str(db.get("accessToken") or db.get("authorization") or "").strip()
+    if token:
+        return token
+    return str(cfg.get("ecloud_access_code") or cfg.get("ecloud_access_token") or "").strip()
+
+
+def _get_ecloud_api_url(config: Optional[Dict[str, Any]] = None, oauth_db: Optional[Dict[str, Any]] = None) -> str:
+    cfg = config if isinstance(config, dict) else _load_main_config()
+    value = str(cfg.get("ecloud_url") or "").strip()
+    if value:
+        return value
+    db = oauth_db if isinstance(oauth_db, dict) else _load_oauth_db()
+    return str(db.get("url") or "").strip()
+
+
+def _ensure_app_provisioned(url: str, app_id: str, master_key: str, oauth_db: Dict[str, Any]) -> Tuple[str, str, str]:
+    if not url:
+        return app_id, "", "URL nao configurada."
+    if not master_key:
+        return app_id, "", "Chave master nao configurada."
+    params: Dict[str, Any] = {}
+    if app_id:
+        params["appId"] = app_id
+    try:
+        response = requests.post(
+            url=f"{url}app/provision",
+            headers={"x-api-key": master_key},
+            params=params,
+            timeout=8,
+        )
+    except Exception as exc:
+        return app_id, "", f"Falha ao provisionar app ({exc})."
+    if response.status_code != 200:
+        return app_id, "", f"Falha ao provisionar app ({response.status_code})."
+    try:
+        data = response.json()
+    except Exception:
+        return app_id, "", "Resposta invalida ao provisionar app."
+    new_app_id = str(data.get("appId") or app_id or "").strip()
+    admin_key = str(data.get("adminKey") or "").strip()
+    if new_app_id:
+        oauth_db["appId"] = new_app_id
+    if admin_key:
+        oauth_db["adminKey"] = admin_key
+    _save_oauth_db(oauth_db)
+    if not new_app_id:
+        return app_id, admin_key, "App ID nao retornado pela API."
+    if not admin_key:
+        return new_app_id, admin_key, "Admin key nao retornada pela API."
+    return new_app_id, admin_key, ""
+
+
+def _ecloud_module_active(config: Dict[str, Any]) -> bool:
+    if not isinstance(config, dict):
+        return False
+    owner_id = config.get("owner")
+    if owner_id is not None:
+        ok, _ = verificar_acesso_sistema(owner_id, "ecloud")
+        return ok
+    bloqueios = config.get("bloqueios", {}) if isinstance(config.get("bloqueios"), dict) else {}
+    return not bool(bloqueios.get("ecloud", False))
+
+
+def _update_config_field(config: Dict[str, Any], key: str, value: Any) -> bool:
+    if not value:
+        return False
+    if config.get(key) == value:
+        return False
+    config[key] = value
+    return True
+
+
+async def _auto_bootstrap_ecloud(bot: commands.Bot) -> None:
+    if not bot or not getattr(bot, "user", None):
+        return
+    config = _load_main_config()
+    if not _ecloud_module_active(config):
+        return
+    changed = False
+
+    oauth_db = _load_oauth_db()
+    fallback_app = str(bot.user.id)
+    app_id = _get_ecloud_app_id(config, oauth_db, fallback=fallback_app)
+    changed |= _update_config_field(config, "ecloud_app_id", app_id)
+    if app_id and oauth_db.get("appId") != app_id:
+        oauth_db["appId"] = app_id
+        _save_oauth_db(oauth_db)
+
+    url = _normalize_url(_get_ecloud_api_url(config, oauth_db))
+    if not url:
+        url = _DEFAULT_ECLOUD_URL
+    changed |= _update_config_field(config, "ecloud_url", url)
+
+    master_key = _get_ecloud_master_key(config, oauth_db)
+    if not master_key:
+        master_key = _DEFAULT_MASTER_KEY
+    changed |= _update_config_field(config, "ecloud_master_key", master_key)
+
+    admin_key = _get_ecloud_admin_key(config, oauth_db)
+    if not admin_key and master_key:
+        loop = asyncio.get_running_loop()
+        app_id, admin_key, _ = await loop.run_in_executor(
+            None,
+            _ensure_app_provisioned,
+            url,
+            app_id,
+            master_key,
+            oauth_db,
+        )
+        if app_id:
+            changed |= _update_config_field(config, "ecloud_app_id", app_id)
+        if admin_key:
+            changed |= _update_config_field(config, "ecloud_admin_key", admin_key)
+
+    if changed:
+        _save_main_config(config)
+
+    access_code = _get_ecloud_access_code(config, oauth_db)
+    if access_code:
+        return
+
+    if not url:
+        return
+
+    if not master_key:
+        return
+
+    loop = asyncio.get_running_loop()
+    token, error = await loop.run_in_executor(None, _ensure_access_token, url, app_id, master_key, oauth_db)
+    if error or not token:
+        return
+
+    config = _load_main_config()
+    changed = False
+    changed |= _update_config_field(config, "ecloud_access_code", token)
+    changed |= _update_config_field(config, "ecloud_access_token", token)
+    if changed:
+        _save_main_config(config)
 
 
 def _verify_website(url: str, authorization: str) -> bool:
@@ -157,13 +359,20 @@ def _verify_website(url: str, authorization: str) -> bool:
         return False
 
 
-def _verify_key(url: str, authorization: str) -> bool:
+def _append_app_id(params: Dict[str, Any], app_id: str) -> Dict[str, Any]:
+    if app_id:
+        params["appId"] = app_id
+    return params
+
+
+def _verify_key(url: str, authorization: str, app_id: str) -> bool:
     if not url or not authorization:
         return False
     try:
         response = requests.get(
             url=f"{url}verifyKey",
             headers={"authorization": authorization},
+            params=_append_app_id({}, app_id),
             timeout=6,
         )
         return response.status_code == 200
@@ -171,13 +380,14 @@ def _verify_key(url: str, authorization: str) -> bool:
         return False
 
 
-def _fetch_members_count(url: str, authorization: str) -> Any:
+def _fetch_members_count(url: str, authorization: str, app_id: str) -> Any:
     if not url or not authorization:
         return "-"
     try:
         response = requests.get(
             url=f"{url}members",
             headers={"authorization": authorization},
+            params=_append_app_id({}, app_id),
             timeout=8,
         )
         if response.status_code != 200:
@@ -188,6 +398,39 @@ def _fetch_members_count(url: str, authorization: str) -> Any:
         return "-"
 
 
+def _ensure_access_token(url: str, app_id: str, master_key: str, oauth_db: Dict[str, Any]) -> Tuple[str, str]:
+    if not url:
+        return "", "URL nao configurada."
+    existing = str(oauth_db.get("accessToken") or oauth_db.get("authorization") or "").strip()
+    if existing:
+        return existing, ""
+    if not master_key:
+        return "", "Chave master nao configurada."
+    try:
+        response = requests.post(
+            url=f"{url}app/token",
+            headers={"authorization": f"Bearer {master_key}"},
+            params=_append_app_id({}, app_id),
+            timeout=8,
+        )
+    except Exception as exc:
+        return "", f"Falha ao gerar access token ({exc})."
+    if response.status_code != 200:
+        return "", f"Falha ao gerar access token ({response.status_code})."
+    try:
+        data = response.json()
+    except Exception:
+        return "", "Resposta invalida ao gerar access token."
+    access_token = str(data.get("accessToken") or "").strip()
+    if not access_token:
+        return "", "Access token nao retornado pela API."
+    oauth_db["accessToken"] = access_token
+    oauth_db["authorization"] = access_token
+    oauth_db["appId"] = app_id
+    _save_oauth_db(oauth_db)
+    return access_token, ""
+
+
 def _append_log_line(state: Dict[str, Any], line: str, max_lines: int = 200) -> None:
     lines = state.setdefault("lines", [])
     lines.append(line)
@@ -196,19 +439,20 @@ def _append_log_line(state: Dict[str, Any], line: str, max_lines: int = 200) -> 
         state["truncated"] = True
 
 
-def _pullmembers_stream(url: str, authorization: str, guild_id: str) -> Dict[str, Any]:
+def _pullmembers_stream(url: str, authorization: str, app_id: str, guild_id: str) -> Dict[str, Any]:
     result: Dict[str, Any] = {"total": 0, "valid": 0, "invalid": 0, "lines": [], "truncated": False}
     if not url or not authorization or not guild_id:
         result["error"] = "Dados obrigatorios ausentes."
         return result
 
     headers = {"authorization": authorization}
+    params = _append_app_id({"guildID": guild_id}, app_id)
 
     try:
         response = requests.get(
             url=f"{url}pullmembers/guild",
             headers=headers,
-            params={"guildID": guild_id},
+            params=params,
             timeout=10,
         )
         if response.status_code != 200:
@@ -222,7 +466,7 @@ def _pullmembers_stream(url: str, authorization: str, guild_id: str) -> Dict[str
         response = requests.get(
             url=f"{url}pullmembers/2",
             headers=headers,
-            params={"guildID": guild_id},
+            params=params,
             stream=True,
             timeout=(8, 60),
         )
@@ -271,29 +515,67 @@ def _pullmembers_stream(url: str, authorization: str, guild_id: str) -> Dict[str
 
     return result
 
-def ObterDatabase():
-    with open("Database/Auth/oauth.json") as f:
-        db = json.load(f)
-    if not isinstance(db, dict):
-        db = {}
-    access_code = _get_ecloud_access_code()
-    db["authorization"] = access_code
-    api_url = _get_ecloud_api_url()
-    db["url"] = api_url
+def ObterDatabase(inter: Optional[disnake.MessageInteraction] = None) -> Dict[str, Any]:
+    db = _load_oauth_db()
+    config = _load_main_config()
+    fallback_app = "default"
+    if inter is not None:
+        bot_user = getattr(inter, "bot", None)
+        if bot_user and getattr(bot_user, "user", None):
+            fallback_app = str(bot_user.user.id)
+    app_id = _get_ecloud_app_id(config, db, fallback=fallback_app)
+    access_code = _get_ecloud_access_code(config, db)
+    admin_key = _get_ecloud_admin_key(config, db)
+    master_key = _get_ecloud_master_key(config, db)
+    api_url = _get_ecloud_api_url(config, db)
+    if app_id:
+        db["appId"] = app_id
+    if access_code:
+        db["accessToken"] = access_code
+        db["authorization"] = access_code
+    if admin_key:
+        db["adminKey"] = admin_key
+    if master_key:
+        db["masterKey"] = master_key
+    if api_url:
+        db["url"] = api_url
     return db
 
 def ObterPainelPrincipal(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
-    db = ObterDatabase()
+    config = _load_main_config()
+    db = ObterDatabase(inter)
     url_base = _normalize_url(db.get("url"))
+    app_id = _get_ecloud_app_id(config, db, fallback=str(getattr(inter.bot.user, "id", "default")))
+    master_key = _get_ecloud_master_key(config, db)
+    admin_key = _get_ecloud_admin_key(config, db)
     auth = str(db.get("authorization") or "").strip()
+    if not auth and url_base:
+        oauth_db = _load_oauth_db()
+        auth, _ = _ensure_access_token(url_base, app_id, master_key, oauth_db)
+        if auth:
+            db["authorization"] = auth
+            db["accessToken"] = auth
+
     website_ok = _verify_website(url_base, auth) if url_base else False
-    key_ok = _verify_key(url_base, auth) if url_base else False
+    key_ok = _verify_key(url_base, auth, app_id) if url_base and auth else False
+    if url_base and auth and not key_ok and master_key:
+        oauth_db = _load_oauth_db()
+        oauth_db.pop("accessToken", None)
+        oauth_db.pop("authorization", None)
+        refreshed, _ = _ensure_access_token(url_base, app_id, master_key, oauth_db)
+        if refreshed:
+            auth = refreshed
+            db["authorization"] = refreshed
+            db["accessToken"] = refreshed
+            key_ok = _verify_key(url_base, auth, app_id)
     verificada = website_ok and key_ok
-    members: Any = _fetch_members_count(url_base, auth) if key_ok else "-"
+    members: Any = _fetch_members_count(url_base, auth, app_id) if key_ok else "-"
 
     display_url = url_base.rstrip("/")
     status_text = f"{positivo} `Configurado`" if verificada else f"{negativo} `Nao configurado`"
-    url_text = f"{positivo} `{display_url}`" if display_url else f"{negativo} `Nao configurado`"
+    url_text = f"{positivo} `Configurado`" if display_url else f"{negativo} `Nao configurado`"
+    app_text = f"`{app_id}`" if app_id else f"{negativo} `Nao configurado`"
+    keys_text = f"{positivo} `OK`" if master_key else f"{negativo} `Pendente`"
 
     try:
         with open("Database/Server/cargos.json") as f:
@@ -308,7 +590,8 @@ def ObterPainelPrincipal(inter: disnake.MessageInteraction) -> List[ui.UICompone
         members = len(members)
     members_text = f"`{members}`"
 
-    config_ok = bool(db.get("clientSecret") and display_url and auth and cargo_id)
+    client_id = str(db.get("clientId") or db.get("clientid") or "").strip()
+    config_ok = bool(client_id and db.get("clientSecret") and display_url and auth and cargo_id and app_id)
     config_text = f"{positivo} `Completo`" if config_ok else f"{negativo} `Incompleto`"
 
     header = "**Meu daftCloud Drive**\n-# Gerencie OAuth2 e sincronizacao de membros."
@@ -317,6 +600,8 @@ def ObterPainelPrincipal(inter: disnake.MessageInteraction) -> List[ui.UICompone
         f"{users} **Membros OAuth2:** {members_text}\n"  # noqa: F403
         f"{cargo} **Cargo verificado:** {cargo_text}\n"  # noqa: F403
         f"{rotas} **URL configurada:** {url_text}\n"  # noqa: F403
+        f"{safety} **Chaves API:** {keys_text}\n"  # noqa: F403
+        f"{config2} **App ID:** {app_text}\n"  # noqa: F403
         f"{config2} **Dados basicos:** {config_text}"  # noqa: F403
     )
     return [
@@ -343,19 +628,41 @@ def ObterPainelPrincipal(inter: disnake.MessageInteraction) -> List[ui.UICompone
 
 
 def ObterPainelApiInfo(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
-    db = ObterDatabase()
+    config = _load_main_config()
+    db = ObterDatabase(inter)
     url_base = _normalize_url(db.get("url"))
+    app_id = _get_ecloud_app_id(config, db, fallback=str(getattr(inter.bot.user, "id", "default")))
+    master_key = _get_ecloud_master_key(config, db)
+    admin_key = _get_ecloud_admin_key(config, db)
     auth = str(db.get("authorization") or "").strip()
+    if not auth and url_base:
+        oauth_db = _load_oauth_db()
+        auth, _ = _ensure_access_token(url_base, app_id, master_key, oauth_db)
+        if auth:
+            db["authorization"] = auth
+            db["accessToken"] = auth
 
     website_ok = _verify_website(url_base, auth) if url_base else False
-    key_ok = _verify_key(url_base, auth) if url_base else False
-    members = _fetch_members_count(url_base, auth) if key_ok else "-"
+    key_ok = _verify_key(url_base, auth, app_id) if url_base and auth else False
+    if url_base and auth and not key_ok and master_key:
+        oauth_db = _load_oauth_db()
+        oauth_db.pop("accessToken", None)
+        oauth_db.pop("authorization", None)
+        refreshed, _ = _ensure_access_token(url_base, app_id, master_key, oauth_db)
+        if refreshed:
+            auth = refreshed
+            db["authorization"] = refreshed
+            db["accessToken"] = refreshed
+            key_ok = _verify_key(url_base, auth, app_id)
+    members = _fetch_members_count(url_base, auth, app_id) if key_ok else "-"
 
     display_url = url_base.rstrip("/")
     website_text = f"{positivo} `OK`" if website_ok else f"{negativo} `Falhou`"
     key_text = f"{positivo} `Valida`" if key_ok else f"{negativo} `Invalida`"
-    url_text = f"{positivo} `{display_url}`" if display_url else f"{negativo} `Nao configurado`"
-    auth_text = f"{positivo} `{_mask_value(auth)}`" if auth else f"{negativo} `Nao configurado`"
+    url_text = f"{positivo} `OK`" if display_url else f"{negativo} `Nao configurado`"
+    auth_text = f"{positivo} `OK`" if auth else f"{negativo} `Nao configurado`"
+    app_text = f"`{app_id}`" if app_id else f"{negativo} `Nao configurado`"
+    keys_text = f"{positivo} `OK`" if master_key else f"{negativo} `Nao configurado`"
     members_text = f"`{members}`"
 
     header = "**Meu daftCloud API**\n-# Informacoes e verificacoes da API."
@@ -363,7 +670,9 @@ def ObterPainelApiInfo(inter: disnake.MessageInteraction) -> List[ui.UIComponent
         f"{cloud} **Website:** {website_text}\n"  # noqa: F403
         f"{safety} **Chave:** {key_text}\n"  # noqa: F403
         f"{rotas} **URL:** {url_text}\n"  # noqa: F403
-        f"{bot} **Auth:** {auth_text}\n"  # noqa: F403
+        f"{bot} **Access token:** {auth_text}\n"  # noqa: F403
+        f"{config2} **App ID:** {app_text}\n"  # noqa: F403
+        f"{safety} **Chaves API:** {keys_text}\n"  # noqa: F403
         f"{users} **Membros:** {members_text}\n"  # noqa: F403
     )
     notes = "-# Use o botao Puxar membros para sincronizar os usuarios."
@@ -519,7 +828,8 @@ def puxar_membros(id):
     db = ObterDatabase()
     url = _normalize_url(db.get("url"))
     auth = str(db.get("authorization") or "").strip()
-    return _pullmembers_stream(url, auth, str(id))
+    app_id = str(db.get("appId") or "default")
+    return _pullmembers_stream(url, auth, app_id, str(id))
 
 class Personalizar():
     class PersonalizarEmbed(disnake.ui.Modal):
@@ -651,13 +961,13 @@ class Personalizar():
         ]
 
 class Configurar():
-    def VerificarWebsite(url: str, authorization: str):
+    def VerificarWebsite(url: str, authorization: str, app_id: str):
         url = _normalize_url(url)
         if not url or not authorization:
             return False
         if not _verify_website(url, authorization):
             return False
-        if not _verify_key(url, authorization):
+        if not _verify_key(url, authorization, app_id):
             return False
         return True
 
@@ -725,10 +1035,13 @@ class Configurar():
                 components=_loading_components(inter, "Aguarde um momento..."),
                 ephemeral=True,
             )
-            db = ObterDatabase()
+            db = ObterDatabase(inter)
+            config = _load_main_config()
             with open("Database/Server/cargos.json") as f:
                 cargos = json.load(f)
-            if db["clientSecret"] == "" or db["url"] == "" or db["authorization"] == "" or cargos["verificado"] == "":
+            app_id = _get_ecloud_app_id(config, db, fallback=str(bot_id))
+            master_key = _get_ecloud_master_key(config, db)
+            if db.get("clientSecret") == "" or db.get("url") == "" or not app_id or cargos["verificado"] == "":
                 return await _v2_edit_original(
                     inter,
                     _error_components(inter, "Voce precisa configurar seu eAuth primeiro."),
@@ -741,14 +1054,25 @@ class Configurar():
 
             url = _normalize_url(db.get("url"))
             auth = str(db.get("authorization") or "").strip()
-            if not Configurar.VerificarWebsite(url, auth):
+            if not auth and url:
+                oauth_db = _load_oauth_db()
+                auth, _ = _ensure_access_token(url, app_id, master_key, oauth_db)
+                if auth:
+                    db["authorization"] = auth
+                    db["accessToken"] = auth
+            if not auth:
+                return await _v2_edit_original(
+                    inter,
+                    _error_components(inter, "Access token nao configurado."),
+                )
+            if not Configurar.VerificarWebsite(url, auth, app_id):
                 return await _v2_edit_original(
                     inter,
                     _error_components(inter, "As configuracoes da API estao invalidas."),
                 )
 
             loop = asyncio.get_running_loop()
-            result = await loop.run_in_executor(None, _pullmembers_stream, url, auth, str(id))
+            result = await loop.run_in_executor(None, _pullmembers_stream, url, auth, app_id, str(id))
             if result.get("error"):
                 return await _v2_edit_original(
                     inter,
@@ -810,12 +1134,20 @@ class Configurar():
 
     class ConfigurarAuthModal(disnake.ui.Modal):
         def __init__(self):
-            db = ObterDatabase()
+            oauth_db = _load_oauth_db()
+            client_id = str(oauth_db.get("clientId") or oauth_db.get("clientid") or "").strip()
+            secret = str(oauth_db.get("clientSecret") or "").strip()
             components = [
+                disnake.ui.TextInput(
+                    label="Client ID",
+                    custom_id="client_id",
+                    value=client_id,
+                    style=TextInputStyle.short,
+                ),
                 disnake.ui.TextInput(
                     label="Client Secret",
                     custom_id="secret",
-                    value=f"{db["clientSecret"]}",
+                    value=secret,
                     style=TextInputStyle.short,
                 ),
             ]
@@ -823,69 +1155,167 @@ class Configurar():
 
         async def callback(self, inter: disnake.ModalInteraction):
             await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            secret = inter.text_values["secret"]
-            config = _load_main_config()
-            authorization = _get_ecloud_access_code(config)
-            url = _normalize_url(_get_ecloud_api_url(config))
-            missing_keys = []
-            if not authorization:
-                missing_keys.append("ecloud_access_code")
-            if not url:
-                missing_keys.append("ecloud_url")
-            if missing_keys:
-                components = ObterPainelPrincipal(inter)
-                await _v2_edit_original(inter, components)
-                return await inter.followup.send(
-                    f"{negativo} Configure {', '.join(missing_keys)} no config.json.",
-                    ephemeral=True,
+            client_id = str(inter.text_values.get("client_id") or "").strip()
+            secret = str(inter.text_values.get("secret") or "").strip()
+
+            if not client_id:
+                return await _v2_edit_original(
+                    inter,
+                    _error_components(inter, "Client ID nao configurado."),
+                )
+            if not secret:
+                return await _v2_edit_original(
+                    inter,
+                    _error_components(inter, "Client Secret nao configurado."),
+                )
+            if not inter.guild:
+                return await _v2_edit_original(
+                    inter,
+                    _error_components(inter, "Servidor invalido."),
                 )
 
-            status = Configurar.VerificarWebsite(url, authorization)
+            config = _load_main_config()
+            oauth_db = _load_oauth_db()
 
-            if not status:
-                components = ObterPainelPrincipal(inter)
-                await _v2_edit_original(inter, components)
-                return await inter.followup.send(f"{negativo} Os dados informados estão errados", ephemeral=True)
+            bot_id = None
+            if inter.bot and getattr(inter.bot, "user", None):
+                bot_id = inter.bot.user.id
+            if not bot_id:
+                bot_id = inter.bot.application_id
+            if not bot_id:
+                return await _v2_edit_original(
+                    inter,
+                    _error_components(inter, "Nao foi possivel obter o ID do bot."),
+                )
 
-            with open("Database/Server/cargos.json") as f:
-                cargos = json.load(f)
+            app_id = _get_ecloud_app_id(config, oauth_db, fallback=str(bot_id))
+            url = _normalize_url(_get_ecloud_api_url(config, oauth_db))
+            if not url:
+                url = _DEFAULT_ECLOUD_URL
+            master_key = _get_ecloud_master_key(config, oauth_db) or _DEFAULT_MASTER_KEY
+            admin_key = _get_ecloud_admin_key(config, oauth_db)
+            if not admin_key and master_key:
+                new_app_id, new_admin_key, error = _ensure_app_provisioned(url, app_id, master_key, oauth_db)
+                if error and not new_admin_key:
+                    return await _v2_edit_original(inter, _error_components(inter, error))
+                if new_app_id:
+                    app_id = new_app_id
+                if new_admin_key:
+                    admin_key = new_admin_key
 
-            if not cargos["verificado"]:
-                components = ObterPainelPrincipal(inter)
-                await _v2_edit_original(inter, components)
-                return await inter.followup.send(f"{negativo} Você precisa configurar o cargo de verificado primeiro.", ephemeral=True)
+            changed = False
+            changed |= _update_config_field(config, "ecloud_app_id", app_id)
+            changed |= _update_config_field(config, "ecloud_url", url)
+            if master_key:
+                changed |= _update_config_field(config, "ecloud_master_key", master_key)
+            if admin_key:
+                changed |= _update_config_field(config, "ecloud_admin_key", admin_key)
+            if changed:
+                _save_main_config(config)
 
-            headers = { "authorization": authorization }
+            token = str(config.get("token") or "").strip()
+            if not token:
+                return await _v2_edit_original(
+                    inter,
+                    _error_components(inter, "Token do bot nao configurado no config.json."),
+                )
+
+            try:
+                with open("Database/Server/cargos.json") as f:
+                    cargos = json.load(f)
+            except Exception:
+                cargos = {}
+            if not cargos.get("verificado"):
+                return await _v2_edit_original(
+                    inter,
+                    _error_components(inter, "Configure o cargo de verificado primeiro."),
+                )
+
+            oauth_db["clientId"] = client_id
+            oauth_db["clientSecret"] = secret
+            oauth_db["url"] = url
+            oauth_db["appId"] = app_id
+            if admin_key:
+                oauth_db["adminKey"] = admin_key
+            if master_key:
+                oauth_db["masterKey"] = master_key
+            _save_oauth_db(oauth_db)
+
+            headers: Dict[str, str] = {}
+            if admin_key:
+                headers["authorization"] = admin_key
+            elif master_key:
+                headers["x-api-key"] = master_key
             payload = {
-                "clientid": f"{inter.bot.user.id}",
+                "appId": app_id,
+                "clientid": client_id,
                 "secret": secret,
-                "url": url,
+                "url": url.rstrip("/"),
                 "guild_id": f"{inter.guild.id}",
-                "role": cargos["verificado"],
-                "token": config["token"]
+                "role": cargos.get("verificado"),
+                "token": token,
             }
-            response = requests.post(url=f"{url}config", headers=headers, json=payload)
-            if not response.status_code == 200:
-                components = ObterPainelPrincipal(inter)
-                await _v2_edit_original(inter, components)
-                return await inter.followup.send(f"{negativo} Não foi possível salvar as informações na API", ephemeral=True)
+            if not headers:
+                return await _v2_edit_original(
+                    inter,
+                    _error_components(inter, "Chave master nao configurada."),
+                )
+            try:
+                response = requests.post(url=f"{url}config", headers=headers, json=payload, timeout=8)
+            except Exception as exc:
+                return await _v2_edit_original(
+                    inter,
+                    _error_components(inter, f"Falha ao conectar na API ({exc})."),
+                )
+            if response.status_code != 200:
+                detail = ""
+                try:
+                    detail = response.json().get("message") or response.json().get("error") or ""
+                except Exception:
+                    detail = ""
+                message = f"Falha ao salvar configuracao na API ({response.status_code})."
+                if detail:
+                    message = f"{message} Detalhe: {detail}"
+                return await _v2_edit_original(inter, _error_components(inter, message))
 
-            Configurar.RegistrarCallback(url, config["token"]) # não funcionando!!!
+            access_token, error = _ensure_access_token(url, app_id, master_key, oauth_db)
+            if error:
+                if not admin_key:
+                    error = "App nao configurado na API. Confirme se o appId existe."
+                return await _v2_edit_original(inter, _error_components(inter, error))
 
-            db = ObterDatabase()
-            db["clientSecret"] = secret
-            db["url"] = url
-            db["authorization"] = authorization
+            if not _verify_key(url, access_token, app_id):
+                return await _v2_edit_original(
+                    inter,
+                    _error_components(inter, "Access token invalido. Verifique as chaves."),
+                )
 
-            with open("Database/Auth/oauth.json", "w") as f:
-                json.dump(db, f, indent=4)
-            
+            oauth_db = _load_oauth_db()
+            oauth_db["appId"] = app_id
+            oauth_db["clientId"] = client_id
+            oauth_db["clientSecret"] = secret
+            oauth_db["url"] = url
+            oauth_db["adminKey"] = admin_key
+            oauth_db["masterKey"] = master_key
+            oauth_db["accessToken"] = access_token
+            oauth_db["authorization"] = access_token
+            _save_oauth_db(oauth_db)
+
+            Configurar.RegistrarCallback(url, token)
+
             components = ObterPainelPrincipal(inter)
             await _v2_edit_original(inter, components)
 
 class ECloudCommand(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
+
+    @commands.Cog.listener()
+    async def on_ready(self):
+        if getattr(self.bot, "_ecloud_bootstrap_done", False):
+            return
+        self.bot._ecloud_bootstrap_done = True
+        asyncio.create_task(_auto_bootstrap_ecloud(self.bot))
 
     @commands.Cog.listener("on_button_click")
     async def ECloudButtonListener(self, inter: disnake.MessageInteraction):
@@ -928,12 +1358,18 @@ class ECloudCommand(commands.Cog):
 
         elif inter.component.custom_id == "VerificarOAuth2":
             await inter.response.send_message(components=_loading_components(inter, "Carregando informacoes..."), ephemeral=True)
-            db = ObterDatabase()
-            url_base = str(db.get("url") or "").strip()
-            if url_base and not url_base.endswith("/"):
-                url_base = url_base + "/"
+            config = _load_main_config()
+            db = ObterDatabase(inter)
+            url_base = _normalize_url(db.get("url"))
+            app_id = _get_ecloud_app_id(config, db, fallback=str(getattr(inter.bot.user, "id", "default")))
+            if not url_base:
+                return await _v2_edit_original(inter, _error_components(inter, "URL da API nao configurada."))
             try:
-                response = requests.get(url=f"{url_base}login", timeout=6)
+                response = requests.get(
+                    url=f"{url_base}login",
+                    params=_append_app_id({}, app_id),
+                    timeout=6,
+                )
                 auth_url = response.json().get("authUrl") if response.status_code == 200 else None
                 if not auth_url:
                     return await _v2_edit_original(inter, _error_components(inter, "O site nao esta configurado corretamente."))

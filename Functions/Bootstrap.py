@@ -14,6 +14,9 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "owner_access": "tudo",
     "ecloud_access_code": "",
     "ecloud_url": "",
+    "ecloud_app_id": "",
+    "ecloud_admin_key": "",
+    "ecloud_master_key": "",
     "bloqueios": {"vendas": False, "ticket": False, "ecloud": False},
     "versao": "2.0",
     "sistema": True,
@@ -54,9 +57,14 @@ def _default_emojis() -> Dict[str, str]:
     return {key: "" for key in _collect_emoji_keys()}
 
 DEFAULT_AUTH_OAUTH = {
+    "appId": "",
+    "clientId": "",
     "clientSecret": "",
     "url": "",
+    "accessToken": "",
     "authorization": "",
+    "adminKey": "",
+    "masterKey": "",
     "mensagem": {
         "content": "",
         "embed": {

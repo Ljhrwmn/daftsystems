@@ -65,8 +65,9 @@ def _mask_config(config: Dict[str, Any]) -> Dict[str, Any]:
     masked = dict(config)
     if "token" in masked:
         masked["token"] = _mask_secret(masked.get("token"))
-    if "ecloud_access_code" in masked:
-        masked["ecloud_access_code"] = _mask_secret(masked.get("ecloud_access_code"))
+    for key in ("ecloud_access_code", "ecloud_access_token", "ecloud_admin_key", "ecloud_master_key"):
+        if key in masked:
+            masked[key] = _mask_secret(masked.get(key))
     return masked
 
 
