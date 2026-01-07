@@ -2,6 +2,7 @@ import asyncio
 import base64
 import json
 import re
+import sys
 from pathlib import Path
 
 import aiohttp
@@ -203,6 +204,7 @@ async def sync_emojis(bot):
                     emoji_db[name] = _emoji_tag(name, entry["id"], entry.get("animated", False))
 
         _save_json(DB_PATH, emoji_db)
+        _refresh_emoji_bindings()
 
         if errors:
             print(f"Emoji sync: {len(errors)} erro(s)")
@@ -210,3 +212,46 @@ async def sync_emojis(bot):
                 print(f"- {line}")
     except Exception as exc:
         print(f"Emoji sync failed: {exc}")
+
+
+def _refresh_emoji_bindings() -> None:
+    try:
+        from Functions import CarregarEmojis
+    except Exception:
+        return
+
+    try:
+        old, new = CarregarEmojis.reload_emojis()
+    except Exception:
+        return
+
+    if not new:
+        return
+
+    root = ROOT
+    for module in list(sys.modules.values()):
+        module_path = getattr(module, "__file__", None)
+        if not module_path:
+            continue
+        try:
+            path = Path(module_path).resolve()
+        except Exception:
+            continue
+        try:
+            if not path.is_relative_to(root):
+                continue
+        except Exception:
+            if str(path).lower().startswith(str(root).lower()):
+                pass
+            else:
+                continue
+        for key, value in new.items():
+            if not hasattr(module, key):
+                continue
+            old_value = old.get(key)
+            if old_value is not None and getattr(module, key) != old_value:
+                continue
+            try:
+                setattr(module, key, value)
+            except Exception:
+                continue

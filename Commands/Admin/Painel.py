@@ -43,6 +43,29 @@ def _section_with_thumb(text: str, inter_or_guild: object) -> ui.UIComponent:
     return ui.TextDisplay(text)
 
 
+def _safe_emoji(value):
+    if not value:
+        return None
+    if isinstance(value, (disnake.Emoji, disnake.PartialEmoji)):
+        if isinstance(value, disnake.PartialEmoji) and value.id is None:
+            name = value.name or ""
+            if not name or name.isascii():
+                return None
+        return value
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        parsed = disnake.PartialEmoji.from_str(text)
+    except Exception:
+        return None
+    if parsed.id is None:
+        name = parsed.name or ""
+        if not name or name.isascii():
+            return None
+    return parsed
+
+
 def _loading_components(inter_or_guild: object, text: str) -> List[ui.UIComponent]:
     return [ui.TextDisplay(f"{carregarAnimado} **{text}**")]  # noqa: F403
 
@@ -96,21 +119,21 @@ def ObterPainelInicial(inter: disnake.MessageInteraction) -> List[ui.UIComponent
                 ui.Button(
                     style=disnake.ButtonStyle.primary,
                     label="Gerenciar Loja",
-                    emoji=carrinho,  # noqa: F403
+                    emoji=_safe_emoji(carrinho),  # noqa: F403
                     custom_id="GerenciarPainelVendas",
                     disabled=vendas_blocked,
                 ),
                 ui.Button(
                     style=disnake.ButtonStyle.primary,
                     label="Gerenciar Ticket",
-                    emoji=ticket,  # noqa: F403
+                    emoji=_safe_emoji(ticket),  # noqa: F403
                     custom_id="GerenciarPainelTicket",
                     disabled=ticket_blocked,
                 ),
                 ui.Button(
                     style=disnake.ButtonStyle.primary,
                     label="daftCloud",
-                    emoji=cloud,  # noqa: F403
+                    emoji=_safe_emoji(cloud),  # noqa: F403
                     custom_id="GerenciarPainelECloud",
                     disabled=ecloud_blocked,
                 ),
@@ -119,21 +142,21 @@ def ObterPainelInicial(inter: disnake.MessageInteraction) -> List[ui.UIComponent
                 ui.Button(
                     style=disnake.ButtonStyle.success,
                     label="Ver Rendimento",
-                    emoji=carteira,  # noqa: F403
+                    emoji=_safe_emoji(carteira),  # noqa: F403
                     custom_id="GerenciarPainelRendimento",
                     disabled=rendimentos_blocked,
                 ),
                 ui.Button(
                     style=disnake.ButtonStyle.primary,
                     label="Personalização",
-                    emoji=wand,  # noqa: F403
+                    emoji=_safe_emoji(wand),  # noqa: F403
                     custom_id="GerenciarPainelPersonalizar",
                     disabled=personalizacao_blocked,
                 ),
                 ui.Button(
                     style=disnake.ButtonStyle.secondary,
                     label="Automações",
-                    emoji=reload,  # noqa: F403
+                    emoji=_safe_emoji(reload),  # noqa: F403
                     custom_id="GerenciarAcoesAutomaticas",
                     disabled=acoes_blocked,
                 ),
@@ -142,28 +165,28 @@ def ObterPainelInicial(inter: disnake.MessageInteraction) -> List[ui.UIComponent
                 ui.Button(
                     style=disnake.ButtonStyle.primary,
                     label="Boas-vindas",
-                    emoji=sino,  # noqa: F403
+                    emoji=_safe_emoji(sino),  # noqa: F403
                     custom_id="GerenciarPainelBoasVindas",
                     disabled=boasvindas_blocked,
                 ),
                 ui.Button(
                     style=disnake.ButtonStyle.secondary,
                     label="Definições",
-                    emoji=config2,  # noqa: F403
+                    emoji=_safe_emoji(config2),  # noqa: F403
                     custom_id="GerenciarPainelConfigurar",
                     disabled=definicoes_blocked,
                 ),
                 ui.Button(
                     style=disnake.ButtonStyle.secondary,
                     label="Proteção",
-                    emoji="<:protection:1358876611595993158>",
+                    emoji=_safe_emoji("<:protection:1358876611595993158>"),
                     custom_id="GerenciarProtecaoServidor",
                     disabled=protecao_blocked,
                 ),
                 ui.Button(
                     style=disnake.ButtonStyle.success,
                     label="Giveaways",
-                    emoji="<:giveaway:1358865686813741147>",
+                    emoji=_safe_emoji("<:giveaway:1358865686813741147>"),
                     custom_id="GerenciarPainelGiveaways",
                     disabled=giveaways_blocked,
                 ),

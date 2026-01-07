@@ -1,68 +1,104 @@
 import json
+from pathlib import Path
+from typing import Dict, Tuple
 
-with open("Database/emojis.json") as f:
-    emojis = json.load(f)
+EMOJI_PATH = Path("Database/emojis.json")
+_KNOWN_EMOJI_KEYS = [
+    "negativo",
+    "positivo",
+    "carrinho",
+    "voltar",
+    "mais2",
+    "menos2",
+    "casa",
+    "ligado",
+    "desligado",
+    "apagar",
+    "config2",
+    "config3",
+    "ticket",
+    "user",
+    "carteira",
+    "rotas",
+    "editar",
+    "canalText",
+    "cargo",
+    "reload",
+    "preview",
+    "embedE",
+    "safety",
+    "dev",
+    "diretorio",
+    "mensagem",
+    "arrow",
+    "clock",
+    "bot",
+    "mercadopagoE",
+    "banco",
+    "rendimentos",
+    "caixa",
+    "cupom",
+    "attach",
+    "db",
+    "carregarAnimado",
+    "procurar",
+    "wand",
+    "bag",
+    "fantasma",
+    "sino",
+    "sino2",
+    "brilhinho",
+    "personalizarE",
+    "cloud",
+    "canal",
+    "users",
+    "dollar",
+    "lupa",
+    "efibankE",
+    "fields",
+    "recibo",
+    "pedidoEntregue",
+    "pedidoSolicitado",
+    "produtoEntregue",
+    "carrinhoCancelado",
+    "pix",
+    "bancoBloqueado",
+    "pedidoRealizado",
+    "atualizado",
+    "save",
+]
 
-negativo = emojis["negativo"]
-positivo = emojis["positivo"]
-carrinho = emojis["carrinho"]
-voltar = emojis["voltar"]
-mais2 = emojis["mais2"]
-menos2 = emojis["menos2"]
-casa = emojis["casa"]
-ligado = emojis["ligado"]
-desligado = emojis["desligado"]
-apagar = emojis["apagar"]
-config2 = emojis["config2"]
-config3 = emojis["config3"]
-ticket = emojis["ticket"]
-user = emojis["user"]
-carteira = emojis["carteira"]
-rotas = emojis["rotas"]
-editar = emojis["editar"]
-canalText = emojis["canalText"]
-cargo = emojis["cargo"]
-reload = emojis["reload"]
-preview = emojis["preview"]
-embedE = emojis["embedE"]
-safety = emojis["safety"]
-dev = emojis["dev"]
-diretorio = emojis["diretorio"]
-mensagem = emojis["mensagem"]
-arrow = emojis["arrow"]
-clock = emojis["clock"]
-bot = emojis["bot"]
-mercadopagoE = emojis["mercadopagoE"]
-banco = emojis["banco"]
-rendimentos = emojis["rendimentos"]
-caixa = emojis["caixa"]
-cupom = emojis["cupom"]
-attach = emojis["attach"]
-db = emojis["db"]
-carregarAnimado = emojis["carregarAnimado"]
-procurar = emojis["procurar"]
-wand = emojis["wand"]
-bag = emojis["bag"]
-fantasma = emojis["fantasma"]
-sino = emojis["sino"]
-sino2 = emojis["sino2"]
-brilhinho = emojis["brilhinho"]
-rindo = brilhinho
-personalizarE = emojis["personalizarE"]
-cloud = emojis["cloud"]
-canal = emojis["canal"]
-users = emojis["users"]
-dollar = emojis["dollar"]
-lupa = emojis["lupa"]
-efibankE = emojis["efibankE"]
-fields = emojis["fields"]
-recibo = emojis["recibo"]
-pedidoEntregue = emojis["pedidoEntregue"]
-pedidoSolicitado = emojis["pedidoSolicitado"]
-produtoEntregue = emojis["produtoEntregue"]
-carrinhoCancelado = emojis["carrinhoCancelado"]
-pix = emojis["pix"]
-bancoBloqueado = emojis["bancoBloqueado"]
-pedidoRealizado = emojis["pedidoRealizado"]
-atualizado = emojis["atualizado"]
-save = emojis["save"]
+
+def _load_emojis() -> Dict[str, str]:
+    if not EMOJI_PATH.exists():
+        return {}
+    with EMOJI_PATH.open("r", encoding="utf-8") as f:
+        data = json.load(f)
+    return data if isinstance(data, dict) else {}
+
+
+def _apply_emojis(mapping: Dict[str, str]) -> None:
+    globals()["emojis"] = mapping
+    for key, value in mapping.items():
+        globals()[key] = value
+    if "brilhinho" in mapping:
+        globals()["rindo"] = mapping["brilhinho"]
+
+
+def _seed_emojis() -> None:
+    globals()["emojis"] = {}
+    for key in _KNOWN_EMOJI_KEYS:
+        globals()[key] = ""
+    globals()["rindo"] = ""
+
+
+def reload_emojis() -> Tuple[Dict[str, str], Dict[str, str]]:
+    old = globals().get("emojis", {}) if isinstance(globals().get("emojis"), dict) else {}
+    new = _load_emojis()
+    _apply_emojis(new)
+    return old, new
+
+
+_seed_emojis()
+emojis = _load_emojis()
+_apply_emojis(emojis)
