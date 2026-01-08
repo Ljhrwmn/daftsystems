@@ -169,14 +169,41 @@ def _normalize_app_id(app_id: Any, fallback: str) -> str:
     return fallback
 
 
+def _normalize_ecloud_app_id_config(config: Dict[str, Any]) -> bool:
+    if not isinstance(config, dict):
+        return False
+    if "ecloud_appid" not in config:
+        return False
+    legacy = config.pop("ecloud_appid")
+    legacy_value = str(legacy or "").strip()
+    if legacy_value and not str(config.get("ecloud_app_id") or "").strip():
+        config["ecloud_app_id"] = legacy_value
+    return True
+
+
+def _normalize_oauth_app_id(oauth_db: Dict[str, Any]) -> bool:
+    if not isinstance(oauth_db, dict):
+        return False
+    if "app" not in oauth_db:
+        return False
+    legacy = oauth_db.pop("app")
+    legacy_value = str(legacy or "").strip()
+    if legacy_value and not str(oauth_db.get("appId") or "").strip():
+        oauth_db["appId"] = legacy_value
+    return True
+
+
 def _get_ecloud_app_id(config: Optional[Dict[str, Any]] = None, oauth_db: Optional[Dict[str, Any]] = None, *, fallback: str = "default") -> str:
     cfg = config if isinstance(config, dict) else _load_main_config()
     db = oauth_db if isinstance(oauth_db, dict) else _load_oauth_db()
-    for key in ("ecloud_app_id", "ecloud_appid"):
-        raw = cfg.get(key)
-        if raw:
-            return _normalize_app_id(raw, fallback)
-    raw = db.get("appId") or db.get("app")
+    if _normalize_ecloud_app_id_config(cfg):
+        _save_main_config(cfg)
+    if _normalize_oauth_app_id(db):
+        _save_oauth_db(db)
+    raw = cfg.get("ecloud_app_id")
+    if raw:
+        return _normalize_app_id(raw, fallback)
+    raw = db.get("appId")
     if raw:
         return _normalize_app_id(raw, fallback)
     return _normalize_app_id(fallback, "default")
