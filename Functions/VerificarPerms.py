@@ -28,6 +28,23 @@ _PANEL_ACCESS_SCOPES = [
     "estatisticas.panel",
 ]
 
+_OWNER_ONLY_SCOPES = {"perms.manage"}
+_ADMIN_SCOPE_PREFIXES = {
+    "panel",
+    "perms",
+    "vendas",
+    "ticket",
+    "boasvindas",
+    "acoes_auto",
+    "personalizacao",
+    "definicoes",
+    "ecloud",
+    "giveaways",
+    "protecao",
+    "rendimentos",
+    "mod",
+}
+
 def _load_config():
     try:
         with open("config.json", "r", encoding="utf-8") as config_file:
@@ -157,6 +174,16 @@ def _scope_matches(pattern: str, scope: str) -> bool:
     return fnmatch.fnmatchcase(scope, pattern)
 
 
+def _is_admin_scope(scope: str) -> bool:
+    text = str(scope or "").strip().lower()
+    if not text:
+        return False
+    if text == "*" or text in _OWNER_ONLY_SCOPES:
+        return True
+    root = text.split(".", 1)[0]
+    return root in _ADMIN_SCOPE_PREFIXES
+
+
 def verificar_permissao(user_id: Any, scope: Optional[str] = None) -> bool:
     config = _load_config()
     if _is_owner(user_id, config):
@@ -169,6 +196,17 @@ def verificar_permissao(user_id: Any, scope: Optional[str] = None) -> bool:
     if scope is None:
         return user_entry is not None
 
+    scope_value = str(scope).strip()
+    scope_key = scope_value.lower()
+    if scope_key in _OWNER_ONLY_SCOPES:
+        return False
+
+    is_admin = _is_admin_scope(scope_key)
+    if not is_admin:
+        return True
+    if user_entry is None:
+        return False
+
     defaults = perms.get("defaults") if isinstance(perms.get("defaults"), dict) else {}
     allow = _normalize_scope_list(defaults.get("allow"))
     deny = _normalize_scope_list(defaults.get("deny"))
@@ -176,13 +214,15 @@ def verificar_permissao(user_id: Any, scope: Optional[str] = None) -> bool:
         allow += _normalize_scope_list(user_entry.get("allow"))
         deny += _normalize_scope_list(user_entry.get("deny"))
 
-    if any(_scope_matches(pattern, scope) for pattern in deny):
+    if any(_scope_matches(pattern, scope_value) for pattern in deny):
         return False
-    return any(_scope_matches(pattern, scope) for pattern in allow)
+    return any(_scope_matches(pattern, scope_value) for pattern in allow)
 
 
 def avaliar_permissao(user_id: Any, scope: Optional[str] = None, *, sistema: Optional[str] = None) -> Tuple[bool, str]:
     if scope:
+        if not _is_admin_scope(scope):
+            return True, ""
         system = sistema or _scope_system(scope)
         if system:
             ok, reason = verificar_acesso_sistema(user_id, system)

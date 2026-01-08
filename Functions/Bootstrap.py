@@ -143,6 +143,11 @@ DEFAULT_SERVER_ACOES_AUTO = {
         "lastMSG": {},
     },
     "reacoes": {"sistema": False, "canal": [], "emoji": ""},
+    "cont_membros": {
+        "sistema": False,
+        "contadores": [],
+        "estilo": 0,
+    },
     "fechamento_canais": {
         "sistema": False,
         "canais": [],
@@ -219,6 +224,22 @@ DEFAULT_SERVER_PROTECTION = {
         "webhooks": {"enabled": False, "whitelist": []},
         "member_roles": {"enabled": False, "allowed_roles": []},
     },
+}
+
+DEFAULT_SERVER_AI = {
+    "enabled": False,
+    "endpoint": "",
+    "api_key": "",
+    "model": "",
+    "timeout": 15,
+    "max_tokens": 512,
+    "headers": {},
+}
+
+DEFAULT_TICKETS_META = {
+    "version": 1,
+    "tickets": {},
+    "ai_silenced": {},
 }
 
 DEFAULT_VENDAS_BANCOS = {
@@ -317,8 +338,10 @@ def _default_json_files() -> Iterable[Tuple[Path, Dict[str, Any], bool]]:
         (ROOT / "Database" / "Server" / "canais.json", DEFAULT_SERVER_CANAIS, True),
         (ROOT / "Database" / "Server" / "cargos.json", DEFAULT_SERVER_CARGOS, True),
         (ROOT / "Database" / "Server" / "protection.json", DEFAULT_SERVER_PROTECTION, True),
+        (ROOT / "Database" / "Server" / "ai.json", DEFAULT_SERVER_AI, True),
         (ROOT / "Database" / "Tickets" / "ticket.json", {}, False),
         (ROOT / "Database" / "Tickets" / "ticketsAbertos.json", {}, False),
+        (ROOT / "Database" / "Tickets" / "tickets_meta.json", DEFAULT_TICKETS_META, True),
         (ROOT / "Database" / "Tickets" / "compras_config.json", DEFAULT_TICKET_COMPRAS_CONFIG, True),
         (ROOT / "Database" / "Tickets" / "compras_state.json", {"version": 1, "entries": {}}, False),
         (ROOT / "Database" / "Vendas" / "bancosbloqueados.json", DEFAULT_VENDAS_BANCOS, True),

@@ -52,6 +52,7 @@ _SALDO_CUSTOM_ID_PREFIXES = (
     "SaldoCheck_",
     "SaldoMetodo_",
     "SaldoRefresh_",
+    "SaldoProof_",
     "SaldoUserBack_",
     "SaldoUserHistory_",
     "SaldoUserSelect_",
@@ -330,6 +331,52 @@ def _expires_in_seconds(topup: Dict[str, Any]) -> Optional[int]:
     if not exp:
         return None
     return int((exp - _now_utc()).total_seconds())
+
+
+def _truncate(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return text[: max(0, limit - 3)] + "..."
+
+
+def _latest_proof(topup: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    proofs = topup.get("proofs")
+    if isinstance(proofs, list):
+        for entry in reversed(proofs):
+            if isinstance(entry, dict):
+                return entry
+    return None
+
+
+def _format_proof_block(topup: Dict[str, Any]) -> str:
+    proof = _latest_proof(topup)
+    if not proof:
+        return "```\nNenhum comprovante enviado.\n```"
+    lines: List[str] = []
+    at = _fmt_long_dt(proof.get("at"))
+    if at and at != "-":
+        lines.append(f"Enviado em: {at}")
+    content = str(proof.get("content") or "").strip()
+    note = str(proof.get("note") or "").strip()
+    if content:
+        lines.append(f"Comprovante: {_truncate(content, 800)}")
+    if note:
+        lines.append(f"Obs: {_truncate(note, 400)}")
+    return "```\n" + "\n".join(lines) + "\n```"
+
+
+def _get_proof_channel_id() -> Optional[int]:
+    canais = _load_json("Database/Server/canais.json", {})
+    if not isinstance(canais, dict):
+        return None
+    for key in ("vendas", "logs", "sistema", "tickets"):
+        value = canais.get(key)
+        if value:
+            try:
+                return int(value)
+            except Exception:
+                continue
+    return None
 
 
 # =========================
@@ -804,17 +851,22 @@ def _render_admin_detail(
         f"{fields} **Meta:** payment_id `{payment_id or '-'}` | txid `{txid or '-'}`"  # noqa: F403
     )
 
+    proof_block = ""
+    if method == "semiauto" or _latest_proof(topup):
+        proof_block = _format_proof_block(topup)
+
     # Ações
     actions: List[ui.Button] = []
     if status == "pending":
-        actions.append(
-            ui.Button(
-                label="Verificar",
-                emoji=lupa,  # noqa: F403
-                custom_id=f"SaldoAdminCheck_{topup.get('id')}",
-                style=disnake.ButtonStyle.secondary,
+        if method in ("mercadopago", "efi"):
+            actions.append(
+                ui.Button(
+                    label="Verificar",
+                    emoji=lupa,  # noqa: F403
+                    custom_id=f"SaldoAdminCheck_{topup.get('id')}",
+                    style=disnake.ButtonStyle.secondary,
+                )
             )
-        )
         if method == "semiauto":
             actions.append(
                 ui.Button(
@@ -865,15 +917,28 @@ def _render_admin_detail(
     for i in range(0, len(actions), 5):
         rows.append(ui.ActionRow(*actions[i : i + 5]))
 
+    container_items: List[ui.UIComponent] = [
+        _ui_header(inter, header_title, header_sub),
+        ui.Separator(),
+        ui.TextDisplay(info),
+        ui.Separator(),
+    ]
+
+    if proof_block:
+        container_items.extend(
+            [
+                ui.TextDisplay(f"{recibo} **Comprovante**\n{proof_block}"),  # noqa: F403
+                ui.Separator(),
+            ]
+        )
+
+    container_items.append(ui.TextDisplay(f"**Historico (ultimos eventos)**\n{history_block}"))
+    container_items.append(ui.Separator())
+    container_items.extend(rows)
+
     return [
         ui.Container(
-            _ui_header(inter, header_title, header_sub),
-            ui.Separator(),
-            ui.TextDisplay(info),
-            ui.Separator(),
-            ui.TextDisplay(f"**Historico (ultimos eventos)**\n{history_block}"),
-            ui.Separator(),
-            *rows,
+            *container_items,
         )
     ]
 
@@ -955,17 +1020,20 @@ def _render_user_method_select(
         )
     )
 
+    tips_lines = ["-# Pagamentos aprovados liberam o saldo automaticamente."]
+    if "semiauto" in methods:
+        tips_lines.append("-# Semi Auto exige comprovante e aprovacao manual.")
+    if any(m in methods for m in ("mercadopago", "efi")):
+        tips_lines.append("-# Caso o pagamento nao caia, clique em **Verificar pagamento**.")
+    tips_text = f"{wand} **Dicas**\n" + "\n".join(tips_lines)  # noqa: F403
+
     return [
         ui.Container(
             _ui_header(inter, header, subtitle),
             ui.Separator(),
             ui.TextDisplay(details),
             ui.Separator(),
-            ui.TextDisplay(
-                f"{wand} **Dicas**\n"
-                "-# Pagamentos aprovados liberam o saldo automaticamente.\n"
-                "-# Caso o pagamento nao caia, clique em **Verificar pagamento**."
-            ),
+            ui.TextDisplay(tips_text),
             ui.Separator(),
             *action_rows,
         )
@@ -984,6 +1052,11 @@ def _render_user_payment(inter: disnake.MessageInteraction, topup: Dict[str, Any
     created = topup.get("created_at")
     paid_at = topup.get("paid_at")
     credited = _safe_float(topup.get("credited", 0.0), 0.0)
+
+    proof = _latest_proof(topup)
+    proof_block = ""
+    if method == "semiauto" or proof:
+        proof_block = _format_proof_block(topup)
 
     ttl = _expires_in_seconds(topup)
     ttl_txt = _human_ttl(ttl) if isinstance(ttl, int) else "--:--"
@@ -1009,19 +1082,46 @@ def _render_user_payment(inter: disnake.MessageInteraction, topup: Dict[str, Any
         f"{positivo} **Pago em:** `{_fmt_long_dt(paid_at)}` | {dollar} **Credito:** `{_format_currency(credited)}`"  # noqa: F403
     )
 
+    if proof:
+        info += f"\n{recibo} **Comprovante enviado:** `{_fmt_long_dt(proof.get('at'))}`"  # noqa: F403
+
     pix_block = "```\nSem copia e cola.\n```" if not pix_code else f"```\n{pix_code}\n```"
+
+    if method == "semiauto":
+        help_text = (
+            f"{recibo} **Pagamento Semi Auto**\n"  # noqa: F403
+            "-# Envie o comprovante para a equipe aprovar sua recarga.\n"
+            "-# A aprovacao e manual e pode levar alguns minutos."
+        )
+    else:
+        help_text = (
+            f"{recibo} **Precisa de ajuda?**\n"  # noqa: F403
+            "-# Se voce pagou e ainda esta pendente, aguarde 1-2 minutos e clique em **Verificar pagamento**.\n"
+            "-# Em caso de erro, gere um novo PIX com `/saldo`."
+        )
 
     buttons: List[ui.Button] = []
 
-    if status == "pending" and method in ("mercadopago", "efi"):
-        buttons.append(
-            ui.Button(
-                label="Verificar pagamento",
-                emoji=lupa,  # noqa: F403
-                custom_id=f"SaldoCheck_{topup['id']}",
-                style=disnake.ButtonStyle.secondary,
+    if status == "pending":
+        if method == "semiauto":
+            proof_label = "Enviar comprovante" if not proof else "Reenviar comprovante"
+            buttons.append(
+                ui.Button(
+                    label=proof_label,
+                    emoji=recibo,  # noqa: F403
+                    custom_id=f"SaldoProof_{topup['id']}",
+                    style=disnake.ButtonStyle.primary,
+                )
             )
-        )
+        elif method in ("mercadopago", "efi"):
+            buttons.append(
+                ui.Button(
+                    label="Verificar pagamento",
+                    emoji=lupa,  # noqa: F403
+                    custom_id=f"SaldoCheck_{topup['id']}",
+                    style=disnake.ButtonStyle.secondary,
+                )
+            )
 
     buttons.append(
         ui.Button(
@@ -1069,33 +1169,36 @@ def _render_user_payment(inter: disnake.MessageInteraction, topup: Dict[str, Any
     if qr_url:
         components.append(ui.MediaGallery(disnake.MediaGalleryItem(qr_url)))
 
-    components.append(
-        ui.Container(
-            _ui_header(inter, header, subtitle),
+    container_items: List[ui.UIComponent] = [
+        _ui_header(inter, header, subtitle),
+        ui.Separator(),
+        ui.TextDisplay(info),
+        ui.Separator(),
+        ui.TextDisplay(f"{pix} **PIX copia e cola**\n{pix_block}"),
+    ]
+
+    if proof_block:
+        container_items.extend(
+            [
+                ui.Separator(),
+                ui.TextDisplay(f"{recibo} **Comprovante**\n{proof_block}"),  # noqa: F403
+            ]
+        )
+
+    container_items.extend(
+        [
             ui.Separator(),
-            ui.TextDisplay(info),
-            ui.Separator(),
-            ui.TextDisplay(f"{pix} **PIX copia e cola**\n{pix_block}"),
-            ui.Separator(),
-            ui.TextDisplay(
-                f"{recibo} **Precisa de ajuda?**\n"
-                "-# Se voce pagou e ainda esta pendente, aguarde 1-2 minutos e clique em **Verificar pagamento**.\n"
-                "-# Em caso de erro, gere um novo PIX com `/saldo`."
-            ),
+            ui.TextDisplay(help_text),
             ui.Separator(),
             *rows,
-        )
+        ]
     )
 
-    if method == "semiauto" and status == "pending":
-        components.append(
-            ui.Container(
-                ui.TextDisplay(
-                    f"{recibo} **Pagamento Semi Auto**\n"
-                    "-# Envie o comprovante para a equipe aprovar sua recarga."  # noqa: F403
-                )
-            )
+    components.append(
+        ui.Container(
+            *container_items,
         )
+    )
 
     return components
 
@@ -1173,6 +1276,40 @@ def _render_user_history(
             ),
         )
     ]
+
+
+# =========================
+# Modal: Comprovante (Semi Auto)
+# =========================
+
+
+class SaldoProofModal(disnake.ui.Modal):
+    def __init__(self, system: "SaldoCommand", topup_id: str, has_proof: bool):
+        self.system = system
+        self.topup_id = topup_id
+
+        title = "Reenviar comprovante" if has_proof else "Enviar comprovante"
+        components = [
+            disnake.ui.TextInput(
+                label="Comprovante (link ou detalhes)",
+                custom_id="proof",
+                style=disnake.TextInputStyle.paragraph,
+                max_length=1000,
+            ),
+            disnake.ui.TextInput(
+                label="Observacoes (opcional)",
+                custom_id="note",
+                style=disnake.TextInputStyle.paragraph,
+                required=False,
+                max_length=500,
+            ),
+        ]
+        super().__init__(title=title, components=components)
+
+    async def callback(self, inter: disnake.ModalInteraction):
+        proof = inter.text_values.get("proof", "").strip()
+        note = inter.text_values.get("note", "").strip()
+        await self.system._handle_proof_submit(inter, self.topup_id, proof, note)
 
 
 # =========================
@@ -1401,6 +1538,127 @@ class SaldoCommand(commands.Cog):
         except Exception:
             return
 
+    def _append_proof(self, topup_id: str, user_id: str, content: str, note: str) -> Optional[Dict[str, Any]]:
+        topups = _load_topups()
+        entry = topups.get(topup_id)
+        if not isinstance(entry, dict):
+            return None
+
+        proofs = entry.get("proofs")
+        if not isinstance(proofs, list):
+            proofs = []
+
+        payload: Dict[str, Any] = {
+            "at": _now_iso(),
+            "by": f"user:{user_id}",
+            "user_id": str(user_id),
+            "content": content,
+        }
+        if note:
+            payload["note"] = note
+
+        proofs.append(payload)
+        entry["proofs"] = proofs
+        entry["last_proof_at"] = payload["at"]
+
+        if not isinstance(entry.get("history"), list):
+            entry["history"] = []
+        entry["history"].append({"at": payload["at"], "by": f"user:{user_id}", "event": "proof"})
+
+        entry["updated_at"] = _now_iso()
+        topups[topup_id] = entry
+        _save_topups(topups)
+
+        entry["id"] = topup_id
+        return entry
+
+    async def _send_proof_log(
+        self,
+        inter: disnake.ModalInteraction,
+        topup: Dict[str, Any],
+        proof: Dict[str, Any],
+    ) -> None:
+        channel_id = _get_proof_channel_id()
+        if not channel_id or not inter.guild:
+            return
+        channel = inter.guild.get_channel(channel_id)
+        if channel is None:
+            try:
+                channel = await self.bot.fetch_channel(channel_id)
+            except Exception:
+                return
+        if channel is None:
+            return
+
+        amount = _format_currency(_safe_float(topup.get("amount", 0.0), 0.0))
+        method_label = _method_label(topup.get("method"))
+        status = str(topup.get("status", "pending"))
+
+        content = _truncate(str(proof.get("content") or "").strip(), 900)
+        note = _truncate(str(proof.get("note") or "").strip(), 700)
+
+        proof_at = _parse_dt(proof.get("at"))
+        if proof_at == datetime.min:
+            proof_at = _now_utc()
+
+        embed = disnake.Embed(
+            title="Comprovante recebido",
+            description="Novo comprovante enviado para recarga semi auto.",
+            color=disnake.Color.orange(),
+            timestamp=proof_at,
+        )
+        embed.add_field(name="Usuario", value=f"{inter.user.mention} (`{inter.user.id}`)", inline=False)
+        embed.add_field(
+            name="Recarga",
+            value=f"ID `{topup.get('id')}` | {amount} | {method_label} | {status}",
+            inline=False,
+        )
+        if content:
+            embed.add_field(name="Comprovante", value=content, inline=False)
+        if note:
+            embed.add_field(name="Observacoes", value=note, inline=False)
+        if inter.guild.icon:
+            embed.set_footer(text=inter.guild.name, icon_url=inter.guild.icon.url)
+        else:
+            embed.set_footer(text=inter.guild.name)
+
+        try:
+            await channel.send(embed=embed)
+        except Exception:
+            return
+
+    async def _handle_proof_submit(
+        self,
+        inter: disnake.ModalInteraction,
+        topup_id: str,
+        content: str,
+        note: str,
+    ) -> None:
+        if not content:
+            return await inter.response.send_message(f"{negativo} Informe o comprovante.", ephemeral=True)  # noqa: F403
+
+        topups = _load_topups()
+        topup = topups.get(topup_id)
+        if not isinstance(topup, dict) or str(topup.get("user_id")) != str(inter.user.id):
+            return await inter.response.send_message(f"{negativo} Recarga nao encontrada.", ephemeral=True)  # noqa: F403
+
+        if topup.get("status") != "pending" or topup.get("method") != "semiauto":
+            comps = _render_user_payment(inter, {"id": topup_id, **topup})
+            await inter.response.edit_message(embeds=[], components=comps)
+            await _toast(inter, f"{negativo} Esta recarga nao aceita comprovante agora.")  # noqa: F403
+            return
+
+        updated = self._append_proof(topup_id, str(inter.user.id), content, note)
+        if not updated:
+            return await inter.response.send_message(f"{negativo} Falha ao salvar comprovante.", ephemeral=True)  # noqa: F403
+
+        proof = _latest_proof(updated) or {}
+        await self._send_proof_log(inter, updated, proof)
+
+        comps = _render_user_payment(inter, updated)
+        await inter.response.edit_message(embeds=[], components=comps)
+        await _toast(inter, f"{positivo} Comprovante enviado. Aguarde aprovacao da equipe.")  # noqa: F403
+
     # -----------------
     # Gateways
     # -----------------
@@ -1543,9 +1801,6 @@ class SaldoCommand(commands.Cog):
             return await inter.response.send_message(
                 f"{negativo} Use este comando apenas em servidores.", ephemeral=True  # noqa: F403
             )
-        ok, reason = verificar_acesso_sistema(inter.user.id, "saldo")
-        if not ok:
-            return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
 
         await inter.response.defer(ephemeral=True, with_message=False)
 
@@ -1755,11 +2010,11 @@ class SaldoCommand(commands.Cog):
     @commands.Cog.listener("on_button_click")
     async def SaldoButtonListener(self, inter: disnake.MessageInteraction):
         cid = inter.component.custom_id
-        if _is_saldo_custom_id(cid):
+        is_admin_action = _is_saldo_admin_custom_id(cid)
+        if is_admin_action:
             ok, reason = verificar_acesso_sistema(inter.user.id, "saldo")
             if not ok:
                 return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
-        if _is_saldo_admin_custom_id(cid):
             ok, reason = avaliar_permissao(inter.user.id, "vendas.saldo")
             if not ok:
                 return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
@@ -1966,6 +2221,11 @@ class SaldoCommand(commands.Cog):
             if topup.get("status") != "pending":
                 return await _v2_edit_response(inter, _render_admin_detail(inter, {"id": topup_id, **topup}))
 
+            if topup.get("method") == "semiauto":
+                return await inter.response.send_message(
+                    f"{recibo} Pagamento semi auto exige aprovacao manual.", ephemeral=True  # noqa: F403
+                )
+
             await _v2_edit_response(inter, _loading_components(inter, "Verificando pagamento..."))
             status = await self._check_payment_status(topup)
 
@@ -2044,6 +2304,24 @@ class SaldoCommand(commands.Cog):
             return
 
         # =================
+        # USER: Comprovante (Semi Auto)
+        # =================
+        if cid.startswith("SaldoProof_"):
+            topup_id = cid.replace("SaldoProof_", "")
+            topups = _load_topups()
+            topup = topups.get(topup_id)
+            if not isinstance(topup, dict) or str(topup.get("user_id")) != str(inter.user.id):
+                return await inter.response.send_message(f"{negativo} Recarga nAśo encontrada.", ephemeral=True)  # noqa: F403
+
+            if topup.get("status") != "pending" or topup.get("method") != "semiauto":
+                comps = _render_user_payment(inter, {"id": topup_id, **topup})
+                return await _v2_edit_response(inter, comps)
+
+            has_proof = bool(_latest_proof(topup))
+            await inter.response.send_modal(SaldoProofModal(self, topup_id, has_proof))
+            return
+
+        # =================
         # USER: Cancelar
         # =================
         if cid.startswith("SaldoCancelar_"):
@@ -2096,6 +2374,12 @@ class SaldoCommand(commands.Cog):
             if topup.get("status") != "pending":
                 comps = _render_user_payment(inter, {"id": topup_id, **topup})
                 return await _v2_edit_response(inter, comps)
+
+            if topup.get("method") == "semiauto":
+                return await inter.response.send_message(
+                    f"{recibo} Pagamento semi auto depende de aprovacao manual. Envie o comprovante.",  # noqa: F403
+                    ephemeral=True,
+                )
 
             await _v2_edit_response(inter, _loading_components(inter, "Verificando pagamento..."))
             status = await self._check_payment_status(topup)
@@ -2162,7 +2446,7 @@ class SaldoCommand(commands.Cog):
     @commands.Cog.listener("on_dropdown")
     async def SaldoDropdownListener(self, inter: disnake.MessageInteraction):
         cid = inter.component.custom_id
-        if _is_saldo_custom_id(cid):
+        if _is_saldo_admin_custom_id(cid):
             ok, reason = verificar_acesso_sistema(inter.user.id, "saldo")
             if not ok:
                 return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)

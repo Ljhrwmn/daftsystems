@@ -51,6 +51,20 @@ def _is_carrinho_custom_id(cid: str) -> bool:
             return True
     return False
 
+
+_CARRINHO_ADMIN_PREFIXES = (
+    "AprovarCarrinho_",
+    "GerenciarEstoqueVenda_",
+    "ReembolsarProduto_",
+    "VendaInfo_",
+)
+
+
+def _is_carrinho_admin_action(cid: str) -> bool:
+    if not cid:
+        return False
+    return any(cid.startswith(prefix) for prefix in _CARRINHO_ADMIN_PREFIXES)
+
 def ObterDatabase():
     with open("Database/Vendas/produtos.json") as f:
         db = json.load(f)
@@ -1641,7 +1655,7 @@ class CarrinhoExtension(commands.Cog):
     @commands.Cog.listener("on_button_click")
     async def CarrinhoListener(self, inter: disnake.MessageInteraction):
         cid = inter.component.custom_id
-        if _is_carrinho_custom_id(cid):
+        if _is_carrinho_admin_action(cid):
             ok, reason = verificar_acesso_sistema(inter.user.id, "carrinho")
             if not ok:
                 return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
@@ -1823,7 +1837,7 @@ class CarrinhoExtension(commands.Cog):
     @commands.Cog.listener("on_dropdown")
     async def CarrinhoDropdownListener(self, inter: disnake.MessageInteraction):
         cid = inter.component.custom_id
-        if _is_carrinho_custom_id(cid):
+        if _is_carrinho_admin_action(cid):
             ok, reason = verificar_acesso_sistema(inter.user.id, "carrinho")
             if not ok:
                 return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)

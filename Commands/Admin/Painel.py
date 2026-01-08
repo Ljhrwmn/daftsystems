@@ -13,6 +13,28 @@ from Functions.VerificarPerms import *  # noqa: F403
 
 _PANEL_IMAGE_URL = "https://cdn.discordapp.com/attachments/1456387615820484709/1456604654392709120/prompt_create_2k_202601020806.jpg?ex=6958f84c&is=6957a6cc&hm=1d436d821119c0e4892b4ff32a4a21ba67b0e01ef21c2a8798775bbcb477b2f8"
 
+_PANEL_MODULE_SCOPES = [
+    "vendas.panel",
+    "ticket.panel",
+    "ecloud.panel",
+    "boasvindas.panel",
+    "acoes_auto.panel",
+    "personalizacao.panel",
+    "rendimentos.panel",
+    "definicoes.panel",
+    "giveaways.panel",
+    "protecao.panel",
+]
+
+
+def _has_panel_module_access(inter: disnake.MessageInteraction) -> bool:
+    for scope in _PANEL_MODULE_SCOPES:
+        ok, _ = avaliar_permissao(inter.user.id, scope)
+        if ok:
+            return True
+    return False
+
+
 
 def _panel_accent() -> disnake.Colour:
     return disnake.Colour(0x5865F2)
@@ -203,16 +225,28 @@ class ConfigurarCommand(commands.Cog):
         """
         Use to manage my features
         """
-        
+
+        if not _has_panel_module_access(inter):
+            await inter.response.send_message(
+                f"{negativo} Faltam permissoes para executar essa acao",  # noqa: F403
+                ephemeral=True,
+                delete_after=3,
+            )
+            return
+
         await inter.response.defer(ephemeral=True)
-        if tem_acesso_painel(inter.user.id):
-            await inter.followup.send(components=ObterPainelInicial(inter), ephemeral=True)
-        else:
-            await inter.followup.send(f"{negativo} Faltam permissões para executar essa ação", ephemeral=True, delete_after=3)  # noqa: F403
-    
+        await inter.followup.send(components=ObterPainelInicial(inter), ephemeral=True)
+
     @commands.Cog.listener("on_button_click")
     async def PainelListener(self, inter: disnake.MessageInteraction):
         if inter.component.custom_id == "PainelInicial":
+            if not _has_panel_module_access(inter):
+                await inter.response.send_message(
+                    f"{negativo} Faltam permissoes para executar essa acao",  # noqa: F403
+                    ephemeral=True,
+                    delete_after=3,
+                )
+                return
             await inter.response.edit_message(
                 components=_loading_components(inter, "Carregando painel..."),
             )

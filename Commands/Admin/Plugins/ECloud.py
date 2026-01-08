@@ -104,8 +104,10 @@ def _ecloud_scope_for_custom_id(cid: str) -> Optional[str]:
         return "ecloud.api"
     if cid in {"CustomizarMensagemOAuth2", "PersonalizarOAuth2_Mensagem", "PersonalizarOAuth2_Embed", "EnviarMensagemOAuth2"}:
         return "ecloud.mensagem"
-    if cid in {"ConfigurarOAuth2", "VerificarOAuth2"}:
+    if cid == "ConfigurarOAuth2":
         return "ecloud.oauth"
+    if cid == "VerificarOAuth2":
+        return None
     if cid == "RecuperarMembrosOAuth2":
         return "ecloud.membros"
     return None
@@ -972,28 +974,103 @@ class Configurar():
         return True
 
     def RegistrarCallback(url: str, token: str):
-            
-            headers = { "Authorization": f"Bot {token}" }
-            response = requests.get("https://discord.com/api/v10/users/@me", headers=headers)
-            if response.status_code != 200: return False
-            data = response.json()
-            bot_id = data["id"]
-
-            response2 = requests.get(f"https://discord.com/api/v9/applications/{bot_id}", headers=headers)
-            if response2.status_code != 200: 
+            url = _normalize_url(url)
+            token = str(token or "").strip()
+            if not url or not token:
                 return False
 
-            redirect_urls = response2.json()["redirect_uris"] # ["url1", "url2", ...]
-            redirect_urls.append(f"{url}auth/callback") # https://seuurl.squareweb.app/auth/callback
+            headers = {"Authorization": f"Bot {token}"}
+            callback_url = f"{url}auth/callback"
 
-            response3 = requests.patch(f"https://discord.com/api/v9/applications/{bot_id}", headers=headers, json={
-                "redirect_uris": redirect_urls,
-                "flags": 19439872,
-                "rpc_origins": []
-            })
-            if response3.status_code != 200: return False
+            app_id = ""
+            redirect_urls: List[str] = []
+            flags: Optional[int] = None
+            rpc_origins: Optional[List[str]] = None
 
-            return True
+            try:
+                response = requests.get(
+                    "https://discord.com/api/v10/oauth2/applications/@me",
+                    headers=headers,
+                    timeout=8,
+                )
+                if response.status_code == 200:
+                    data = response.json()
+                    app_id = str(data.get("id") or "")
+                    redirect_urls = data.get("redirect_uris") or []
+                    if isinstance(data.get("flags"), int):
+                        flags = data.get("flags")
+                    if isinstance(data.get("rpc_origins"), list):
+                        rpc_origins = data.get("rpc_origins")
+                else:
+                    response = requests.get("https://discord.com/api/v10/users/@me", headers=headers, timeout=8)
+                    if response.status_code != 200:
+                        return False
+                    app_id = str(response.json().get("id") or "")
+                    if not app_id:
+                        return False
+
+                    response2 = requests.get(
+                        f"https://discord.com/api/v10/applications/{app_id}",
+                        headers=headers,
+                        timeout=8,
+                    )
+                    if response2.status_code != 200:
+                        return False
+                    data = response2.json()
+                    redirect_urls = data.get("redirect_uris") or []
+                    if isinstance(data.get("flags"), int):
+                        flags = data.get("flags")
+                    if isinstance(data.get("rpc_origins"), list):
+                        rpc_origins = data.get("rpc_origins")
+            except Exception:
+                return False
+
+            if not isinstance(redirect_urls, list):
+                redirect_urls = []
+            redirect_urls = [str(item).strip() for item in redirect_urls if str(item).strip()]
+            if callback_url not in redirect_urls:
+                redirect_urls.append(callback_url)
+
+            deduped: List[str] = []
+            seen = set()
+            for item in redirect_urls:
+                if item in seen:
+                    continue
+                seen.add(item)
+                deduped.append(item)
+            redirect_urls = deduped
+
+            if len(redirect_urls) > 10:
+                if callback_url in redirect_urls:
+                    trimmed = [item for item in redirect_urls if item != callback_url]
+                    redirect_urls = trimmed[-9:] + [callback_url]
+                else:
+                    redirect_urls = redirect_urls[-10:]
+
+            payload: Dict[str, Any] = {"redirect_uris": redirect_urls}
+            if flags is not None:
+                payload["flags"] = flags
+            if rpc_origins is not None:
+                payload["rpc_origins"] = rpc_origins
+
+            try:
+                response3 = requests.patch(
+                    "https://discord.com/api/v10/applications/@me",
+                    headers=headers,
+                    json=payload,
+                    timeout=8,
+                )
+                if response3.status_code not in (200, 204) and app_id:
+                    response3 = requests.patch(
+                        f"https://discord.com/api/v10/applications/{app_id}",
+                        headers=headers,
+                        json=payload,
+                        timeout=8,
+                    )
+            except Exception:
+                return False
+
+            return response3.status_code in (200, 204)
 
     class PuxarMembrosModal(disnake.ui.Modal):
         def __init__(self):
@@ -1320,7 +1397,8 @@ class ECloudCommand(commands.Cog):
     @commands.Cog.listener("on_button_click")
     async def ECloudButtonListener(self, inter: disnake.MessageInteraction):
         cid = inter.component.custom_id
-        if _is_ecloud_custom_id(cid):
+        is_public = cid == "VerificarOAuth2"
+        if _is_ecloud_custom_id(cid) and not is_public:
             ok, reason = verificar_acesso_sistema(inter.user.id, "ecloud")
             if not ok:
                 return await inter.response.send_message(components=_error_components(inter, reason), ephemeral=True)
@@ -1423,7 +1501,8 @@ class ECloudCommand(commands.Cog):
     @commands.Cog.listener("on_dropdown")
     async def ECloudDropdownListener(self, inter: disnake.MessageInteraction):
         cid = inter.component.custom_id
-        if _is_ecloud_custom_id(cid):
+        is_public = cid == "VerificarOAuth2"
+        if _is_ecloud_custom_id(cid) and not is_public:
             ok, reason = verificar_acesso_sistema(inter.user.id, "ecloud")
             if not ok:
                 return await inter.response.send_message(components=_error_components(inter, reason), ephemeral=True)

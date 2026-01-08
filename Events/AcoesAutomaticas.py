@@ -21,6 +21,7 @@ def ObterDatabase():
         db = {}
     _ensure_fechamento(db)
     _ensure_mensagens(db)
+    _ensure_cont_membros(db)
     return db
 
 def _parse_delay_minutes(value):
@@ -159,6 +160,31 @@ def _ensure_mensagens(db):
     mensagens.setdefault("lastMSG", {})
     db["mensagens"] = mensagens
     return mensagens
+
+
+def _ensure_cont_membros(db):
+    cont_membros = db.get("cont_membros")
+    if not isinstance(cont_membros, dict):
+        cont_membros = {}
+    cont_membros.setdefault("sistema", False)
+    cont_membros.setdefault("contadores", [])
+    cont_membros.setdefault("estilo", 0)
+    db["cont_membros"] = cont_membros
+    return cont_membros
+
+
+def _cont_membros_format_name(prefixo: str, contagem: int, estilo: int | None) -> str:
+    try:
+        estilo_seguro = int(estilo)
+    except Exception:
+        estilo_seguro = 0
+    if estilo_seguro == 1:
+        return f"{prefixo} {contagem}"
+    if estilo_seguro == 2:
+        return f"{contagem} {prefixo}"
+    if estilo_seguro == 3:
+        return f"{contagem}: {prefixo}"
+    return f"{prefixo}: {contagem}"
 
 
 def _parse_color(value):
@@ -467,6 +493,60 @@ async def acao_mensagens(bot: commands.Bot):
             print(f"Erro em acao_mensagens: {e}")
             await asyncio.sleep(10)
 
+
+async def acao_cont_membros(bot: commands.Bot):
+    while True:
+        try:
+            db = ObterDatabase()
+            cont_membros = _ensure_cont_membros(db)
+            if not cont_membros.get("sistema", False):
+                await asyncio.sleep(10)
+                continue
+
+            contadores = cont_membros.get("contadores", [])
+            if not isinstance(contadores, list) or not contadores:
+                await asyncio.sleep(30)
+                continue
+
+            estilo = cont_membros.get("estilo", 0)
+            for contador in contadores:
+                try:
+                    if not isinstance(contador, dict):
+                        continue
+                    canal_id = contador.get("canal_id")
+                    cargo_id = contador.get("cargo_id")
+                    if canal_id is None or cargo_id is None:
+                        continue
+                    canal = bot.get_channel(int(canal_id))
+                    if not canal or not isinstance(canal, disnake.VoiceChannel):
+                        continue
+                    guild = canal.guild
+                    if not guild:
+                        continue
+                    entry_gid = contador.get("guild_id")
+                    if entry_gid is not None:
+                        try:
+                            if int(entry_gid) != int(guild.id):
+                                continue
+                        except Exception:
+                            continue
+                    cargo = guild.get_role(int(cargo_id))
+                    if not cargo:
+                        continue
+                    membros_com_cargo = len(cargo.members)
+                    prefixo = str(contador.get("prefixo") or "Contador")
+                    novo_nome = _cont_membros_format_name(prefixo, membros_com_cargo, estilo)
+                    if canal.name != novo_nome:
+                        await canal.edit(name=novo_nome, reason="Atualizacao automatica de contador de membros")
+                        await asyncio.sleep(1)
+                except Exception as e:
+                    print(f"Erro ao atualizar contador de membros: {e}")
+
+            await asyncio.sleep(300)
+        except Exception as e:
+            print(f"Erro em acao_cont_membros: {e}")
+            await asyncio.sleep(10)
+
 async def _send_notice(channel, content, botao_label):
     if not content:
         return
@@ -629,5 +709,6 @@ async def executar_acoes(bot):
         acao_repostagem(bot),
         acao_limpeza(bot),
         acao_mensagens(bot),
+        acao_cont_membros(bot),
         acao_fechamento_canais(bot),
     )

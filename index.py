@@ -81,6 +81,7 @@ def _load_extensions(bot):
 
     bot.load_extension("Commands.Admin.Plugins.BoasVindas")
     bot.load_extension("Commands.Admin.Plugins.Ticket")
+    bot.load_extension("Commands.Admin.Plugins.TicketExtras")
     bot.load_extension("Commands.Admin.Plugins.TicketCompras")
     bot.load_extension("Commands.Admin.Plugins.Definicoes")
     bot.load_extension("Commands.Admin.Plugins.Personalizacao")
@@ -100,6 +101,7 @@ def _load_extensions(bot):
     bot.load_extension("Events.OnMemberJoin")
     bot.load_extension("Events.OnRegister")
     bot.load_extension("Events.OnMessage")
+    bot.load_extension("Events.TicketAI")
     bot.load_extension("Events.Protection")
 
     bot.load_extension("Commands.Mod.Ban")

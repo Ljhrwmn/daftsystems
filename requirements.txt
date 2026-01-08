@@ -3,3 +3,4 @@ disnake
 pyopenssl
 efipay
 mercadopago
+chat-exporter

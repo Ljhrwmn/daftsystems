@@ -1,3 +1,4 @@
+import asyncio
 import disnake
 import json
 import aiohttp
@@ -5,7 +6,7 @@ import io
 from disnake.ext import commands
 from disnake import *
 from disnake import ui
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional
 from Functions.CarregarEmojis import *
 from Functions.VerificarPerms import avaliar_permissao
 from datetime import datetime
@@ -119,6 +120,9 @@ def _format_emoji(emoji: str) -> str:
     emoji = (emoji or "").strip()
     return f"{negativo} `Nao definido`" if not emoji else emoji  # noqa: F403
 
+
+_PENDING_CONT_MEMBERS: Dict[str, Dict[str, Any]] = {}
+
 def _ensure_mensagens(db: dict) -> dict:
     mensagens = db.get("mensagens")
     if not isinstance(mensagens, dict):
@@ -168,6 +172,93 @@ def _ensure_mensagens(db: dict) -> dict:
     mensagens.setdefault("lastMSG", {})
     db["mensagens"] = mensagens
     return mensagens
+
+
+_INVALID_CHANNEL_CHARS = {"/", "\\", "<", ">", ":", "*", "?", "\"", "|"}
+
+
+def _sanitize_cont_prefix(prefixo: str) -> str:
+    text = str(prefixo or "").strip()
+    if not text:
+        return ""
+    cleaned = "".join(ch for ch in text if ch not in _INVALID_CHANNEL_CHARS)
+    cleaned = " ".join(cleaned.split())
+    return cleaned[:50]
+
+
+def _cont_membros_format_name(prefixo: str, contagem: int, estilo: int | None) -> str:
+    try:
+        estilo_seguro = int(estilo)
+    except Exception:
+        estilo_seguro = 0
+    if estilo_seguro == 1:
+        return f"{prefixo} {contagem}"
+    if estilo_seguro == 2:
+        return f"{contagem} {prefixo}"
+    if estilo_seguro == 3:
+        return f"{contagem}: {prefixo}"
+    return f"{prefixo}: {contagem}"
+
+
+def _cont_membros_style_label(estilo: int | None) -> str:
+    try:
+        estilo_seguro = int(estilo)
+    except Exception:
+        estilo_seguro = 0
+    labels = {
+        0: "Prefixo: Contagem",
+        1: "Prefixo Contagem",
+        2: "Contagem Prefixo",
+        3: "Contagem: Prefixo",
+    }
+    return labels.get(estilo_seguro, "Prefixo: Contagem")
+
+
+def _ensure_cont_membros(db: dict) -> dict:
+    cont_membros = db.get("cont_membros")
+    if not isinstance(cont_membros, dict):
+        cont_membros = {}
+    cont_membros.setdefault("sistema", False)
+    cont_membros.setdefault("contadores", [])
+    cont_membros.setdefault("estilo", 0)
+    db["cont_membros"] = cont_membros
+    return cont_membros
+
+
+def _cont_membros_for_guild(contadores: Any, guild_id: Optional[int]) -> List[dict]:
+    if not isinstance(contadores, list):
+        return []
+    output: List[dict] = []
+    for entry in contadores:
+        if not isinstance(entry, dict):
+            continue
+        entry_gid = entry.get("guild_id")
+        if guild_id and entry_gid is not None:
+            try:
+                if int(entry_gid) != int(guild_id):
+                    continue
+            except Exception:
+                continue
+        output.append(entry)
+    return output
+
+
+def _format_cont_membros_lista(inter: disnake.MessageInteraction, contadores: List[dict]) -> str:
+    if not contadores:
+        return f"{negativo} `Nenhum contador configurado`"  # noqa: F403
+    lines: List[str] = []
+    for idx, contador in enumerate(contadores[:5], start=1):
+        prefixo = str(contador.get("prefixo") or "Contador")
+        canal_id = contador.get("canal_id")
+        cargo_id = contador.get("cargo_id")
+        canal = inter.guild.get_channel(int(canal_id)) if inter.guild and canal_id else None
+        cargo = inter.guild.get_role(int(cargo_id)) if inter.guild and cargo_id else None
+        canal_label = canal.mention if canal else f"`{canal_id}`"
+        cargo_label = cargo.mention if cargo else f"`{cargo_id}`"
+        lines.append(f"{idx}. `{prefixo}` -> {canal_label} | {cargo_label}")
+    if len(contadores) > 5:
+        lines.append(f"... (+{len(contadores) - 5})")
+    return "\n".join(lines)
 
 
 def _format_mensagem_tipo(value: str) -> str:
@@ -1583,6 +1674,49 @@ class Modals():
             components = Panels.ObterPainelReacoes(inter)
             await _v2_edit_original(inter, components)
 
+    class AdicionarContadorModal(disnake.ui.Modal):
+        def __init__(self):
+            components = [
+                disnake.ui.TextInput(
+                    label="Prefixo do contador",
+                    placeholder="Ex: Staff Online, Moderadores",
+                    custom_id="prefixo",
+                    style=TextInputStyle.short,
+                    max_length=50,
+                    required=True,
+                )
+            ]
+            super().__init__(title="Adicionar contador de membros", components=components)
+
+        async def callback(self, inter: disnake.ModalInteraction):
+            prefixo_raw = (inter.text_values.get("prefixo") or "").strip()
+            if not inter.guild:
+                return await inter.response.send_message(f"{negativo} Servidor invalido.", ephemeral=True)  # noqa: F403
+            if not prefixo_raw:
+                return await inter.response.send_message(f"{negativo} Prefixo nao pode ficar vazio.", ephemeral=True)  # noqa: F403
+
+            prefixo = _sanitize_cont_prefix(prefixo_raw)
+            if not prefixo:
+                return await inter.response.send_message(
+                    f"{negativo} Prefixo invalido. Use letras, numeros e espacos.",  # noqa: F403
+                    ephemeral=True,
+                )
+
+            _PENDING_CONT_MEMBERS[str(inter.user.id)] = {
+                "prefixo": prefixo,
+                "guild_id": inter.guild.id,
+            }
+
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            components = Panels.ObterPainelContMembrosSelecionarCanal(inter, prefixo, str(inter.user.id))
+            await _v2_edit_original(inter, components)
+
+            if prefixo != prefixo_raw:
+                await inter.followup.send(
+                    f"{positivo} Prefixo ajustado para `{prefixo}`.",  # noqa: F403
+                    ephemeral=True,
+                )
+
 # para facilitar o processo
 def ObterDatabase():
     with open("Database/Server/acoesauto.json") as f:
@@ -1591,6 +1725,7 @@ def ObterDatabase():
         db = {}
     _ensure_fechamento(db)
     _ensure_mensagens(db)
+    _ensure_cont_membros(db)
     return db
 
 
@@ -1632,6 +1767,35 @@ def _ensure_fechamento(db: dict) -> dict:
     return fechamento
 
 
+async def _cont_membros_update_guild(bot: commands.Bot, guild: Optional[disnake.Guild], cont_membros: dict) -> None:
+    if not guild or not cont_membros:
+        return
+    contadores = _cont_membros_for_guild(cont_membros.get("contadores", []), guild.id)
+    if not contadores:
+        return
+    estilo = cont_membros.get("estilo", 0)
+    for contador in contadores:
+        try:
+            canal_id = contador.get("canal_id")
+            cargo_id = contador.get("cargo_id")
+            if canal_id is None or cargo_id is None:
+                continue
+            canal = guild.get_channel(int(canal_id))
+            if not canal or not isinstance(canal, disnake.VoiceChannel):
+                continue
+            cargo = guild.get_role(int(cargo_id))
+            if not cargo:
+                continue
+            membros_com_cargo = len(cargo.members)
+            prefixo = str(contador.get("prefixo") or "Contador")
+            novo_nome = _cont_membros_format_name(prefixo, membros_com_cargo, estilo)
+            if canal.name != novo_nome:
+                await canal.edit(name=novo_nome, reason="Atualizacao do contador de membros")
+                await asyncio.sleep(1)
+        except Exception:
+            continue
+
+
 
 def _acoes_scope(cid: str) -> Optional[str]:
     if not cid:
@@ -1648,6 +1812,8 @@ def _acoes_scope(cid: str) -> Optional[str]:
         return "acoes_auto.mensagens"
     if cid.startswith("AcessarReacoesAcoesAuto") or cid.startswith("ConfigurarSistemaReacoes"):
         return "acoes_auto.reacoes"
+    if cid.startswith("AcessarContMembrosAcoesAuto") or cid.startswith("ContMembros_"):
+        return "acoes_auto.cont_membros"
     if cid.startswith("AcessarFechamentoAcoesAuto") or cid.startswith("ConfigurarSistemaFechamento") or cid.startswith("AlternarNotifFechamento"):
         return "acoes_auto.fechamento"
     if cid.startswith("AtivarDesativarSistemaAcoesAuto_"):
@@ -1657,6 +1823,7 @@ def _acoes_scope(cid: str) -> Optional[str]:
             "limpeza": "acoes_auto.limpeza",
             "mensagens": "acoes_auto.mensagens",
             "reacoes": "acoes_auto.reacoes",
+            "cont_membros": "acoes_auto.cont_membros",
             "fechamento_canais": "acoes_auto.fechamento",
         }.get(sistema)
     if cid.startswith("ConfigurarSistemaLimpeza"):
@@ -1671,20 +1838,22 @@ class Panels():
         limpeza = db.get("limpeza", {})
         mensagens = db.get("mensagens", {})
         reacoes = db.get("reacoes", {})
+        cont_membros = _ensure_cont_membros(db)
         fechamento = _ensure_fechamento(db)
 
         enabled = 0
-        for entry in (repostagem, limpeza, mensagens, reacoes, fechamento):
+        for entry in (repostagem, limpeza, mensagens, reacoes, cont_membros, fechamento):
             if isinstance(entry, dict) and entry.get("sistema"):
                 enabled += 1
 
         header = "**Acoes Automaticas**\n-# Configure automacoes do servidor e monitore os modulos ativos."
         summary = (
-            f"{config2} **Sistemas ativos:** `{enabled}/5`\n"  # noqa: F403
+            f"{config2} **Sistemas ativos:** `{enabled}/6`\n"  # noqa: F403
             f"{rotas} **Repostagem:** {_status_text(bool(repostagem.get('sistema', False)))}\n"  # noqa: F403
             f"{apagar} **Limpeza:** {_status_text(bool(limpeza.get('sistema', False)))}\n"  # noqa: F403
             f"{mensagem} **Mensagens:** {_status_text(bool(mensagens.get('sistema', False)))}\n"  # noqa: F403
             f"{brilhinho} **Reacoes:** {_status_text(bool(reacoes.get('sistema', False)))}\n"  # noqa: F403
+            f"{users} **Contadores:** {_status_text(bool(cont_membros.get('sistema', False)))}\n"  # noqa: F403
             f"{safety} **Fechamento:** {_status_text(bool(fechamento.get('sistema', False)))}"  # noqa: F403
         )
 
@@ -1702,6 +1871,7 @@ class Panels():
                 ),
                 ui.ActionRow(
                     ui.Button(style=disnake.ButtonStyle.primary, label="Fechamento de canais", emoji=safety, custom_id="AcessarFechamentoAcoesAuto"),
+                    ui.Button(style=disnake.ButtonStyle.primary, label="Contadores", emoji=users, custom_id="AcessarContMembrosAcoesAuto"),
                 ),
                 ui.ActionRow(
                     ui.Button(label="Voltar", emoji=voltar, custom_id="PainelInicial", style=disnake.ButtonStyle.secondary),
@@ -2150,6 +2320,190 @@ class Panels():
             )
         ]
 
+    @staticmethod
+    def ObterPainelContMembros(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
+        db = ObterDatabase()
+        cont_membros = _ensure_cont_membros(db)
+        contadores = _cont_membros_for_guild(cont_membros.get("contadores", []), inter.guild.id if inter.guild else None)
+        sistema = bool(cont_membros.get("sistema"))
+        estilo = cont_membros.get("estilo", 0)
+
+        status = _status_text(sistema)
+        estilo_text = _cont_membros_style_label(estilo)
+        total = len(contadores)
+        lista = _format_cont_membros_lista(inter, contadores)
+
+        button_label = "Desabilitar" if sistema else "Habilitar"
+        button_style = disnake.ButtonStyle.danger if sistema else disnake.ButtonStyle.success
+        remover_disabled = not contadores or not sistema
+        atualizar_disabled = not contadores or not sistema
+        estilo_disabled = not contadores or not sistema
+
+        header = "**Contador de membros**\n-# Acoes Automaticas"
+        desc = "Crie contadores de membros por cargo em canais de voz."
+        details = (
+            f"{users} **Sistema:** {status}\n"  # noqa: F403
+            f"{config2} **Total:** `{total}`\n"  # noqa: F403
+            f"{editar} **Estilo:** `{estilo_text}`"  # noqa: F403
+        )
+
+        return [
+            ui.Container(
+                _section_with_thumb(header, inter),
+                ui.Separator(),
+                ui.TextDisplay(desc),
+                ui.Separator(),
+                ui.TextDisplay(details),
+                ui.Separator(),
+                ui.TextDisplay(lista),
+                ui.Separator(),
+                ui.ActionRow(
+                    ui.Button(label=button_label, style=button_style, emoji=users, custom_id="ContMembros_ToggleSistema"),
+                    ui.Button(label="Adicionar", style=disnake.ButtonStyle.success, emoji=mais2, custom_id="ContMembros_Adicionar", disabled=not sistema),
+                    ui.Button(label="Remover", style=disnake.ButtonStyle.danger, emoji=menos2, custom_id="ContMembros_Remover", disabled=remover_disabled),
+                    ui.Button(label="Atualizar", style=disnake.ButtonStyle.primary, emoji=reload, custom_id="ContMembros_AtualizarAgora", disabled=atualizar_disabled),
+                ),
+                ui.ActionRow(
+                    ui.Button(label="Trocar estilo", style=disnake.ButtonStyle.secondary, emoji=editar, custom_id="ContMembros_TrocarEstilo", disabled=estilo_disabled),
+                    ui.Button(label="Voltar", emoji=voltar, custom_id="GerenciarAcoesAutomaticas", style=disnake.ButtonStyle.secondary),
+                ),
+            )
+        ]
+
+    @staticmethod
+    def ObterPainelContMembrosRemover(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
+        db = ObterDatabase()
+        cont_membros = _ensure_cont_membros(db)
+        contadores_raw = cont_membros.get("contadores", [])
+        contadores = _cont_membros_for_guild(contadores_raw, inter.guild.id if inter.guild else None)
+
+        if not contadores:
+            return Panels.ObterPainelContMembros(inter)
+
+        options: List[disnake.SelectOption] = []
+        for idx, contador in enumerate(contadores_raw):
+            if not isinstance(contador, dict):
+                continue
+            entry_gid = contador.get("guild_id")
+            if inter.guild and entry_gid is not None:
+                try:
+                    if int(entry_gid) != int(inter.guild.id):
+                        continue
+                except Exception:
+                    continue
+            prefixo = str(contador.get("prefixo") or "Contador")
+            canal_id = contador.get("canal_id")
+            cargo_id = contador.get("cargo_id")
+            canal = inter.guild.get_channel(int(canal_id)) if inter.guild and canal_id else None
+            role = inter.guild.get_role(int(cargo_id)) if inter.guild and cargo_id else None
+            canal_label = canal.name if canal else str(canal_id)
+            cargo_label = role.name if role else str(cargo_id)
+            descricao = f"Canal: {canal_label} | Cargo: {cargo_label}"
+            options.append(
+                disnake.SelectOption(
+                    label=prefixo[:100],
+                    value=str(idx),
+                    description=descricao[:100],
+                    emoji=cargo,
+                )
+            )
+        if not options:
+            return Panels.ObterPainelContMembros(inter)
+
+        header = "**Contador de membros**\n-# Remover contador"
+        desc = "Selecione um contador para remover."
+
+        return [
+            ui.Container(
+                _section_with_thumb(header, inter),
+                ui.Separator(),
+                ui.TextDisplay(desc),
+                ui.Separator(),
+                ui.ActionRow(
+                    ui.StringSelect(
+                        placeholder="Selecionar contador",
+                        options=options[:25],
+                        custom_id="ContMembros_SelectContador",
+                        min_values=1,
+                        max_values=1,
+                    )
+                ),
+                ui.Separator(),
+                ui.ActionRow(
+                    ui.Button(label="Voltar", emoji=voltar, custom_id="ContMembros_VoltarGerenciar", style=disnake.ButtonStyle.secondary),
+                ),
+            )
+        ]
+
+    @staticmethod
+    def ObterPainelContMembrosSelecionarCanal(
+        inter: disnake.MessageInteraction, prefixo: str, user_id: str
+    ) -> List[ui.UIComponent]:
+        header = "**Contador de membros**\n-# Adicionar contador"
+        desc = (
+            f"{mensagem} **Prefixo:** `{prefixo}`\n"  # noqa: F403
+            f"{canal} Selecione o canal de voz do contador."  # noqa: F403
+        )
+
+        return [
+            ui.Container(
+                _section_with_thumb(header, inter),
+                ui.Separator(),
+                ui.TextDisplay(desc),
+                ui.Separator(),
+                ui.ActionRow(
+                    ui.ChannelSelect(
+                        placeholder="Selecione um canal de voz",
+                        custom_id=f"ContMembros_SelecionarCanal:{user_id}",
+                        min_values=1,
+                        max_values=1,
+                        channel_types=[disnake.ChannelType.voice],
+                    )
+                ),
+                ui.Separator(),
+                ui.ActionRow(
+                    ui.Button(label="Cancelar", emoji=voltar, custom_id="ContMembros_VoltarGerenciar", style=disnake.ButtonStyle.secondary),
+                ),
+            )
+        ]
+
+    @staticmethod
+    def ObterPainelContMembrosSelecionarCargo(
+        inter: disnake.MessageInteraction, prefixo: str, canal_id: str, user_id: str
+    ) -> List[ui.UIComponent]:
+        header = "**Contador de membros**\n-# Selecionar cargo"
+        desc = (
+            f"{mensagem} **Prefixo:** `{prefixo}`\n"  # noqa: F403
+            f"{canal} **Canal:** <#{canal_id}>\n"  # noqa: F403
+            f"{cargo} Selecione o cargo a ser contado."  # noqa: F403
+        )
+
+        return [
+            ui.Container(
+                _section_with_thumb(header, inter),
+                ui.Separator(),
+                ui.TextDisplay(desc),
+                ui.Separator(),
+                ui.ActionRow(
+                    ui.RoleSelect(
+                        placeholder="Selecione um cargo",
+                        custom_id=f"ContMembros_SelecionarCargo:{user_id}",
+                        min_values=1,
+                        max_values=1,
+                    )
+                ),
+                ui.Separator(),
+                ui.ActionRow(
+                    ui.Button(
+                        label="Voltar",
+                        emoji=voltar,
+                        custom_id=f"ContMembros_VoltarSelecionarCanal:{user_id}",
+                        style=disnake.ButtonStyle.secondary,
+                    ),
+                ),
+            )
+        ]
+
 class AcoesAutoCommand(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
@@ -2191,6 +2545,11 @@ class AcoesAutoCommand(commands.Cog):
             components = Panels.ObterPainelReacoes(inter)
             await _v2_edit_original(inter, components)
 
+        elif inter.component.custom_id == "AcessarContMembrosAcoesAuto":
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            components = Panels.ObterPainelContMembros(inter)
+            await _v2_edit_original(inter, components)
+
         elif inter.component.custom_id == "AcessarFechamentoAcoesAuto":
             await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
             components = Panels.ObterPainelFechamentoCanais(inter)
@@ -2220,6 +2579,14 @@ class AcoesAutoCommand(commands.Cog):
             elif sistema == "reacoes":
                 components = Panels.ObterPainelReacoes(inter)
                 await _v2_edit_original(inter, components)
+            elif sistema == "cont_membros":
+                components = Panels.ObterPainelContMembros(inter)
+                await _v2_edit_original(inter, components)
+                if db.get("cont_membros", {}).get("sistema"):
+                    try:
+                        asyncio.create_task(_cont_membros_update_guild(self.bot, inter.guild, db.get("cont_membros", {})))
+                    except Exception:
+                        pass
             elif sistema == "fechamento_canais":
                 components = Panels.ObterPainelFechamentoCanais(inter)
                 await _v2_edit_original(inter, components)
@@ -2233,6 +2600,74 @@ class AcoesAutoCommand(commands.Cog):
             await _v2_edit_original(inter, components)
         elif inter.component.custom_id == "ConfigurarSistemaReacoes":
             await inter.response.send_modal(Modals.AlterarReacaoModal())
+        elif inter.component.custom_id == "ContMembros_ToggleSistema":
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            db = ObterDatabase()
+            cont_membros = _ensure_cont_membros(db)
+            cont_membros["sistema"] = not bool(cont_membros.get("sistema"))
+            with open("Database/Server/acoesauto.json", "w") as f:
+                json.dump(db, f, indent=4)
+            components = Panels.ObterPainelContMembros(inter)
+            await _v2_edit_original(inter, components)
+            if cont_membros.get("sistema"):
+                try:
+                    asyncio.create_task(_cont_membros_update_guild(self.bot, inter.guild, cont_membros))
+                except Exception:
+                    pass
+        elif inter.component.custom_id == "ContMembros_Adicionar":
+            await inter.response.send_modal(Modals.AdicionarContadorModal())
+        elif inter.component.custom_id == "ContMembros_Remover":
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            components = Panels.ObterPainelContMembrosRemover(inter)
+            await _v2_edit_original(inter, components)
+        elif inter.component.custom_id == "ContMembros_AtualizarAgora":
+            await _v2_edit_response(inter, _loading_components(inter, "Atualizando contadores..."))
+            db = ObterDatabase()
+            cont_membros = _ensure_cont_membros(db)
+            if cont_membros.get("sistema"):
+                try:
+                    asyncio.create_task(_cont_membros_update_guild(self.bot, inter.guild, cont_membros))
+                except Exception:
+                    pass
+            components = Panels.ObterPainelContMembros(inter)
+            await _v2_edit_original(inter, components)
+        elif inter.component.custom_id == "ContMembros_TrocarEstilo":
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            db = ObterDatabase()
+            cont_membros = _ensure_cont_membros(db)
+            estilo_atual = cont_membros.get("estilo", 0)
+            try:
+                estilo_atual = int(estilo_atual)
+            except Exception:
+                estilo_atual = 0
+            cont_membros["estilo"] = (estilo_atual + 1) % 4
+            with open("Database/Server/acoesauto.json", "w") as f:
+                json.dump(db, f, indent=4)
+            components = Panels.ObterPainelContMembros(inter)
+            await _v2_edit_original(inter, components)
+            if cont_membros.get("sistema"):
+                try:
+                    asyncio.create_task(_cont_membros_update_guild(self.bot, inter.guild, cont_membros))
+                except Exception:
+                    pass
+        elif inter.component.custom_id == "ContMembros_VoltarGerenciar":
+            _PENDING_CONT_MEMBERS.pop(str(inter.user.id), None)
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            components = Panels.ObterPainelContMembros(inter)
+            await _v2_edit_original(inter, components)
+        elif inter.component.custom_id.startswith("ContMembros_VoltarSelecionarCanal:"):
+            user_id = inter.component.custom_id.split(":", 1)[1]
+            pending = _PENDING_CONT_MEMBERS.get(user_id)
+            prefixo = pending.get("prefixo") if isinstance(pending, dict) else None
+            if not prefixo:
+                _PENDING_CONT_MEMBERS.pop(user_id, None)
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                components = Panels.ObterPainelContMembros(inter)
+                await _v2_edit_original(inter, components)
+            else:
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                components = Panels.ObterPainelContMembrosSelecionarCanal(inter, prefixo, user_id)
+                await _v2_edit_original(inter, components)
         elif inter.component.custom_id == "ConfigurarSistemaFechamento":
             await inter.response.send_modal(Modals.AlterarFechamentoModal())
         elif inter.component.custom_id == "ConfigurarSistemaFechamentoMensagens":
@@ -2326,6 +2761,149 @@ class AcoesAutoCommand(commands.Cog):
                 json.dump(db, f, indent=4)
             components = Panels.ObterPainelFechamentoCanais(inter)
             await _v2_edit_original(inter, components)
+
+    @commands.Cog.listener("on_dropdown")
+    async def AcoesAutoDropdownListener(self, inter: disnake.MessageInteraction):
+        scope = _acoes_scope(inter.component.custom_id)
+        if scope:
+            ok, reason = avaliar_permissao(inter.user.id, scope)
+            if not ok:
+                return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)  # noqa: F403
+
+        cid = inter.component.custom_id
+
+        if cid == "ContMembros_SelectContador":
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            db = ObterDatabase()
+            cont_membros = _ensure_cont_membros(db)
+            contadores = cont_membros.get("contadores", [])
+            try:
+                idx = int(inter.values[0])
+            except Exception:
+                idx = -1
+            if isinstance(contadores, list) and 0 <= idx < len(contadores):
+                contadores.pop(idx)
+                cont_membros["contadores"] = contadores
+                with open("Database/Server/acoesauto.json", "w") as f:
+                    json.dump(db, f, indent=4)
+            components = Panels.ObterPainelContMembros(inter)
+            await _v2_edit_original(inter, components)
+            return
+
+        if cid.startswith("ContMembros_SelecionarCanal:"):
+            user_id = cid.split(":", 1)[1]
+            if user_id != str(inter.user.id):
+                return await inter.response.send_message(f"{negativo} Selecao invalida.", ephemeral=True)  # noqa: F403
+            pending = _PENDING_CONT_MEMBERS.get(user_id)
+            if not isinstance(pending, dict):
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                components = Panels.ObterPainelContMembros(inter)
+                await _v2_edit_original(inter, components)
+                return
+            if pending.get("guild_id") and inter.guild and int(pending["guild_id"]) != int(inter.guild.id):
+                _PENDING_CONT_MEMBERS.pop(user_id, None)
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                components = Panels.ObterPainelContMembros(inter)
+                await _v2_edit_original(inter, components)
+                return
+
+            canal_id = inter.values[0]
+            canal = inter.guild.get_channel(int(canal_id)) if inter.guild else None
+            if not isinstance(canal, disnake.VoiceChannel):
+                return await inter.response.send_message(
+                    f"{negativo} Selecione um canal de voz.",  # noqa: F403
+                    ephemeral=True,
+                )
+            pending["canal_id"] = int(canal_id)
+            prefixo = pending.get("prefixo") or "Contador"
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            components = Panels.ObterPainelContMembrosSelecionarCargo(inter, str(prefixo), str(canal_id), user_id)
+            await _v2_edit_original(inter, components)
+            return
+
+        if cid.startswith("ContMembros_SelecionarCargo:"):
+            user_id = cid.split(":", 1)[1]
+            if user_id != str(inter.user.id):
+                return await inter.response.send_message(f"{negativo} Selecao invalida.", ephemeral=True)  # noqa: F403
+            pending = _PENDING_CONT_MEMBERS.get(user_id)
+            if not isinstance(pending, dict):
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                components = Panels.ObterPainelContMembros(inter)
+                await _v2_edit_original(inter, components)
+                return
+            canal_id = pending.get("canal_id")
+            prefixo = pending.get("prefixo")
+            if not canal_id or not prefixo:
+                _PENDING_CONT_MEMBERS.pop(user_id, None)
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                components = Panels.ObterPainelContMembros(inter)
+                await _v2_edit_original(inter, components)
+                return
+
+            try:
+                cargo_id = int(inter.values[0])
+            except Exception:
+                return await inter.response.send_message(f"{negativo} Cargo invalido.", ephemeral=True)  # noqa: F403
+
+            canal = inter.guild.get_channel(int(canal_id)) if inter.guild else None
+            cargo = inter.guild.get_role(int(cargo_id)) if inter.guild else None
+            if not canal or not isinstance(canal, disnake.VoiceChannel) or not cargo:
+                return await inter.response.send_message(
+                    f"{negativo} Nao foi possivel validar canal/cargo.",  # noqa: F403
+                    ephemeral=True,
+                )
+
+            db = ObterDatabase()
+            cont_membros = _ensure_cont_membros(db)
+            contadores = cont_membros.get("contadores", [])
+            if not isinstance(contadores, list):
+                contadores = []
+            novo_contadores: List[dict] = []
+            for entry in contadores:
+                if not isinstance(entry, dict):
+                    continue
+                entry_gid = entry.get("guild_id")
+                entry_canal = entry.get("canal_id")
+                if inter.guild and entry_gid is not None:
+                    try:
+                        if int(entry_gid) != int(inter.guild.id):
+                            novo_contadores.append(entry)
+                            continue
+                    except Exception:
+                        continue
+                if entry_canal is not None:
+                    try:
+                        if int(entry_canal) == int(canal_id):
+                            continue
+                    except Exception:
+                        pass
+                novo_contadores.append(entry)
+
+            novo_contadores.append(
+                {
+                    "guild_id": inter.guild.id if inter.guild else None,
+                    "canal_id": int(canal_id),
+                    "cargo_id": int(cargo_id),
+                    "prefixo": str(prefixo),
+                }
+            )
+            cont_membros["contadores"] = novo_contadores
+
+            with open("Database/Server/acoesauto.json", "w") as f:
+                json.dump(db, f, indent=4)
+
+            _PENDING_CONT_MEMBERS.pop(user_id, None)
+
+            if cont_membros.get("sistema"):
+                try:
+                    asyncio.create_task(_cont_membros_update_guild(self.bot, inter.guild, cont_membros))
+                except Exception:
+                    pass
+
+            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+            components = Panels.ObterPainelContMembros(inter)
+            await _v2_edit_original(inter, components)
+            return
 
 def setup(bot: commands.Bot):
     bot.add_cog(AcoesAutoCommand(bot))
