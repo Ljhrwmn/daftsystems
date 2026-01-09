@@ -1267,6 +1267,11 @@ class Configurar():
                     inter,
                     _error_components(inter, "Client ID nao configurado."),
                 )
+            if not client_id.isdigit():
+                return await _v2_edit_original(
+                    inter,
+                    _error_components(inter, "Client ID invalido. Use apenas digitos."),
+                )
             if not secret:
                 return await _v2_edit_original(
                     inter,
@@ -1334,6 +1339,18 @@ class Configurar():
                     inter,
                     _error_components(inter, "Configure o cargo de verificado primeiro."),
                 )
+            role_id = str(cargos.get("verificado") or "").strip()
+            if not role_id.isdigit():
+                return await _v2_edit_original(
+                    inter,
+                    _error_components(inter, "Cargo de verificado invalido. Use apenas digitos."),
+                )
+            guild_id = str(inter.guild.id).strip()
+            if not guild_id.isdigit():
+                return await _v2_edit_original(
+                    inter,
+                    _error_components(inter, "ID do servidor invalido. Use apenas digitos."),
+                )
 
             oauth_db["clientId"] = client_id
             oauth_db["clientSecret"] = secret
@@ -1355,8 +1372,8 @@ class Configurar():
                 "clientid": client_id,
                 "secret": secret,
                 "url": url.rstrip("/"),
-                "guild_id": f"{inter.guild.id}",
-                "role": cargos.get("verificado"),
+                "guild_id": guild_id,
+                "role": role_id,
                 "token": token,
             }
             if not headers:
