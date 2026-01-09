@@ -200,13 +200,10 @@ def _get_ecloud_app_id(config: Optional[Dict[str, Any]] = None, oauth_db: Option
         _save_main_config(cfg)
     if _normalize_oauth_app_id(db):
         _save_oauth_db(db)
-    raw = cfg.get("ecloud_app_id")
-    if raw:
-        return _normalize_app_id(raw, fallback)
-    raw = db.get("appId")
-    if raw:
-        return _normalize_app_id(raw, fallback)
-    return _normalize_app_id(fallback, "default")
+    raw_db = str(db.get("appId") or "").strip()
+    if raw_db and raw_db.lower() != "default":
+        return _normalize_app_id(raw_db, "")
+    return ""
 
 
 def _get_ecloud_admin_key(config: Optional[Dict[str, Any]] = None, oauth_db: Optional[Dict[str, Any]] = None) -> str:
