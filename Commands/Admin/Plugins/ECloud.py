@@ -371,18 +371,26 @@ async def _auto_bootstrap_ecloud(bot: commands.Bot) -> None:
 
 
 def _verify_website(url: str, authorization: str) -> bool:
-    if not url:
+    base = _normalize_url(url)
+    if not base:
         return False
+
     headers = {"authorization": authorization} if authorization else {}
-    try:
-        response = requests.get(url=url, headers=headers, timeout=6)
-        if response.status_code != 200:
+
+    def _check(target: str) -> bool:
+        try:
+            response = requests.get(url=target, headers=headers, timeout=6)
+            if response.status_code != 200:
+                return False
+            data = response.json()
+            message = data.get("message")
+            return message in ("DaftShoreAPI_Website", "EaseAPI_Website")
+        except Exception:
             return False
-        data = response.json()
-        message = data.get("message")
-        return message in ("DaftShoreAPI_Website", "EaseAPI_Website")
-    except Exception:
-        return False
+
+    if _check(f"{base}health"):
+        return True
+    return _check(base)
 
 
 def _append_app_id(params: Dict[str, Any], app_id: str) -> Dict[str, Any]:
