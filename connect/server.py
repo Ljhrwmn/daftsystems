@@ -86,6 +86,7 @@ class _ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
         super().__init__(server_address, handler)
         self.settings = settings
         self.pending_mode = pending_mode
+        self.restart_scheduled = False
 
 
 class ConnectHandler(BaseHTTPRequestHandler):
@@ -130,8 +131,19 @@ class ConnectHandler(BaseHTTPRequestHandler):
         return False
 
     def _maybe_restart(self, status: Dict[str, Any], *, forced: bool = False) -> None:
-        if not forced:
+        if self.server.restart_scheduled:
             return
+        if forced:
+            self.server.restart_scheduled = True
+            _restart_process()
+            return
+        if not self.server.pending_mode:
+            return
+        if status.get("pending", True):
+            return
+        if not bool(self.server.settings.get("auto_restart_on_ready", True)):
+            return
+        self.server.restart_scheduled = True
         _restart_process()
 
     def do_GET(self) -> None:
