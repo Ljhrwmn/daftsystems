@@ -13,6 +13,7 @@ from disnake import ui
 from disnake.ext import commands, tasks
 
 from Functions.CarregarEmojis import *  # noqa: F403
+from Functions.Auditoria import audit_context, audit_write_json
 from Functions.VerificarPerms import avaliar_permissao, tem_qualquer_permissao, verificar_acesso_sistema
 
 
@@ -40,6 +41,9 @@ _PANEL_EDIT_TEXTS_A = "VendasTicketCompras_EditTextsA"
 _PANEL_EDIT_TEXTS_B = "VendasTicketCompras_EditTextsB"
 _PANEL_EDIT_TEXTS_C = "VendasTicketCompras_EditTextsC"
 _PANEL_EDIT_CATEGORIES = "VendasTicketCompras_EditCategories"
+_PANEL_TOGGLE_AUTO_OPEN = "VendasTicketCompras_ToggleAutoOpen"
+_PANEL_TOGGLE_AUTO_OPEN_FORM = "VendasTicketCompras_ToggleAutoOpenForm"
+_PANEL_EDIT_AUTO_OPEN = "VendasTicketCompras_EditAutoOpen"
 _PANEL_TOGGLE_LOG = "VendasTicketCompras_ToggleLog"
 _PANEL_TOGGLE_LOG_CHANNEL = "VendasTicketCompras_ToggleLogChannel"
 _PANEL_SHOW_HELP = "VendasTicketCompras_Help"
@@ -88,6 +92,12 @@ _DEFAULT_CONFIG: Dict[str, Any] = {
         "thread_template": "{produto} - {usuario}",
         "channel_template": "{produto}-{usuario}",
     },
+    "auto_open": {
+        "enabled": True,
+        "ticket_id": "",
+        "categoria_id": "",
+        "allow_form_skip": False,
+    },
     "log": {
         "enabled": False,
         "use_ticket_logs_channel": True,
@@ -109,20 +119,23 @@ def _read_json(path: str, default: Any) -> Any:
 
 
 def _write_json(path: str, payload: Any) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    temp_path = f"{path}.tmp"
-    with open(temp_path, "w", encoding="utf-8") as handle:
-        json.dump(payload, handle, indent=4, ensure_ascii=True)
-    try:
-        os.replace(temp_path, path)
-    except Exception:
-        with open(path, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, indent=4, ensure_ascii=True)
+    def _writer(dest: str, data: Any) -> None:
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        temp_path = f"{dest}.tmp"
+        with open(temp_path, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, indent=4, ensure_ascii=True)
         try:
-            if os.path.exists(temp_path):
-                os.remove(temp_path)
+            os.replace(temp_path, dest)
         except Exception:
-            pass
+            with open(dest, "w", encoding="utf-8") as handle:
+                json.dump(data, handle, indent=4, ensure_ascii=True)
+            try:
+                if os.path.exists(temp_path):
+                    os.remove(temp_path)
+            except Exception:
+                pass
+
+    audit_write_json(path, payload, writer=_writer)
 
 
 def _merge_dict(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
@@ -550,7 +563,8 @@ class _ConfigModal(disnake.ui.Modal):
         self._on_submit = on_submit
 
     async def callback(self, inter: disnake.ModalInteraction) -> None:
-        await self._on_submit(inter)
+        with audit_context(inter=inter, source="panel.ticket_compras", extra={"modal": "ConfigModal"}):
+            await self._on_submit(inter)
 
 
 class TicketCompras(commands.Cog):
@@ -710,13 +724,22 @@ class TicketCompras(commands.Cog):
         prompt_age = _safe_int(cfg.get("prompt_max_age_minutes", 30), 30, min_value=1, max_value=1440)
         auto_rename = bool(cfg.get("auto_rename", True))
         send_empty = bool(cfg.get("send_when_empty", True))
+        auto_cfg = cfg.get("auto_open", {}) if isinstance(cfg.get("auto_open"), dict) else {}
+        auto_open = bool(auto_cfg.get("enabled", True))
+        auto_ticket = str(auto_cfg.get("ticket_id") or "").strip()
+        auto_category = str(auto_cfg.get("categoria_id") or "").strip()
+        auto_form_skip = bool(auto_cfg.get("allow_form_skip", False))
+        target_ticket = auto_ticket or "auto"
+        target_category = auto_category or "auto"
 
         header = "**TicketCompra - Configuracao**\n-# Fluxo de compras recentes dentro do ticket."
         summary = (
             f"{ligado if enabled else desligado} **Status:** `{_status_label(enabled)}`\n"  # noqa: F403
             f"{clock} **Janela de compras:** `{window_hours}h` | {caixa} **Max:** `{max_results}`\n"  # noqa: F403
             f"{clock} **Expira prompt:** `{prompt_age} min`\n"  # noqa: F403
-            f"{wand} **Auto renomear:** `{_bool_label(auto_rename)}` | {mensagem} **Mostrar vazio:** `{_bool_label(send_empty)}`"  # noqa: F403
+            f"{wand} **Auto renomear:** `{_bool_label(auto_rename)}` | {mensagem} **Mostrar vazio:** `{_bool_label(send_empty)}`\n"  # noqa: F403
+            f"{recibo} **Auto abrir:** `{_bool_label(auto_open)}` | {caixa} **Destino:** `{target_ticket}/{target_category}`\n"  # noqa: F403
+            f"{fields} **Ignorar formulario:** `{_bool_label(auto_form_skip)}`"  # noqa: F403
         )
         notes = (
             "-# Templates: {produto} {campo} {usuario} {id} {pedido} {ticket} {categoria} {servidor}\n"
@@ -760,6 +783,26 @@ class TicketCompras(commands.Cog):
                 ui.Button(label="Textos 2/3", emoji=mensagem, style=disnake.ButtonStyle.primary, custom_id=_PANEL_EDIT_TEXTS_B),  # noqa: F403
                 ui.Button(label="Textos 3/3", emoji=mensagem, style=disnake.ButtonStyle.primary, custom_id=_PANEL_EDIT_TEXTS_C),  # noqa: F403
                 ui.Button(label="Voltar", emoji=voltar, style=disnake.ButtonStyle.secondary, custom_id=_PANEL_BACK_ID),  # noqa: F403
+            ),
+            ui.ActionRow(
+                ui.Button(
+                    label="Auto abrir",
+                    emoji=recibo,  # noqa: F403
+                    style=disnake.ButtonStyle.success if auto_open else disnake.ButtonStyle.danger,
+                    custom_id=_PANEL_TOGGLE_AUTO_OPEN,
+                ),
+                ui.Button(
+                    label="Destino",
+                    emoji=procurar,  # noqa: F403
+                    style=disnake.ButtonStyle.primary,
+                    custom_id=_PANEL_EDIT_AUTO_OPEN,
+                ),
+                ui.Button(
+                    label="Ignorar formulario",
+                    emoji=fields,  # noqa: F403
+                    style=disnake.ButtonStyle.success if auto_form_skip else disnake.ButtonStyle.danger,
+                    custom_id=_PANEL_TOGGLE_AUTO_OPEN_FORM,
+                ),
             ),
             ui.ActionRow(
                 ui.Button(
@@ -869,7 +912,8 @@ class TicketCompras(commands.Cog):
             "4) Use 'Categorias' para limitar onde o prompt aparece (somente/ignorar).\n"
             "5) Ajuste os textos do prompt em Textos 1/3, 2/3 e 3/3.\n"
             "6) Opcional: ative Log para registrar vinculos com compras nos logs do ticket.\n"
-            "7) Permissoes: precisa de vendas.config e modulos vendas/ticket ativos."
+            "7) Configure 'Auto abrir' para criar tickets de compras automaticamente.\n"
+            "8) Permissoes: precisa de vendas.config e modulos vendas/ticket ativos."
         )
         tips = (
             "-# Dica: o prompt so aparece nos primeiros minutos do ticket (expira prompt).\n"
@@ -957,6 +1001,40 @@ class TicketCompras(commands.Cog):
             await self._refresh_config_panel(modal_inter)
 
         await inter.response.send_modal(_ConfigModal(title="Janela e Limites", components=components, on_submit=on_submit))
+
+    async def _open_auto_open_modal(self, inter: disnake.MessageInteraction) -> None:
+        cfg = _load_config()
+        auto_cfg = cfg.get("auto_open", {}) if isinstance(cfg.get("auto_open"), dict) else {}
+        components = [
+            ui.TextInput(
+                label="Ticket ID (vazio = auto)",
+                custom_id="ticket_id",
+                style=disnake.TextInputStyle.short,
+                max_length=120,
+                value=str(auto_cfg.get("ticket_id") or "")[:120],
+            ),
+            ui.TextInput(
+                label="Categoria ID (vazio = auto)",
+                custom_id="categoria_id",
+                style=disnake.TextInputStyle.short,
+                max_length=120,
+                value=str(auto_cfg.get("categoria_id") or "")[:120],
+            ),
+        ]
+
+        async def on_submit(modal_inter: disnake.ModalInteraction) -> None:
+            if not await self._require_config_access(modal_inter):
+                return
+            new_cfg = _load_config()
+            new_auto = new_cfg.get("auto_open", {}) if isinstance(new_cfg.get("auto_open"), dict) else {}
+            new_auto["ticket_id"] = (modal_inter.text_values.get("ticket_id") or "").strip()
+            new_auto["categoria_id"] = (modal_inter.text_values.get("categoria_id") or "").strip()
+            new_cfg["auto_open"] = new_auto
+            _write_json(_CONFIG_PATH, new_cfg)
+            await _v2_edit_response(modal_inter, _loading_components(modal_inter, "Salvando..."))
+            await self._refresh_config_panel(modal_inter)
+
+        await inter.response.send_modal(_ConfigModal(title="Destino do ticket", components=components, on_submit=on_submit))
 
     async def _open_rename_modal(self, inter: disnake.MessageInteraction) -> None:
         cfg = _load_config()
@@ -1391,154 +1469,166 @@ class TicketCompras(commands.Cog):
     @commands.Cog.listener("on_button_click")
     async def on_button_click(self, inter: disnake.MessageInteraction) -> None:
         cid = getattr(inter.component, "custom_id", "") or ""
-        if cid == "GerenciarPainelVendas":
-            if not self._vendas_patched:
-                asyncio.create_task(self._overlay_vendas_panel(inter))
-            return
+        with audit_context(inter=inter, source="panel.ticket_compras", extra={"custom_id": cid}):
+            if cid == "GerenciarPainelVendas":
+                if not self._vendas_patched:
+                    asyncio.create_task(self._overlay_vendas_panel(inter))
+                return
+    
+            async def _edit_message(components: List[ui.UIComponent]) -> None:
+                if inter.response.is_done():
+                    await inter.edit_original_message(components=components, embeds=[])
+                else:
+                    await inter.response.edit_message(components=components, embeds=[])
+    
+            if cid == _PANEL_OPEN_ID:
+                if not await self._require_config_access(inter):
+                    return
+                self._set_filters_open(inter, False)
+                panel = self._build_ticketcompras_panel(inter, _load_config())
+                await _edit_message(panel)
+                return
+    
+            if cid == _PANEL_EXPAND_ID:
+                if not await self._require_config_access(inter):
+                    return
+                self._set_filters_open(inter, False)
+                panel = self._build_ticketcompras_panel(inter, _load_config())
+                await _edit_message(panel)
+                return
+    
+            if cid == _PANEL_SHOW_HELP:
+                if not await self._require_config_access(inter):
+                    return
+                self._set_help_open(inter, True)
+                self._set_filters_open(inter, False)
+                panel = self._build_ticketcompras_panel(inter, _load_config())
+                await _edit_message(panel)
+                return
+    
+            if cid == _PANEL_HIDE_HELP:
+                if not await self._require_config_access(inter):
+                    return
+                self._set_help_open(inter, False)
+                panel = self._build_ticketcompras_panel(inter, _load_config())
+                await _edit_message(panel)
+                return
+    
+            if cid == _PANEL_SHOW_FILTERS:
+                if not await self._require_config_access(inter):
+                    return
+                self._set_filters_open(inter, True)
+                self._set_help_open(inter, False)
+                panel = self._build_ticketcompras_panel(inter, _load_config())
+                await _edit_message(panel)
+                return
+    
+            if cid == _PANEL_HIDE_FILTERS:
+                if not await self._require_config_access(inter):
+                    return
+                self._set_filters_open(inter, False)
+                panel = self._build_ticketcompras_panel(inter, _load_config())
+                await _edit_message(panel)
+                return
+    
+            if cid == _PANEL_BACK_ID:
+                await self._show_vendas_panel(inter)
+                return
+    
+            if cid in {
+                _PANEL_TOGGLE_ENABLED,
+                _PANEL_TOGGLE_AUTORENAME,
+                _PANEL_TOGGLE_SEND_EMPTY,
+                _PANEL_TOGGLE_AUTO_OPEN,
+                _PANEL_TOGGLE_AUTO_OPEN_FORM,
+                _PANEL_TOGGLE_LOG,
+                _PANEL_TOGGLE_LOG_CHANNEL,
+            }:
+                if not await self._require_config_access(inter):
+                    return
+                cfg = _load_config()
+                if cid == _PANEL_TOGGLE_ENABLED:
+                    cfg = self._toggle_config_path(cfg, ["enabled"])
+                elif cid == _PANEL_TOGGLE_AUTORENAME:
+                    cfg = self._toggle_config_path(cfg, ["auto_rename"])
+                elif cid == _PANEL_TOGGLE_SEND_EMPTY:
+                    cfg = self._toggle_config_path(cfg, ["send_when_empty"])
+                elif cid == _PANEL_TOGGLE_AUTO_OPEN:
+                    cfg = self._toggle_config_path(cfg, ["auto_open", "enabled"])
+                elif cid == _PANEL_TOGGLE_AUTO_OPEN_FORM:
+                    cfg = self._toggle_config_path(cfg, ["auto_open", "allow_form_skip"])
+                elif cid == _PANEL_TOGGLE_LOG:
+                    cfg = self._toggle_config_path(cfg, ["log", "enabled"])
+                elif cid == _PANEL_TOGGLE_LOG_CHANNEL:
+                    cfg = self._toggle_config_path(cfg, ["log", "use_ticket_logs_channel"])
+                _write_json(_CONFIG_PATH, cfg)
+                await _edit_message(_loading_components(inter, "Atualizando..."))
+                await self._refresh_config_panel(inter)
+                return
+    
+            if cid == _PANEL_EDIT_WINDOW:
+                if not await self._require_config_access(inter):
+                    return
+                return await self._open_window_modal(inter)
 
-        async def _edit_message(components: List[ui.UIComponent]) -> None:
+            if cid == _PANEL_EDIT_AUTO_OPEN:
+                if not await self._require_config_access(inter):
+                    return
+                return await self._open_auto_open_modal(inter)
+
+            if cid == _PANEL_EDIT_RENAME:
+                if not await self._require_config_access(inter):
+                    return
+                return await self._open_rename_modal(inter)
+    
+            if cid == _PANEL_EDIT_CATEGORIES:
+                if not await self._require_config_access(inter):
+                    return
+                return await self._open_categories_modal(inter)
+    
+            if cid == _PANEL_EDIT_TEXTS_A:
+                if not await self._require_config_access(inter):
+                    return
+                return await self._open_texts_modal(inter, "A")
+    
+            if cid == _PANEL_EDIT_TEXTS_B:
+                if not await self._require_config_access(inter):
+                    return
+                return await self._open_texts_modal(inter, "B")
+    
+            if cid == _PANEL_EDIT_TEXTS_C:
+                if not await self._require_config_access(inter):
+                    return
+                return await self._open_texts_modal(inter, "C")
+    
+            if not cid.startswith(_CUSTOM_SKIP_PREFIX):
+                return
+    
+            open_id = cid.replace(_CUSTOM_SKIP_PREFIX, "").strip()
+            channel_id = getattr(inter.channel, "id", None)
+            open_id, record = self._find_open_record(open_id, channel_id)
+            if not record or not open_id:
+                return await self._send_ephemeral_error(inter, "Ticket nao encontrado.")
+    
+            ticket_id = str(record.get("ticketID") or "")
+            ticket_data = _load_ticket_db().get(ticket_id, {})
+            if not isinstance(ticket_data, dict):
+                return await self._send_ephemeral_error(inter, "Ticket nao encontrado.")
+    
+            if not await self._ensure_allowed(inter, record, ticket_data):
+                return
+    
+            cfg = self._get_effective_cfg(ticket_id)
+            components = _build_ignored_components(cfg=cfg, user=inter.user)
             if inter.response.is_done():
-                await inter.edit_original_message(components=components, embeds=[])
+                try:
+                    await inter.message.edit(components=components)
+                except Exception:
+                    await inter.followup.send(components=components, ephemeral=True)
             else:
-                await inter.response.edit_message(components=components, embeds=[])
-
-        if cid == _PANEL_OPEN_ID:
-            if not await self._require_config_access(inter):
-                return
-            self._set_filters_open(inter, False)
-            panel = self._build_ticketcompras_panel(inter, _load_config())
-            await _edit_message(panel)
-            return
-
-        if cid == _PANEL_EXPAND_ID:
-            if not await self._require_config_access(inter):
-                return
-            self._set_filters_open(inter, False)
-            panel = self._build_ticketcompras_panel(inter, _load_config())
-            await _edit_message(panel)
-            return
-
-        if cid == _PANEL_SHOW_HELP:
-            if not await self._require_config_access(inter):
-                return
-            self._set_help_open(inter, True)
-            self._set_filters_open(inter, False)
-            panel = self._build_ticketcompras_panel(inter, _load_config())
-            await _edit_message(panel)
-            return
-
-        if cid == _PANEL_HIDE_HELP:
-            if not await self._require_config_access(inter):
-                return
-            self._set_help_open(inter, False)
-            panel = self._build_ticketcompras_panel(inter, _load_config())
-            await _edit_message(panel)
-            return
-
-        if cid == _PANEL_SHOW_FILTERS:
-            if not await self._require_config_access(inter):
-                return
-            self._set_filters_open(inter, True)
-            self._set_help_open(inter, False)
-            panel = self._build_ticketcompras_panel(inter, _load_config())
-            await _edit_message(panel)
-            return
-
-        if cid == _PANEL_HIDE_FILTERS:
-            if not await self._require_config_access(inter):
-                return
-            self._set_filters_open(inter, False)
-            panel = self._build_ticketcompras_panel(inter, _load_config())
-            await _edit_message(panel)
-            return
-
-        if cid == _PANEL_BACK_ID:
-            await self._show_vendas_panel(inter)
-            return
-
-        if cid in {
-            _PANEL_TOGGLE_ENABLED,
-            _PANEL_TOGGLE_AUTORENAME,
-            _PANEL_TOGGLE_SEND_EMPTY,
-            _PANEL_TOGGLE_LOG,
-            _PANEL_TOGGLE_LOG_CHANNEL,
-        }:
-            if not await self._require_config_access(inter):
-                return
-            cfg = _load_config()
-            if cid == _PANEL_TOGGLE_ENABLED:
-                cfg = self._toggle_config_path(cfg, ["enabled"])
-            elif cid == _PANEL_TOGGLE_AUTORENAME:
-                cfg = self._toggle_config_path(cfg, ["auto_rename"])
-            elif cid == _PANEL_TOGGLE_SEND_EMPTY:
-                cfg = self._toggle_config_path(cfg, ["send_when_empty"])
-            elif cid == _PANEL_TOGGLE_LOG:
-                cfg = self._toggle_config_path(cfg, ["log", "enabled"])
-            elif cid == _PANEL_TOGGLE_LOG_CHANNEL:
-                cfg = self._toggle_config_path(cfg, ["log", "use_ticket_logs_channel"])
-            _write_json(_CONFIG_PATH, cfg)
-            await _edit_message(_loading_components(inter, "Atualizando..."))
-            await self._refresh_config_panel(inter)
-            return
-
-        if cid == _PANEL_EDIT_WINDOW:
-            if not await self._require_config_access(inter):
-                return
-            return await self._open_window_modal(inter)
-
-        if cid == _PANEL_EDIT_RENAME:
-            if not await self._require_config_access(inter):
-                return
-            return await self._open_rename_modal(inter)
-
-        if cid == _PANEL_EDIT_CATEGORIES:
-            if not await self._require_config_access(inter):
-                return
-            return await self._open_categories_modal(inter)
-
-        if cid == _PANEL_EDIT_TEXTS_A:
-            if not await self._require_config_access(inter):
-                return
-            return await self._open_texts_modal(inter, "A")
-
-        if cid == _PANEL_EDIT_TEXTS_B:
-            if not await self._require_config_access(inter):
-                return
-            return await self._open_texts_modal(inter, "B")
-
-        if cid == _PANEL_EDIT_TEXTS_C:
-            if not await self._require_config_access(inter):
-                return
-            return await self._open_texts_modal(inter, "C")
-
-        if not cid.startswith(_CUSTOM_SKIP_PREFIX):
-            return
-
-        open_id = cid.replace(_CUSTOM_SKIP_PREFIX, "").strip()
-        channel_id = getattr(inter.channel, "id", None)
-        open_id, record = self._find_open_record(open_id, channel_id)
-        if not record or not open_id:
-            return await self._send_ephemeral_error(inter, "Ticket nao encontrado.")
-
-        ticket_id = str(record.get("ticketID") or "")
-        ticket_data = _load_ticket_db().get(ticket_id, {})
-        if not isinstance(ticket_data, dict):
-            return await self._send_ephemeral_error(inter, "Ticket nao encontrado.")
-
-        if not await self._ensure_allowed(inter, record, ticket_data):
-            return
-
-        cfg = self._get_effective_cfg(ticket_id)
-        components = _build_ignored_components(cfg=cfg, user=inter.user)
-        if inter.response.is_done():
-            try:
-                await inter.message.edit(components=components)
-            except Exception:
-                await inter.followup.send(components=components, ephemeral=True)
-        else:
-            await inter.response.edit_message(components=components)
-        await self._mark_state(open_id, record, status="ignored", message_id=getattr(inter.message, "id", None))
-
-
+                await inter.response.edit_message(components=components)
+            await self._mark_state(open_id, record, status="ignored", message_id=getattr(inter.message, "id", None))
+    
+    
 def setup(bot: commands.Bot) -> None:
     bot.add_cog(TicketCompras(bot))

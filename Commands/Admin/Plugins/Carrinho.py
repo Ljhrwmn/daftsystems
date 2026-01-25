@@ -10,6 +10,7 @@ import random
 import string
 import asyncio
 from datetime import *
+from typing import Optional
 
 from Functions.CarregarEmojis import *
 from Functions.Config.FormasPagamentos import *
@@ -64,6 +65,220 @@ def _is_carrinho_admin_action(cid: str) -> bool:
     if not cid:
         return False
     return any(cid.startswith(prefix) for prefix in _CARRINHO_ADMIN_PREFIXES)
+
+_TICKETCOMPRAS_CONFIG_PATH = "Database/Tickets/compras_config.json"
+_TICKET_DB_PATH = "Database/Tickets/ticket.json"
+_TICKETCOMPRA_KEYWORDS = {
+    "compra": 6,
+    "compras": 6,
+    "pedido": 5,
+    "venda": 4,
+    "vendas": 4,
+    "produto": 3,
+    "entrega": 3,
+    "pagamento": 3,
+    "suporte": 2,
+}
+
+
+def _load_ticketcompras_config() -> dict:
+    try:
+        with open(_TICKETCOMPRAS_CONFIG_PATH, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _load_ticket_db() -> dict:
+    try:
+        with open(_TICKET_DB_PATH, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _ticketcompra_score(text: str) -> int:
+    base = str(text or "").lower()
+    score = 0
+    for key, weight in _TICKETCOMPRA_KEYWORDS.items():
+        if key in base:
+            score += weight
+    return score
+
+
+def _ticketcompra_has_form(category: dict) -> bool:
+    form = category.get("formulario", [])
+    return isinstance(form, list) and len(form) > 0
+
+
+def _pick_ticketcompra_target(
+    tickets: dict,
+    *,
+    allow_form_skip: bool,
+    ticket_id: str = "",
+) -> tuple:
+    best_score = 0
+    best = (None, None)
+    for tid, ticket in tickets.items():
+        if ticket_id and tid != ticket_id:
+            continue
+        if not isinstance(ticket, dict):
+            continue
+        ticket_score = _ticketcompra_score(ticket.get("nome", ""))
+        cats = ticket.get("categorias", {})
+        if not isinstance(cats, dict):
+            continue
+        for cid, cat in cats.items():
+            if not isinstance(cat, dict):
+                continue
+            if not allow_form_skip and _ticketcompra_has_form(cat):
+                continue
+            cat_score = _ticketcompra_score(cat.get("nome", ""))
+            score = (cat_score * 2) + ticket_score
+            if score > best_score:
+                best_score = score
+                best = (tid, cid)
+    return best if best_score > 0 else (None, None)
+
+
+def _pick_single_ticketcompra(
+    tickets: dict,
+    *,
+    allow_form_skip: bool,
+    ticket_id: str = "",
+) -> tuple:
+    options = []
+    for tid, ticket in tickets.items():
+        if ticket_id and tid != ticket_id:
+            continue
+        if not isinstance(ticket, dict):
+            continue
+        cats = ticket.get("categorias", {})
+        if not isinstance(cats, dict):
+            continue
+        for cid, cat in cats.items():
+            if not isinstance(cat, dict):
+                continue
+            if not allow_form_skip and _ticketcompra_has_form(cat):
+                continue
+            options.append((tid, cid))
+    if len(options) == 1:
+        return options[0]
+    return None, None
+
+
+def _resolve_ticketcompra_target(cfg: dict, *, allow_form_skip: bool) -> tuple:
+    tickets = _load_ticket_db()
+    auto_cfg = cfg.get("auto_open", {}) if isinstance(cfg.get("auto_open"), dict) else {}
+    ticket_id = str(auto_cfg.get("ticket_id") or "").strip()
+    categoria_id = str(auto_cfg.get("categoria_id") or "").strip()
+
+    if ticket_id:
+        ticket = tickets.get(ticket_id)
+        if not isinstance(ticket, dict):
+            return None, None
+        cats = ticket.get("categorias", {})
+        if not isinstance(cats, dict):
+            return None, None
+        if categoria_id:
+            cat = cats.get(categoria_id)
+            if not isinstance(cat, dict):
+                return None, None
+            if not allow_form_skip and _ticketcompra_has_form(cat):
+                return None, None
+            return ticket_id, categoria_id
+        best_tid, best_cid = _pick_ticketcompra_target(tickets, allow_form_skip=allow_form_skip, ticket_id=ticket_id)
+        if best_tid and best_cid:
+            return best_tid, best_cid
+        single_tid, single_cid = _pick_single_ticketcompra(tickets, allow_form_skip=allow_form_skip, ticket_id=ticket_id)
+        return single_tid, single_cid
+
+    best_tid, best_cid = _pick_ticketcompra_target(tickets, allow_form_skip=allow_form_skip)
+    if best_tid and best_cid:
+        return best_tid, best_cid
+    single_tid, single_cid = _pick_single_ticketcompra(tickets, allow_form_skip=allow_form_skip)
+    return single_tid, single_cid
+
+
+def _ticketcompra_auto_enabled(cfg: dict) -> bool:
+    if not bool(cfg.get("enabled", True)):
+        return False
+    auto_cfg = cfg.get("auto_open", {}) if isinstance(cfg.get("auto_open"), dict) else {}
+    return bool(auto_cfg.get("enabled", True))
+
+
+def _ticketcompra_allow_form_skip(cfg: dict) -> bool:
+    auto_cfg = cfg.get("auto_open", {}) if isinstance(cfg.get("auto_open"), dict) else {}
+    return bool(auto_cfg.get("allow_form_skip", False))
+
+
+def _owner_id_from_config() -> str:
+    try:
+        with open("config.json", "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        return str(data.get("owner") or "")
+    except Exception:
+        return ""
+
+
+def _ticketcompra_system_available(inter: disnake.MessageInteraction) -> bool:
+    owner_id = _owner_id_from_config() or str(getattr(inter.user, "id", ""))
+    ok, _ = verificar_acesso_sistema(owner_id, "ticket")
+    if not ok:
+        return False
+    ok, _ = verificar_acesso_sistema(owner_id, "vendas")
+    return ok
+
+
+def _resolve_ticketcompra_source_channel(
+    inter: disnake.MessageInteraction,
+    carrinho: dict,
+) -> Optional[disnake.TextChannel]:
+    if isinstance(getattr(inter, "channel", None), disnake.TextChannel):
+        return inter.channel
+    produto_channel_id = carrinho.get("server", {}).get("produtoURL")
+    if produto_channel_id and inter.guild:
+        channel = inter.guild.get_channel(int(produto_channel_id))
+        if isinstance(channel, disnake.TextChannel):
+            return channel
+    return None
+
+
+async def _abrir_ticketcompra(
+    inter: disnake.MessageInteraction,
+    *,
+    carrinho: dict,
+    usuario: Optional[disnake.Member],
+) -> dict:
+    cfg = _load_ticketcompras_config()
+    if not _ticketcompra_auto_enabled(cfg):
+        return {"ok": False, "reason": "ticketcompra_desativado"}
+    if not _ticketcompra_system_available(inter):
+        return {"ok": False, "reason": "ticketcompra_indisponivel"}
+    if not usuario:
+        return {"ok": False, "reason": "ticketcompra_usuario"}
+
+    allow_form_skip = _ticketcompra_allow_form_skip(cfg)
+    ticket_id, categoria_id = _resolve_ticketcompra_target(cfg, allow_form_skip=allow_form_skip)
+    if not ticket_id or not categoria_id:
+        return {"ok": False, "reason": "ticketcompra_destino"}
+
+    ticket_system = inter.bot.get_cog("TicketSystem") if getattr(inter, "bot", None) else None
+    if not ticket_system:
+        return {"ok": False, "reason": "ticketcompra_sem_cog"}
+
+    source_channel = _resolve_ticketcompra_source_channel(inter, carrinho)
+    result = await ticket_system.open_ticket_for_user(
+        user=usuario,
+        ticket_id=ticket_id,
+        category_id=categoria_id,
+        source_channel=source_channel,
+        inter=inter,
+        allow_form_skip=allow_form_skip,
+    )
+    return result if isinstance(result, dict) else {"ok": False, "reason": "ticketcompra_falha"}
 
 def ObterDatabase():
     with open("Database/Vendas/produtos.json") as f:
@@ -1288,15 +1503,45 @@ class Carrinho():
 
         # abrir ticket se a entrega não for automatica
         if produto["entrega"] == False:
-            # embed de ticket -> caso n for entrega auto [ticket]
-            embed, components = ObterMensagemLogs(inter, "ticket", carrinhoID)
-
-            await inter.channel.purge()
-            await inter.channel.send(
-                content=None,
-                embed=embed,
-                components=components
-            )
+            ticket_result = await _abrir_ticketcompra(inter, carrinho=carrinho, usuario=user)
+            if ticket_result.get("ok"):
+                ticket_channel = ticket_result.get("channel")
+                ticket_url = ticket_result.get("url")
+                embed, components = ObterMensagemLogs(
+                    inter,
+                    "ticketcompra",
+                    carrinhoID,
+                    ticket_url=ticket_url,
+                    ticket_channel=ticket_channel,
+                )
+                try:
+                    await inter.channel.purge()
+                except Exception:
+                    pass
+                try:
+                    await inter.channel.send(content=None, embed=embed, components=components)
+                except Exception:
+                    pass
+                try:
+                    await user.send(embed=embed, components=components)
+                except Exception:
+                    pass
+                try:
+                    if isinstance(inter.channel, disnake.Thread):
+                        await inter.channel.edit(archived=True, locked=True)
+                except Exception:
+                    pass
+            else:
+                embed, components = ObterMensagemLogs(inter, "ticket", carrinhoID)
+                try:
+                    await inter.channel.purge()
+                except Exception:
+                    pass
+                await inter.channel.send(
+                    content=None,
+                    embed=embed,
+                    components=components
+                )
             arquivo = Entrega.ObterEstoque(carrinho["info"]["quantidade"], carrinho["produtoID"], carrinho["campoID"])
             await Entrega.RegistrarEntrega(inter, carrinhoID, arquivo)
             os.remove(arquivo) # ele so remove do stock do pedido, n envia para o user

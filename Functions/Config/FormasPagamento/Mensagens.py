@@ -30,7 +30,14 @@ def ObterCarrinho(carrinhoID):
         carrinho = db[carrinhoID]
         return carrinho
 
-def ObterMensagemLogs(inter: disnake.CommandInteraction, type: str, carrinhoID):
+def ObterMensagemLogs(
+    inter: disnake.CommandInteraction,
+    type: str,
+    carrinhoID,
+    *,
+    ticket_url: str = "",
+    ticket_channel=None,
+):
     carrinho = ObterCarrinho(carrinhoID)
     produto = ObterProduto(carrinho["produtoID"])
     campo = ObterCampo(carrinho["produtoID"], carrinho["campoID"])
@@ -159,6 +166,39 @@ Caso ocorreu algum engano, contate o suporte.
         )
         embed.set_footer(text=inter.guild.name, icon_url=inter.guild.icon)
         components = None
+
+    elif type == "ticketcompra":
+        ticket_ref = ""
+        if ticket_channel is not None:
+            ticket_ref = str(getattr(ticket_channel, "mention", "") or "")
+        if not ticket_ref:
+            ticket_ref = ticket_url or "ticket"
+
+        embed = disnake.Embed(
+            title="Entrega por ticket",
+            description=(
+                "Seu pagamento foi aprovado e a entrega sera feita via ticket.\n"
+                f"Acesse: {ticket_ref}"
+            ),
+            color=disnake.Color(0x00FFFF),
+            timestamp=datetime.now()
+        )
+        embed.set_footer(text=inter.guild.name, icon_url=inter.guild.icon)
+        embed.add_field(
+            name="Informacoes do pedido",
+            value=f"`{carrinho["info"]["quantidade"]}x {campo["nome"]} - {produto["nome"]} | R${carrinho["info"]["valorFinal"]}`",
+            inline=False
+        )
+        embed.add_field(
+            name="ID do Pedido",
+            value=f"`{carrinhoID}`"
+        )
+
+        components = None
+        if ticket_url:
+            components = [
+                disnake.ui.Button(label="Acessar ticket", url=ticket_url, emoji=caixa)
+            ]
     
     elif type == "ticket":
         with open("Database/Server/cargos.json") as db:

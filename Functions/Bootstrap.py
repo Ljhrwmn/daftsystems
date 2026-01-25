@@ -261,11 +261,20 @@ DEFAULT_AUDITORIA_CONFIG = {
         "pix",
     ],
     "categories": {
-        "produtos": True,
+        "sistema": True,
+        "permissoes": True,
+        "auditoria": True,
+        "definicoes": True,
+        "ecloud": True,
+        "boasvindas": True,
+        "protecao": True,
+        "acoes_auto": True,
+        "vendas": True,
         "pagamentos": True,
+        "produtos": True,
+        "saldo": True,
         "giveaways": True,
         "tickets": True,
-        "sistema": True,
     },
     "event_overrides": {},
     "embed": {
@@ -350,6 +359,12 @@ DEFAULT_TICKET_COMPRAS_CONFIG = {
     "rename": {
         "thread_template": "{produto} - {usuario}",
         "channel_template": "{produto}-{usuario}",
+    },
+    "auto_open": {
+        "enabled": True,
+        "ticket_id": "",
+        "categoria_id": "",
+        "allow_form_skip": False,
     },
     "log": {
         "enabled": False,

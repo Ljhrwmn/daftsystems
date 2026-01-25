@@ -41,11 +41,20 @@ _DEFAULT_CONFIG: Dict[str, Any] = {
         "pix",
     ],
     "categories": {
-        "produtos": True,
+        "sistema": True,
+        "permissoes": True,
+        "auditoria": True,
+        "definicoes": True,
+        "ecloud": True,
+        "boasvindas": True,
+        "protecao": True,
+        "acoes_auto": True,
+        "vendas": True,
         "pagamentos": True,
+        "produtos": True,
+        "saldo": True,
         "giveaways": True,
         "tickets": True,
-        "sistema": True,
     },
     "event_overrides": {},
     "embed": {
@@ -59,6 +68,7 @@ _AUDIT_CONTEXT: contextvars.ContextVar[Optional[Dict[str, Any]]] = contextvars.C
 
 _AUDIT_PATH_MAP = {
     "config.json": ("config.update", "sistema", "Configuracao principal"),
+    "database/perms.json": ("perms.update", "permissoes", "Permissoes"),
     "database/auth/oauth.json": ("oauth.update", "ecloud", "OAuth2"),
     "database/server/canais.json": ("definicoes.canais.update", "definicoes", "Definicoes - Canais"),
     "database/server/cargos.json": ("definicoes.cargos.update", "definicoes", "Definicoes - Cargos"),
@@ -66,16 +76,23 @@ _AUDIT_PATH_MAP = {
     "database/server/boasvindas.json": ("boasvindas.update", "boasvindas", "Boas-vindas"),
     "database/server/protection.json": ("protecao.update", "protecao", "Protecao"),
     "database/server/acoesauto.json": ("acoes_auto.update", "acoes_auto", "Acoes automaticas"),
-    "database/server/ai.json": ("ticket.ai.update", "ticket", "Ticket - IA"),
+    "database/server/ai.json": ("tickets.ai.update", "tickets", "Ticket - IA"),
     "database/server/auditoria.json": ("auditoria.update", "auditoria", "Auditoria"),
-    "database/vendas/pagamentos.json": ("pagamentos.update", "vendas", "Pagamentos"),
-    "database/vendas/bancosbloqueados.json": ("vendas.bancos.update", "vendas", "Bancos bloqueados"),
     "database/vendas/vendas.json": ("vendas.config.update", "vendas", "Vendas - Configuracoes"),
+    "database/vendas/pagamentos.json": ("pagamentos.update", "pagamentos", "Pagamentos"),
+    "database/vendas/bancosbloqueados.json": ("pagamentos.bancos.update", "pagamentos", "Bancos bloqueados"),
+    "database/vendas/produtos.json": ("produtos.update", "produtos", "Produtos"),
+    "database/vendas/cupons.json": ("vendas.cupons.update", "vendas", "Cupons"),
+    "database/vendas/carrinhos.json": ("vendas.carrinhos.update", "vendas", "Carrinhos"),
+    "database/vendas/historicos.json": ("vendas.historicos.update", "vendas", "Historicos"),
     "database/giveaways/config.json": ("giveaways.config.update", "giveaways", "Giveaways - Configuracoes"),
-    "database/tickets/compras_config.json": ("ticket.compras.update", "ticket", "Ticket - Compras"),
-    "database/tickets/ticket.json": ("ticket.config.update", "ticket", "Ticket - Configuracoes"),
-    "database/saldo/config.json": ("saldo.config.update", "vendas", "Saldo - Configuracoes"),
-    "database/perms.json": ("perms.update", "sistema", "Permissoes"),
+    "database/giveaways/drafts.json": ("giveaways.drafts.update", "giveaways", "Giveaways - Rascunhos"),
+    "database/giveaways/giveaways.json": ("giveaways.data.update", "giveaways", "Giveaways - Sorteios"),
+    "database/tickets/compras_config.json": ("tickets.compras.update", "tickets", "Ticket - Compras"),
+    "database/tickets/ticket.json": ("tickets.config.update", "tickets", "Ticket - Configuracoes"),
+    "database/tickets/tickets_meta.json": ("tickets.meta.update", "tickets", "Ticket - Meta"),
+    "database/tickets/ticketsabertos.json": ("tickets.abertos.update", "tickets", "Tickets - Abertos"),
+    "database/saldo/config.json": ("saldo.config.update", "saldo", "Saldo - Configuracoes"),
 }
 
 
@@ -89,6 +106,76 @@ def _audit_defaults_for_path(path: str) -> Tuple[Optional[str], Optional[str], O
         if key.endswith(mapped):
             return meta
     return (None, None, None)
+
+
+def _label_from_path(path: str) -> str:
+    base = os.path.basename(str(path or ""))
+    if base.lower().endswith(".json"):
+        base = base[:-5]
+    base = base.replace("_", " ").replace("-", " ").strip()
+    if not base:
+        return ""
+    return " ".join(part.capitalize() for part in base.split())
+
+
+def _infer_category_from_source(source: Optional[str]) -> Optional[str]:
+    if not source:
+        return None
+    raw = str(source).lower().strip()
+    if raw.startswith("panel."):
+        key = raw.split(".", 1)[1]
+        mapping = {
+            "perms": "permissoes",
+            "definicoes": "definicoes",
+            "boasvindas": "boasvindas",
+            "protecao": "protecao",
+            "acoes_auto": "acoes_auto",
+            "ecloud": "ecloud",
+            "vendas": "vendas",
+            "giveaways": "giveaways",
+            "ticket": "tickets",
+            "tickets": "tickets",
+            "ticket_compras": "tickets",
+            "saldo": "saldo",
+            "auditoria": "auditoria",
+            "personalizacao": "sistema",
+        }
+        return mapping.get(key, key)
+    return None
+
+
+def _infer_category_from_path(path: str) -> Optional[str]:
+    key = _normalize_path(path)
+    if key.endswith("config.json"):
+        if key == "config.json":
+            return "sistema"
+    if "database/perms.json" in key:
+        return "permissoes"
+    if "database/auth/" in key:
+        return "ecloud"
+    if "database/giveaways/" in key:
+        return "giveaways"
+    if "database/tickets/" in key:
+        return "tickets"
+    if "database/saldo/" in key:
+        return "saldo"
+    if "database/vendas/pagamentos.json" in key:
+        return "pagamentos"
+    if "database/vendas/produtos.json" in key:
+        return "produtos"
+    if "database/vendas/" in key:
+        return "vendas"
+    if "database/server/boasvindas" in key:
+        return "boasvindas"
+    if "database/server/protection" in key:
+        return "protecao"
+    if "database/server/acoesauto" in key:
+        return "acoes_auto"
+    if "database/server/auditoria" in key:
+        return "auditoria"
+    if "database/server/" in key:
+        return "definicoes"
+    return None
 
 
 def _changes_summary(before: Any, after: Any, limit: int = 12) -> List[str]:
@@ -193,33 +280,69 @@ def audit_write_json(
 
     ctx = _current_audit_context()
     ctx_inter = ctx.get("inter") if ctx else None
+    ctx_action = ctx.get("action") if ctx else None
+    ctx_category = ctx.get("category") if ctx else None
+    ctx_label = ctx.get("label") if ctx else None
+    ctx_target = ctx.get("target") if ctx else None
+    ctx_extra = ctx.get("extra") if ctx else None
+    ctx_source = ctx.get("source") if ctx else None
     resolved_inter = inter or ctx_inter
+    context_present = bool(
+        resolved_inter
+        or ctx_action
+        or ctx_category
+        or ctx_label
+        or ctx_target
+        or ctx_extra
+        or ctx_source
+        or source
+        or action
+        or category
+        or label
+    )
+    if not context_present:
+        return
 
     default_action, default_category, default_label = _audit_defaults_for_path(path)
-    final_action = action or (ctx.get("action") if ctx else None) or default_action
-    final_category = category or (ctx.get("category") if ctx else None) or default_category or "sistema"
-    final_label = label or (ctx.get("label") if ctx else None) or default_label or "Atualizacao de configuracao"
-
+    final_source = source or ctx_source
+    final_action = action or ctx_action or default_action
+    if not final_action:
+        final_action = "panel.update"
     if not final_action:
         return
 
     if before == after:
         return
 
-    final_target = target or (ctx.get("target") if ctx else None)
+    final_category = (
+        category
+        or ctx_category
+        or default_category
+        or _infer_category_from_source(final_source)
+        or _infer_category_from_path(path)
+        or "sistema"
+    )
+    final_label = (
+        label
+        or ctx_label
+        or default_label
+        or _label_from_path(path)
+        or "Atualizacao de configuracao"
+    )
+
+    final_target = target or ctx_target
     if not final_target:
         final_target = {"type": "config", "path": path}
 
     final_extra: Dict[str, Any] = {}
-    if isinstance(ctx.get("extra"), dict) if ctx else False:
-        final_extra.update(ctx.get("extra", {}))
+    if isinstance(ctx_extra, dict):
+        final_extra.update(ctx_extra)
     if isinstance(extra, dict):
         final_extra.update(extra)
     changes = _changes_summary(before, after)
     final_extra.setdefault("path", path)
     if changes:
         final_extra.setdefault("changed", changes)
-    final_source = source or (ctx.get("source") if ctx else None)
 
     _schedule_audit_task(
         log_audit_event(
@@ -290,7 +413,7 @@ def load_audit_config() -> Dict[str, Any]:
 
 def save_audit_config(payload: Dict[str, Any]) -> Dict[str, Any]:
     merged = _merge_defaults(_DEFAULT_CONFIG, payload if isinstance(payload, dict) else {})
-    _write_json(_CONFIG_PATH, merged)
+    audit_write_json(_CONFIG_PATH, merged)
     return merged
 
 
@@ -429,18 +552,25 @@ def _diff_payload(before: Any, after: Any) -> List[Dict[str, str]]:
     if not isinstance(before, dict) or not isinstance(after, dict):
         if before == after:
             return []
-        return [{"path": "value", "before": _stringify(before), "after": _stringify(after)}]
+        return [{"path": "value", "before": _stringify(before), "after": _stringify(after), "kind": "update"}]
     flat_before = _flatten_payload(before)
     flat_after = _flatten_payload(after)
     changes: List[Dict[str, str]] = []
     keys = set(flat_before.keys()) | set(flat_after.keys())
     for key in sorted(keys):
         if flat_before.get(key) != flat_after.get(key):
+            if key not in flat_before:
+                kind = "add"
+            elif key not in flat_after:
+                kind = "remove"
+            else:
+                kind = "update"
             changes.append(
                 {
                     "path": key,
                     "before": flat_before.get(key, "<unset>"),
                     "after": flat_after.get(key, "<unset>"),
+                    "kind": kind,
                 }
             )
     return changes
@@ -554,10 +684,12 @@ def _format_changes_block(changes: List[Dict[str, Any]], *, limit: int) -> str:
         return ""
     lines = []
     for item in changes[:limit]:
+        kind = str(item.get("kind") or "update").lower()
+        prefix = {"add": "+", "remove": "-", "update": "~"}.get(kind, "~")
         path = _truncate(item.get("path") or "campo", 28)
         before = _truncate(item.get("before", "<unset>"), 40)
         after = _truncate(item.get("after", "<unset>"), 40)
-        lines.append(f"{path}: {before} -> {after}")
+        lines.append(f"{prefix} {path}: {before} -> {after}")
     if len(changes) > limit:
         lines.append(f"... +{len(changes) - limit} mudancas")
     return "```\n" + "\n".join(lines) + "\n```"
@@ -620,6 +752,20 @@ def _build_components(
     include_extra = bool(config.get("include_extra", True)) and bool(extra)
     changes_limit = 3 if compact else 6
     extra_limit = 3 if compact else 6
+
+    if changes:
+        adds = sum(1 for item in changes if str(item.get("kind") or "") == "add")
+        removes = sum(1 for item in changes if str(item.get("kind") or "") == "remove")
+        updates = sum(1 for item in changes if str(item.get("kind") or "update") == "update")
+        parts = []
+        if adds:
+            parts.append(f"{adds} adicoes")
+        if removes:
+            parts.append(f"{removes} remocoes")
+        if updates:
+            parts.append(f"{updates} alteracoes")
+        if parts:
+            details.append(f"**Mudancas:** {len(changes)} ({', '.join(parts)})")
 
     components: List[ui.UIComponent] = [
         ui.Container(
@@ -691,10 +837,12 @@ def _build_embed(entry: Dict[str, Any], config: Dict[str, Any]) -> disnake.Embed
     if config.get("include_changes", True) and changes:
         lines = []
         for item in changes[:8]:
+            kind = str(item.get("kind") or "update").lower()
+            prefix = {"add": "+", "remove": "-", "update": "~"}.get(kind, "~")
             path = item.get("path") or "campo"
             before = item.get("before", "<unset>")
             after = item.get("after", "<unset>")
-            line = f"- {path}: {before} -> {after}"
+            line = f"{prefix} {path}: {before} -> {after}"
             lines.append(_truncate(line, 180))
         if len(changes) > 8:
             lines.append(f"... +{len(changes) - 8} mudancas")

@@ -1290,51 +1290,52 @@ class Produto:
             super().__init__(title="Criar Produto", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Criando produto..."))
-
-            db = ObterDatabase()
-            produtoID = GerarString()
-            nome = (inter.text_values.get("name") or "").strip()
-            descricao = (inter.text_values.get("desc") or "").strip()
-            icone = (inter.text_values.get("icon") or "").strip()
-            banner = (inter.text_values.get("banner") or "").strip()
-
-            if not nome:
-                await inter.edit_original_message(
-                    content="",
-                    embed=None,
-                    components=_error_components(inter, "O nome do produto não pode ficar vazio."),
+            with audit_context(inter=inter, source="panel.vendas", extra={"modal": "CriarProdutoModal"}):
+                await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Criando produto..."))
+    
+                db = ObterDatabase()
+                produtoID = GerarString()
+                nome = (inter.text_values.get("name") or "").strip()
+                descricao = (inter.text_values.get("desc") or "").strip()
+                icone = (inter.text_values.get("icon") or "").strip()
+                banner = (inter.text_values.get("banner") or "").strip()
+    
+                if not nome:
+                    await inter.edit_original_message(
+                        content="",
+                        embed=None,
+                        components=_error_components(inter, "O nome do produto não pode ficar vazio."),
+                    )
+                    return
+    
+                db[produtoID] = {
+                    "nome": nome,
+                    "desc": descricao,
+                    "entrega": True,  # padrão do plugin original
+                    "assets": {"icon": icone, "banner": banner, "hex": "00FFFF"},
+                    "campos": {},
+                    "criadoEm": int(datetime.now().timestamp()),
+                    "cupons": {},
+                    "ids": [],
+                }
+                _save_json(_DB_PRODUTOS, db)
+                await log_audit_event(
+                    inter=inter,
+                    action="produto.criar",
+                    category="produtos",
+                    label="Criar produto",
+                    target={"type": "produto", "id": produtoID, "name": nome},
+                    after=_audit_produto_snapshot(db.get(produtoID)),
+                    extra={"produto_id": produtoID},
                 )
-                return
-
-            db[produtoID] = {
-                "nome": nome,
-                "desc": descricao,
-                "entrega": True,  # padrão do plugin original
-                "assets": {"icon": icone, "banner": banner, "hex": "00FFFF"},
-                "campos": {},
-                "criadoEm": int(datetime.now().timestamp()),
-                "cupons": {},
-                "ids": [],
-            }
-            _save_json(_DB_PRODUTOS, db)
-            await log_audit_event(
-                inter=inter,
-                action="produto.criar",
-                category="produtos",
-                label="Criar produto",
-                target={"type": "produto", "id": produtoID, "name": nome},
-                after=_audit_produto_snapshot(db.get(produtoID)),
-                extra={"produto_id": produtoID},
-            )
-
-            await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarProduto(inter, produtoID))
-            await inter.followup.send(
-                components=_success_components(inter, f"Produto **{nome}** criado com sucesso."),
-                ephemeral=True,
-                delete_after=3,
-            )
-
+    
+                await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarProduto(inter, produtoID))
+                await inter.followup.send(
+                    components=_success_components(inter, f"Produto **{nome}** criado com sucesso."),
+                    ephemeral=True,
+                    delete_after=3,
+                )
+    
     class EditarProdutoModal(disnake.ui.Modal):
         def __init__(self, produtoID: str):
             self.produtoID = produtoID
@@ -1391,76 +1392,77 @@ class Produto:
             super().__init__(title=f"Editar Produto: {dbp.get('nome','')}", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Salvando alterações..."))
-
-            db = ObterDatabase()
-            produto = db.get(self.produtoID)
-            if not isinstance(produto, dict):
-                await inter.edit_original_message(
-                    content="",
-                    embed=None,
-                    components=_error_components(inter, "Produto não encontrado."),
-                )
-                return
-
-            before_snapshot = _audit_produto_snapshot(produto)
-
-            nome = (inter.text_values.get("name") or "").strip()
-            descricao = (inter.text_values.get("desc") or "").strip()
-            icone = (inter.text_values.get("icon") or "").strip()
-            banner = (inter.text_values.get("banner") or "").strip()
-            hex_cor = (inter.text_values.get("hex") or "").strip()
-
-            if not nome:
-                await inter.edit_original_message(
-                    content="",
-                    embed=None,
-                    components=_error_components(inter, "O nome do produto não pode ficar vazio."),
-                )
-                return
-
-            if not _is_hex_color(hex_cor):
+            with audit_context(inter=inter, source="panel.vendas", extra={"modal": "EditarProdutoModal"}):
+                await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Salvando alterações..."))
+    
+                db = ObterDatabase()
+                produto = db.get(self.produtoID)
+                if not isinstance(produto, dict):
+                    await inter.edit_original_message(
+                        content="",
+                        embed=None,
+                        components=_error_components(inter, "Produto não encontrado."),
+                    )
+                    return
+    
+                before_snapshot = _audit_produto_snapshot(produto)
+    
+                nome = (inter.text_values.get("name") or "").strip()
+                descricao = (inter.text_values.get("desc") or "").strip()
+                icone = (inter.text_values.get("icon") or "").strip()
+                banner = (inter.text_values.get("banner") or "").strip()
+                hex_cor = (inter.text_values.get("hex") or "").strip()
+    
+                if not nome:
+                    await inter.edit_original_message(
+                        content="",
+                        embed=None,
+                        components=_error_components(inter, "O nome do produto não pode ficar vazio."),
+                    )
+                    return
+    
+                if not _is_hex_color(hex_cor):
+                    await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarProduto(inter, self.produtoID))
+                    return await inter.followup.send(
+                        components=_error_components(inter, "HEX inválido. Exemplo: `FFFFFF` (sem #)."),
+                        ephemeral=True,
+                        delete_after=5,
+                    )
+    
+                produto["nome"] = nome
+                produto["desc"] = descricao
+                produto.setdefault("assets", {})
+                produto["assets"]["icon"] = icone
+                produto["assets"]["banner"] = banner
+                produto["assets"]["hex"] = hex_cor
+                produto.setdefault("campos", {})
+                produto.setdefault("cupons", {})
+                produto.setdefault("ids", [])
+                produto.setdefault("criadoEm", int(datetime.now().timestamp()))
+                # entrega mantém o mesmo comportamento do plugin original
+                produto.setdefault("entrega", True)
+    
+                db[self.produtoID] = produto
+                _save_json(_DB_PRODUTOS, db)
+    
                 await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarProduto(inter, self.produtoID))
-                return await inter.followup.send(
-                    components=_error_components(inter, "HEX inválido. Exemplo: `FFFFFF` (sem #)."),
+                await inter.followup.send(
+                    components=_success_components(inter, f"Produto **{nome}** editado com sucesso."),
                     ephemeral=True,
-                    delete_after=5,
+                    delete_after=3,
                 )
-
-            produto["nome"] = nome
-            produto["desc"] = descricao
-            produto.setdefault("assets", {})
-            produto["assets"]["icon"] = icone
-            produto["assets"]["banner"] = banner
-            produto["assets"]["hex"] = hex_cor
-            produto.setdefault("campos", {})
-            produto.setdefault("cupons", {})
-            produto.setdefault("ids", [])
-            produto.setdefault("criadoEm", int(datetime.now().timestamp()))
-            # entrega mantém o mesmo comportamento do plugin original
-            produto.setdefault("entrega", True)
-
-            db[self.produtoID] = produto
-            _save_json(_DB_PRODUTOS, db)
-
-            await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarProduto(inter, self.produtoID))
-            await inter.followup.send(
-                components=_success_components(inter, f"Produto **{nome}** editado com sucesso."),
-                ephemeral=True,
-                delete_after=3,
-            )
-            await log_audit_event(
-                inter=inter,
-                action="produto.editar",
-                category="produtos",
-                label="Editar produto",
-                target={"type": "produto", "id": self.produtoID, "name": nome},
-                before=before_snapshot,
-                after=_audit_produto_snapshot(produto),
-                extra={"produto_id": self.produtoID},
-            )
-            await SincronizarMensagens(inter, self.produtoID)
-
+                await log_audit_event(
+                    inter=inter,
+                    action="produto.editar",
+                    category="produtos",
+                    label="Editar produto",
+                    target={"type": "produto", "id": self.produtoID, "name": nome},
+                    before=before_snapshot,
+                    after=_audit_produto_snapshot(produto),
+                    extra={"produto_id": self.produtoID},
+                )
+                await SincronizarMensagens(inter, self.produtoID)
+    
     @staticmethod
     def Apagar(produtoID: str) -> None:
         db = ObterDatabase()
@@ -1504,58 +1506,59 @@ class Campo:
             super().__init__(title="Criar Campo", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Criando campo..."))
-
-            db = ObterDatabase()
-            produto = ObterProduto(self.produtoID)
-            if not produto:
-                await inter.edit_original_message(content="", embed=None, components=_error_components(inter, "Produto não encontrado."))
-                return
-
-            campoID = GerarString()
-            nome = (inter.text_values.get("name") or "").strip()
-            desc = (inter.text_values.get("desc") or "").strip()
-            preco_raw = (inter.text_values.get("price") or "").strip()
-
-            if not nome:
-                await inter.edit_original_message(content="", embed=None, components=_error_components(inter, "O nome do campo não pode ficar vazio."))
-                return
-
-            try:
-                preco = float(preco_raw.replace(",", "."))
-                if preco < 0:
-                    raise ValueError
-                preco_fmt = f"{preco:.2f}"
-            except Exception:
-                await inter.edit_original_message(
-                    content="",
-                    embed=None,
-                    components=_error_components(inter, "Preço inválido. Use números positivos (ex: 10, 5.50)."),
-                )
-                return
-
-            db[self.produtoID].setdefault("campos", {})
-            db[self.produtoID]["campos"][campoID] = {
-                "nome": nome,
-                "desc": desc,
-                "preco": preco_fmt,
-                "condicoes": {
-                    "valorMin": None,
-                    "valorMax": None,
-                    "quantidadeMin": None,
-                    "quantidadeMax": None,
-                    "idCargo": [],
-                },
-                "estoque": [],
-                "estoqueinfo": {"last": None, "alertas": []},
-                "cargos": {"add": [], "rem": []},
-            }
-
-            _save_json(_DB_PRODUTOS, db)
-
-            await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarCampo(inter, self.produtoID, campoID))
-            await SincronizarMensagens(inter, self.produtoID)
-
+            with audit_context(inter=inter, source="panel.vendas", extra={"modal": "Criar"}):
+                await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Criando campo..."))
+    
+                db = ObterDatabase()
+                produto = ObterProduto(self.produtoID)
+                if not produto:
+                    await inter.edit_original_message(content="", embed=None, components=_error_components(inter, "Produto não encontrado."))
+                    return
+    
+                campoID = GerarString()
+                nome = (inter.text_values.get("name") or "").strip()
+                desc = (inter.text_values.get("desc") or "").strip()
+                preco_raw = (inter.text_values.get("price") or "").strip()
+    
+                if not nome:
+                    await inter.edit_original_message(content="", embed=None, components=_error_components(inter, "O nome do campo não pode ficar vazio."))
+                    return
+    
+                try:
+                    preco = float(preco_raw.replace(",", "."))
+                    if preco < 0:
+                        raise ValueError
+                    preco_fmt = f"{preco:.2f}"
+                except Exception:
+                    await inter.edit_original_message(
+                        content="",
+                        embed=None,
+                        components=_error_components(inter, "Preço inválido. Use números positivos (ex: 10, 5.50)."),
+                    )
+                    return
+    
+                db[self.produtoID].setdefault("campos", {})
+                db[self.produtoID]["campos"][campoID] = {
+                    "nome": nome,
+                    "desc": desc,
+                    "preco": preco_fmt,
+                    "condicoes": {
+                        "valorMin": None,
+                        "valorMax": None,
+                        "quantidadeMin": None,
+                        "quantidadeMax": None,
+                        "idCargo": [],
+                    },
+                    "estoque": [],
+                    "estoqueinfo": {"last": None, "alertas": []},
+                    "cargos": {"add": [], "rem": []},
+                }
+    
+                _save_json(_DB_PRODUTOS, db)
+    
+                await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarCampo(inter, self.produtoID, campoID))
+                await SincronizarMensagens(inter, self.produtoID)
+    
     class Editar(disnake.ui.Modal):
         def __init__(self, produtoID: str, campoID: str):
             self.produtoID = produtoID
@@ -1592,49 +1595,50 @@ class Campo:
             super().__init__(title="Editar Campo", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Salvando alterações..."))
-
-            db = ObterDatabase()
-            produto = ObterProduto(self.produtoID)
-            if not produto:
-                await inter.edit_original_message(content="", embed=None, components=_error_components(inter, "Produto não encontrado."))
-                return
-
-            campo = ObterCampo(self.produtoID, self.campoID)
-            if not campo:
-                await inter.edit_original_message(content="", embed=None, components=_error_components(inter, "Campo não encontrado."))
-                return
-
-            nome = (inter.text_values.get("name") or "").strip()
-            desc = (inter.text_values.get("desc") or "").strip()
-            preco_raw = (inter.text_values.get("price") or "").strip()
-
-            if not nome:
-                await inter.edit_original_message(content="", embed=None, components=_error_components(inter, "O nome do campo não pode ficar vazio."))
-                return
-
-            try:
-                preco = float(preco_raw.replace(",", "."))
-                if preco < 0:
-                    raise ValueError
-                preco_fmt = f"{preco:.2f}"
-            except Exception:
-                await inter.edit_original_message(
-                    content="",
-                    embed=None,
-                    components=_error_components(inter, "Preço inválido. Use números positivos (ex: 10, 5.50)."),
-                )
-                return
-
-            db[self.produtoID]["campos"][self.campoID]["nome"] = nome
-            db[self.produtoID]["campos"][self.campoID]["desc"] = desc
-            db[self.produtoID]["campos"][self.campoID]["preco"] = preco_fmt
-
-            _save_json(_DB_PRODUTOS, db)
-
-            await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarCampo(inter, self.produtoID, self.campoID))
-            await SincronizarMensagens(inter, self.produtoID)
-
+            with audit_context(inter=inter, source="panel.vendas", extra={"modal": "Editar"}):
+                await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Salvando alterações..."))
+    
+                db = ObterDatabase()
+                produto = ObterProduto(self.produtoID)
+                if not produto:
+                    await inter.edit_original_message(content="", embed=None, components=_error_components(inter, "Produto não encontrado."))
+                    return
+    
+                campo = ObterCampo(self.produtoID, self.campoID)
+                if not campo:
+                    await inter.edit_original_message(content="", embed=None, components=_error_components(inter, "Campo não encontrado."))
+                    return
+    
+                nome = (inter.text_values.get("name") or "").strip()
+                desc = (inter.text_values.get("desc") or "").strip()
+                preco_raw = (inter.text_values.get("price") or "").strip()
+    
+                if not nome:
+                    await inter.edit_original_message(content="", embed=None, components=_error_components(inter, "O nome do campo não pode ficar vazio."))
+                    return
+    
+                try:
+                    preco = float(preco_raw.replace(",", "."))
+                    if preco < 0:
+                        raise ValueError
+                    preco_fmt = f"{preco:.2f}"
+                except Exception:
+                    await inter.edit_original_message(
+                        content="",
+                        embed=None,
+                        components=_error_components(inter, "Preço inválido. Use números positivos (ex: 10, 5.50)."),
+                    )
+                    return
+    
+                db[self.produtoID]["campos"][self.campoID]["nome"] = nome
+                db[self.produtoID]["campos"][self.campoID]["desc"] = desc
+                db[self.produtoID]["campos"][self.campoID]["preco"] = preco_fmt
+    
+                _save_json(_DB_PRODUTOS, db)
+    
+                await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarCampo(inter, self.produtoID, self.campoID))
+                await SincronizarMensagens(inter, self.produtoID)
+    
     class Condicoes(disnake.ui.Modal):
         def __init__(self, produtoID: str, campoID: str):
             self.produtoID = produtoID
@@ -1688,29 +1692,30 @@ class Campo:
             super().__init__(title="Gerenciar Condições", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            try:
-                valuemin = float(inter.text_values.get("valuemin") or "") if (inter.text_values.get("valuemin") or "").strip() else None
-                valuemax = float(inter.text_values.get("valuemax") or "") if (inter.text_values.get("valuemax") or "").strip() else None
-                qmin = int(inter.text_values.get("quantidademin") or "") if (inter.text_values.get("quantidademin") or "").strip() else None
-                qmax = int(inter.text_values.get("quantidademax") or "") if (inter.text_values.get("quantidademax") or "").strip() else None
-            except Exception:
-                return await inter.response.send_message(f"{negativo} Você informou algum valor inválido.", ephemeral=True)  # noqa: F403
-
-            db = ObterDatabase()
-            if self.produtoID not in db or self.campoID not in db[self.produtoID].get("campos", {}):
-                return await inter.response.send_message(f"{negativo} Campo não encontrado.", ephemeral=True)  # noqa: F403
-
-            db[self.produtoID]["campos"][self.campoID].setdefault("condicoes", {})
-            db[self.produtoID]["campos"][self.campoID]["condicoes"]["valorMin"] = valuemin
-            db[self.produtoID]["campos"][self.campoID]["condicoes"]["valorMax"] = valuemax
-            db[self.produtoID]["campos"][self.campoID]["condicoes"]["quantidadeMin"] = qmin
-            db[self.produtoID]["campos"][self.campoID]["condicoes"]["quantidadeMax"] = qmax
-
-            _save_json(_DB_PRODUTOS, db)
-
-            await inter.response.edit_message(content="", embed=None, components=ObterPainelGerenciarCampo(inter, self.produtoID, self.campoID))
-            await SincronizarMensagens(inter, self.produtoID)
-
+            with audit_context(inter=inter, source="panel.vendas", extra={"modal": "Condicoes"}):
+                try:
+                    valuemin = float(inter.text_values.get("valuemin") or "") if (inter.text_values.get("valuemin") or "").strip() else None
+                    valuemax = float(inter.text_values.get("valuemax") or "") if (inter.text_values.get("valuemax") or "").strip() else None
+                    qmin = int(inter.text_values.get("quantidademin") or "") if (inter.text_values.get("quantidademin") or "").strip() else None
+                    qmax = int(inter.text_values.get("quantidademax") or "") if (inter.text_values.get("quantidademax") or "").strip() else None
+                except Exception:
+                    return await inter.response.send_message(f"{negativo} Você informou algum valor inválido.", ephemeral=True)  # noqa: F403
+    
+                db = ObterDatabase()
+                if self.produtoID not in db or self.campoID not in db[self.produtoID].get("campos", {}):
+                    return await inter.response.send_message(f"{negativo} Campo não encontrado.", ephemeral=True)  # noqa: F403
+    
+                db[self.produtoID]["campos"][self.campoID].setdefault("condicoes", {})
+                db[self.produtoID]["campos"][self.campoID]["condicoes"]["valorMin"] = valuemin
+                db[self.produtoID]["campos"][self.campoID]["condicoes"]["valorMax"] = valuemax
+                db[self.produtoID]["campos"][self.campoID]["condicoes"]["quantidadeMin"] = qmin
+                db[self.produtoID]["campos"][self.campoID]["condicoes"]["quantidadeMax"] = qmax
+    
+                _save_json(_DB_PRODUTOS, db)
+    
+                await inter.response.edit_message(content="", embed=None, components=ObterPainelGerenciarCampo(inter, self.produtoID, self.campoID))
+                await SincronizarMensagens(inter, self.produtoID)
+    
     class Cargos:
         @staticmethod
         def ObterRoleSelects(inter: disnake.MessageInteraction, produtoID: str, campoID: str) -> Tuple[ui.RoleSelect, ui.RoleSelect]:
@@ -1794,39 +1799,40 @@ class Campo:
                 super().__init__(title="Adicionar Estoque Fantasma", components=components)
 
             async def callback(self, inter: disnake.ModalInteraction):
-                quantidade_texto = (inter.text_values.get("quantidade_fantasma") or "").strip()
-                valor_fantasma = (inter.text_values.get("valor_fantasma") or "").strip()
-
-                try:
-                    quantidade = int(quantidade_texto)
-                    if quantidade <= 0:
-                        raise ValueError
-                except Exception:
-                    return await inter.response.send_message(
-                        f"{negativo} Quantidade inválida: insira um número inteiro maior que zero.",  # noqa: F403
+                with audit_context(inter=inter, source="panel.vendas", extra={"modal": "AdicionarEstoqueFantasmaModal"}):
+                    quantidade_texto = (inter.text_values.get("quantidade_fantasma") or "").strip()
+                    valor_fantasma = (inter.text_values.get("valor_fantasma") or "").strip()
+    
+                    try:
+                        quantidade = int(quantidade_texto)
+                        if quantidade <= 0:
+                            raise ValueError
+                    except Exception:
+                        return await inter.response.send_message(
+                            f"{negativo} Quantidade inválida: insira um número inteiro maior que zero.",  # noqa: F403
+                            ephemeral=True,
+                        )
+    
+                    db = ObterDatabase()
+                    if self.produtoID not in db or self.campoID not in db[self.produtoID].get("campos", {}):
+                        return await inter.response.send_message(f"{negativo} Campo não encontrado.", ephemeral=True)  # noqa: F403
+    
+                    estoque_fantasma = [valor_fantasma] * quantidade
+                    db[self.produtoID]["campos"][self.campoID].setdefault("estoque", [])
+                    db[self.produtoID]["campos"][self.campoID]["estoque"].extend(estoque_fantasma)
+                    db[self.produtoID]["campos"][self.campoID].setdefault("estoqueinfo", {"last": None, "alertas": []})
+                    db[self.produtoID]["campos"][self.campoID]["estoqueinfo"]["last"] = int(datetime.now().timestamp())
+    
+                    _save_json(_DB_PRODUTOS, db)
+    
+                    await inter.response.edit_message(content="", embed=None, components=ObterPainelGerenciarCampo(inter, self.produtoID, self.campoID))
+                    await inter.followup.send(
+                        f"{positivo} Estoque adicionado com sucesso.\nInformações: `{quantidade_texto}x {valor_fantasma}`",  # noqa: F403
                         ephemeral=True,
                     )
-
-                db = ObterDatabase()
-                if self.produtoID not in db or self.campoID not in db[self.produtoID].get("campos", {}):
-                    return await inter.response.send_message(f"{negativo} Campo não encontrado.", ephemeral=True)  # noqa: F403
-
-                estoque_fantasma = [valor_fantasma] * quantidade
-                db[self.produtoID]["campos"][self.campoID].setdefault("estoque", [])
-                db[self.produtoID]["campos"][self.campoID]["estoque"].extend(estoque_fantasma)
-                db[self.produtoID]["campos"][self.campoID].setdefault("estoqueinfo", {"last": None, "alertas": []})
-                db[self.produtoID]["campos"][self.campoID]["estoqueinfo"]["last"] = int(datetime.now().timestamp())
-
-                _save_json(_DB_PRODUTOS, db)
-
-                await inter.response.edit_message(content="", embed=None, components=ObterPainelGerenciarCampo(inter, self.produtoID, self.campoID))
-                await inter.followup.send(
-                    f"{positivo} Estoque adicionado com sucesso.\nInformações: `{quantidade_texto}x {valor_fantasma}`",  # noqa: F403
-                    ephemeral=True,
-                )
-                await SincronizarMensagens(inter, self.produtoID)
-                await NotificarUserEstoque(inter, self.produtoID, self.campoID)
-
+                    await SincronizarMensagens(inter, self.produtoID)
+                    await NotificarUserEstoque(inter, self.produtoID, self.campoID)
+    
         class AdicionarEstoqueModal(disnake.ui.Modal):
             def __init__(self, produtoID: str, campoID: str):
                 self.produtoID = produtoID
@@ -1843,32 +1849,33 @@ class Campo:
                 super().__init__(title="Adicionar Estoque", components=components)
 
             async def callback(self, inter: disnake.ModalInteraction):
-                await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Adicionando estoque..."))
-
-                estoque_texto = (inter.text_values.get("estoque") or "").strip()
-                estoque_itens = [item.strip() for item in estoque_texto.split("\n") if item.strip()]
-
-                if not estoque_itens:
-                    await inter.edit_original_message(content="", embed=None, components=_error_components(inter, "Nenhum item válido detectado no estoque."))
-                    return
-
-                db = ObterDatabase()
-                if self.produtoID not in db or self.campoID not in db[self.produtoID].get("campos", {}):
-                    await inter.edit_original_message(content="", embed=None, components=_error_components(inter, "Campo não encontrado."))
-                    return
-
-                db[self.produtoID]["campos"][self.campoID].setdefault("estoque", [])
-                db[self.produtoID]["campos"][self.campoID]["estoque"].extend(estoque_itens)
-                db[self.produtoID]["campos"][self.campoID].setdefault("estoqueinfo", {"last": None, "alertas": []})
-                db[self.produtoID]["campos"][self.campoID]["estoqueinfo"]["last"] = int(datetime.now().timestamp())
-
-                _save_json(_DB_PRODUTOS, db)
-
-                await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarCampo(inter, self.produtoID, self.campoID))
-                await inter.followup.send(f"{positivo} Estoque adicionado com sucesso.", ephemeral=True)  # noqa: F403
-                await SincronizarMensagens(inter, self.produtoID)
-                await NotificarUserEstoque(inter, self.produtoID, self.campoID)
-
+                with audit_context(inter=inter, source="panel.vendas", extra={"modal": "AdicionarEstoqueModal"}):
+                    await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Adicionando estoque..."))
+    
+                    estoque_texto = (inter.text_values.get("estoque") or "").strip()
+                    estoque_itens = [item.strip() for item in estoque_texto.split("\n") if item.strip()]
+    
+                    if not estoque_itens:
+                        await inter.edit_original_message(content="", embed=None, components=_error_components(inter, "Nenhum item válido detectado no estoque."))
+                        return
+    
+                    db = ObterDatabase()
+                    if self.produtoID not in db or self.campoID not in db[self.produtoID].get("campos", {}):
+                        await inter.edit_original_message(content="", embed=None, components=_error_components(inter, "Campo não encontrado."))
+                        return
+    
+                    db[self.produtoID]["campos"][self.campoID].setdefault("estoque", [])
+                    db[self.produtoID]["campos"][self.campoID]["estoque"].extend(estoque_itens)
+                    db[self.produtoID]["campos"][self.campoID].setdefault("estoqueinfo", {"last": None, "alertas": []})
+                    db[self.produtoID]["campos"][self.campoID]["estoqueinfo"]["last"] = int(datetime.now().timestamp())
+    
+                    _save_json(_DB_PRODUTOS, db)
+    
+                    await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarCampo(inter, self.produtoID, self.campoID))
+                    await inter.followup.send(f"{positivo} Estoque adicionado com sucesso.", ephemeral=True)  # noqa: F403
+                    await SincronizarMensagens(inter, self.produtoID)
+                    await NotificarUserEstoque(inter, self.produtoID, self.campoID)
+    
         @staticmethod
         async def AdicionarEstoqueArquivo(inter: disnake.MessageInteraction, produtoID: str, campoID: str):
             db = ObterDatabase()
@@ -1991,28 +1998,29 @@ class Cupom:
             super().__init__(title="Criar Cupom", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            nome_cupom = (inter.text_values.get("code") or "").strip()
-            porcentagem_texto = (inter.text_values.get("porcentagem") or "").strip()
-
-            if not nome_cupom or not _COUPON_RE.fullmatch(nome_cupom):
-                return await inter.response.send_message(
-                    f"{negativo} Código inválido. Use apenas letras, números, _ e - (até 50).",  # noqa: F403
-                    ephemeral=True,
-                )
-
-            try:
-                porcentagem = float(porcentagem_texto.replace(",", "."))
-                if porcentagem <= 0 or porcentagem > 100:
-                    raise ValueError
-            except Exception:
-                return await inter.response.send_message(
-                    f"{negativo} Insira um valor numérico válido entre 0 e 100.",  # noqa: F403
-                    ephemeral=True,
-                )
-
-            Cupom.Criar(nome_cupom, porcentagem, self.produtoID)
-            await inter.response.edit_message(content="", embed=None, components=ObterPainelCupom(inter, self.produtoID, nome_cupom))
-
+            with audit_context(inter=inter, source="panel.vendas", extra={"modal": "CriarModal"}):
+                nome_cupom = (inter.text_values.get("code") or "").strip()
+                porcentagem_texto = (inter.text_values.get("porcentagem") or "").strip()
+    
+                if not nome_cupom or not _COUPON_RE.fullmatch(nome_cupom):
+                    return await inter.response.send_message(
+                        f"{negativo} Código inválido. Use apenas letras, números, _ e - (até 50).",  # noqa: F403
+                        ephemeral=True,
+                    )
+    
+                try:
+                    porcentagem = float(porcentagem_texto.replace(",", "."))
+                    if porcentagem <= 0 or porcentagem > 100:
+                        raise ValueError
+                except Exception:
+                    return await inter.response.send_message(
+                        f"{negativo} Insira um valor numérico válido entre 0 e 100.",  # noqa: F403
+                        ephemeral=True,
+                    )
+    
+                Cupom.Criar(nome_cupom, porcentagem, self.produtoID)
+                await inter.response.edit_message(content="", embed=None, components=ObterPainelCupom(inter, self.produtoID, nome_cupom))
+    
     class EditarModal(disnake.ui.Modal):
         def __init__(self, produtoID: str, nome: str):
             self.produtoID = produtoID
@@ -2040,28 +2048,29 @@ class Cupom:
             super().__init__(title="Editar Cupom", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            nome_cupom = (inter.text_values.get("code") or "").strip()
-            porcentagem_texto = (inter.text_values.get("porcentagem") or "").strip()
-
-            if not nome_cupom or not _COUPON_RE.fullmatch(nome_cupom):
-                return await inter.response.send_message(
-                    f"{negativo} Código inválido. Use apenas letras, números, _ e - (até 50).",  # noqa: F403
-                    ephemeral=True,
-                )
-
-            try:
-                porcentagem = float(porcentagem_texto.replace(",", "."))
-                if porcentagem <= 0 or porcentagem > 100:
-                    raise ValueError
-            except Exception:
-                return await inter.response.send_message(
-                    f"{negativo} Insira um valor numérico válido entre 0 e 100.",  # noqa: F403
-                    ephemeral=True,
-                )
-
-            Cupom.Editar(self.nome, nome_cupom, porcentagem, self.produtoID)
-            await inter.response.edit_message(content="", embed=None, components=ObterPainelCupom(inter, self.produtoID, nome_cupom))
-
+            with audit_context(inter=inter, source="panel.vendas", extra={"modal": "EditarModal"}):
+                nome_cupom = (inter.text_values.get("code") or "").strip()
+                porcentagem_texto = (inter.text_values.get("porcentagem") or "").strip()
+    
+                if not nome_cupom or not _COUPON_RE.fullmatch(nome_cupom):
+                    return await inter.response.send_message(
+                        f"{negativo} Código inválido. Use apenas letras, números, _ e - (até 50).",  # noqa: F403
+                        ephemeral=True,
+                    )
+    
+                try:
+                    porcentagem = float(porcentagem_texto.replace(",", "."))
+                    if porcentagem <= 0 or porcentagem > 100:
+                        raise ValueError
+                except Exception:
+                    return await inter.response.send_message(
+                        f"{negativo} Insira um valor numérico válido entre 0 e 100.",  # noqa: F403
+                        ephemeral=True,
+                    )
+    
+                Cupom.Editar(self.nome, nome_cupom, porcentagem, self.produtoID)
+                await inter.response.edit_message(content="", embed=None, components=ObterPainelCupom(inter, self.produtoID, nome_cupom))
+    
     class AvancadosModal(disnake.ui.Modal):
         def __init__(self, produtoID: str, nome: str):
             self.produtoID = produtoID
@@ -2092,38 +2101,39 @@ class Cupom:
             super().__init__(title="Editar Avançados", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            value_raw = (inter.text_values.get("value") or "").strip()
-            uses_raw = (inter.text_values.get("uses") or "").strip()
-
-            valormin: Any = ""
-            usemax: Any = ""
-            try:
-                if value_raw:
-                    valormin = float(value_raw.replace(",", "."))
-                    if valormin < 0:
-                        raise ValueError
-                if uses_raw:
-                    usemax = int(uses_raw)
-                    if usemax < 0:
-                        raise ValueError
-            except Exception:
-                return await inter.response.send_message(f"{negativo} Forneça números válidos.", ephemeral=True)  # noqa: F403
-
-            db = ObterDatabase()
-            if self.produtoID not in db or self.nome not in db[self.produtoID].get("cupons", {}):
-                return await inter.response.send_message(f"{negativo} Cupom não encontrado.", ephemeral=True)  # noqa: F403
-
-            cupom_atual = db[self.produtoID]["cupons"][self.nome]
-            db[self.produtoID]["cupons"][self.nome] = {
-                "nome": cupom_atual.get("nome", self.nome),
-                "porcentagem": cupom_atual.get("porcentagem", 0),
-                "usage": {"minvalue": valormin, "maxuses": usemax},
-                "estatistics": cupom_atual.get("estatistics", {"uses": 0, "economizado": 0}),
-            }
-            _save_json(_DB_PRODUTOS, db)
-
-            await inter.response.edit_message(content="", embed=None, components=ObterPainelCupom(inter, self.produtoID, self.nome))
-
+            with audit_context(inter=inter, source="panel.vendas", extra={"modal": "AvancadosModal"}):
+                value_raw = (inter.text_values.get("value") or "").strip()
+                uses_raw = (inter.text_values.get("uses") or "").strip()
+    
+                valormin: Any = ""
+                usemax: Any = ""
+                try:
+                    if value_raw:
+                        valormin = float(value_raw.replace(",", "."))
+                        if valormin < 0:
+                            raise ValueError
+                    if uses_raw:
+                        usemax = int(uses_raw)
+                        if usemax < 0:
+                            raise ValueError
+                except Exception:
+                    return await inter.response.send_message(f"{negativo} Forneça números válidos.", ephemeral=True)  # noqa: F403
+    
+                db = ObterDatabase()
+                if self.produtoID not in db or self.nome not in db[self.produtoID].get("cupons", {}):
+                    return await inter.response.send_message(f"{negativo} Cupom não encontrado.", ephemeral=True)  # noqa: F403
+    
+                cupom_atual = db[self.produtoID]["cupons"][self.nome]
+                db[self.produtoID]["cupons"][self.nome] = {
+                    "nome": cupom_atual.get("nome", self.nome),
+                    "porcentagem": cupom_atual.get("porcentagem", 0),
+                    "usage": {"minvalue": valormin, "maxuses": usemax},
+                    "estatistics": cupom_atual.get("estatistics", {"uses": 0, "economizado": 0}),
+                }
+                _save_json(_DB_PRODUTOS, db)
+    
+                await inter.response.edit_message(content="", embed=None, components=ObterPainelCupom(inter, self.produtoID, self.nome))
+    
     @staticmethod
     def Criar(nome: str, porcentagem: float, produtoID: str) -> None:
         db = ObterDatabase()
@@ -2610,502 +2620,504 @@ class VendasCommand(commands.Cog):
     @commands.Cog.listener("on_button_click")
     async def VendasButtonListener(self, inter: disnake.MessageInteraction):
         cid = inter.component.custom_id
-
-        if _is_vendas_custom_id(cid):
-            ok, reason = verificar_acesso_sistema(inter.user.id, "vendas")
-            if not ok:
-                await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
-                return
-        scope = _vendas_scope_for_custom_id(cid)
-        if scope:
-            ok, reason = avaliar_permissao(inter.user.id, scope)
-            if not ok:
-                await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
-                return
-        if cid == "GerenciarPainelVendas":
-            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Carregando painel..."))
-            await inter.edit_original_message(content="", embed=None, components=ObterPainelPrincipal(inter))
-
-        elif cid == "DefinirInstrucoesVendas":
-            await inter.response.send_modal(AlterarInstrucoesModal())
-
-        elif cid == "GerenciarMarcaVendas":
-            await inter.response.send_modal(AlterarMarcaModal())
-
-        elif cid == "CriarProdutoVendas":
-            await inter.response.send_modal(Produto.CriarProdutoModal())
-
-        elif cid == "GerenciarProdutosVendas":
-            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Carregando produtos..."))
-            await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarProdutos(inter))
-
-        elif cid.startswith("EditarProduto_"):
-            produtoID = cid.replace("EditarProduto_", "")
-            await inter.response.send_modal(Produto.EditarProdutoModal(produtoID))
-
-        elif cid.startswith("GerenciarProduto_"):
-            produtoID = cid.replace("GerenciarProduto_", "")
-            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Abrindo produto..."))
-            await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarProduto(inter, produtoID))
-
-        elif cid.startswith("ApagarProduto_"):
-            produtoID = cid.replace("ApagarProduto_", "")
-            await inter.response.edit_message(
-                content="",
-                embed=None,
-                components=_confirm_components(
-                    inter,
-                    "Excluir produto",
-                    "Esta ação é permanente e removerá o produto do sistema.",
-                    confirm_custom_id=f"ConfirmarApagarProduto_{produtoID}",
-                    cancel_custom_id=f"GerenciarProduto_{produtoID}",
-                    confirm_emoji=apagar,  # noqa: F403
-                    cancel_emoji=voltar,  # noqa: F403
-                ),
-            )
-
-        elif cid.startswith("ConfirmarApagarProduto_"):
-            produtoID = cid.replace("ConfirmarApagarProduto_", "")
-            produto = ObterProduto(produtoID)
-            before_snapshot = _audit_produto_snapshot(produto)
-            produto_nome = str(produto.get("nome", "Produto")) if isinstance(produto, dict) else "Produto"
-            Produto.Apagar(produtoID)
-            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Atualizando lista..."))
-            await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarProdutos(inter))
-            await SincronizarMensagens(inter, produtoID)
-            await log_audit_event(
-                inter=inter,
-                action="produto.remover",
-                category="produtos",
-                label="Remover produto",
-                target={"type": "produto", "id": produtoID, "name": produto_nome},
-                before=before_snapshot,
-                extra={"produto_id": produtoID},
-            )
-
-        elif cid.startswith("GerenciarCupons_"):
-            produtoID = cid.replace("GerenciarCupons_", "")
-            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Carregando cupons..."))
-            await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarCupons(inter, produtoID))
-
-        elif cid.startswith("AdicionarCupom_"):
-            produtoID = cid.replace("AdicionarCupom_", "")
-            await inter.response.send_modal(Cupom.CriarModal(produtoID))
-
-        elif cid.startswith("EditarCupom_"):
-            payload = cid.replace("EditarCupom_", "")
-            produtoID, nome = payload.split(":", 1)
-            await inter.response.send_modal(Cupom.EditarModal(produtoID=produtoID, nome=nome))
-
-        elif cid.startswith("Avancados_"):
-            payload = cid.replace("Avancados_", "")
-            produtoID, nome = payload.split(":", 1)
-            await inter.response.send_modal(Cupom.AvancadosModal(produtoID, nome))
-
-        elif cid.startswith("ApagarCupom_"):
-            payload = cid.replace("ApagarCupom_", "")
-            produtoID, nome = payload.split(":", 1)
-            await inter.response.edit_message(
-                content="",
-                embed=None,
-                components=_confirm_components(
-                    inter,
-                    "Excluir cupom",
-                    f"O cupom `{nome}` será removido.",
-                    confirm_custom_id=f"ConfirmarApagarCupom_{produtoID}:{nome}",
-                    cancel_custom_id=f"VoltarCupom_{produtoID}:{nome}",
-                    confirm_emoji=apagar,  # noqa: F403
-                    cancel_emoji=voltar,  # noqa: F403
-                ),
-            )
-
-        elif cid.startswith("ConfirmarApagarCupom_"):
-            payload = cid.replace("ConfirmarApagarCupom_", "")
-            produtoID, nome = payload.split(":", 1)
-            Cupom.Apagar(produtoID, nome)
-            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Atualizando cupons..."))
-            await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarCupons(inter, produtoID))
-
-        elif cid.startswith("VoltarCupom_"):
-            payload = cid.replace("VoltarCupom_", "")
-            produtoID, nome = payload.split(":", 1)
-            await inter.response.edit_message(content="", embed=None, components=ObterPainelCupom(inter, produtoID, nome))
-
-        elif cid.startswith("GerenciarCampos_"):
-            produtoID = cid.replace("GerenciarCampos_", "")
-            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Carregando campos..."))
-            await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarCampos(inter, produtoID))
-
-        elif cid.startswith("CriarCampo_"):
-            produtoID = cid.replace("CriarCampo_", "")
-            await inter.response.send_modal(Campo.Criar(produtoID))
-
-        elif cid.startswith("GerenciarCampo_"):
-            _, produtoID, campoID = cid.split("_", 2)
-            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Abrindo campo..."))
-            await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarCampo(inter, produtoID, campoID))
-
-        elif cid.startswith("EditarCampo_"):
-            _, produtoID, campoID = cid.split("_", 2)
-            await inter.response.send_modal(Campo.Editar(produtoID=produtoID, campoID=campoID))
-
-        elif cid.startswith("ApagarCampo_"):
-            _, produtoID, campoID = cid.split("_", 2)
-            await inter.response.edit_message(
-                content="",
-                embed=None,
-                components=_confirm_components(
-                    inter,
-                    "Excluir campo",
-                    "Esta ação é permanente e removerá o campo do produto.",
-                    confirm_custom_id=f"ConfirmarApagarCampo_{produtoID}_{campoID}",
-                    cancel_custom_id=f"GerenciarCampo_{produtoID}_{campoID}",
-                    confirm_emoji=apagar,  # noqa: F403
-                    cancel_emoji=voltar,  # noqa: F403
-                ),
-            )
-
-        elif cid.startswith("ConfirmarApagarCampo_"):
-            _, produtoID, campoID = cid.split("_", 2)
-            await Campo.Apagar(inter, produtoID, campoID)
-            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Atualizando campos..."))
-            await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarCampos(inter, produtoID))
-
-        elif cid.startswith("GerenciarCondicoes_"):
-            _, produtoID, campoID = cid.split("_", 2)
-            await inter.response.send_modal(Campo.Condicoes(produtoID=produtoID, campoID=campoID))
-
-        elif cid.startswith("GerenciarCargos_"):
-            _, produtoID, campoID = cid.split("_", 2)
-            produto = ObterProduto(produtoID)
-            if not produto:
-                return await inter.response.edit_message(content="", embed=None, components=_error_components(inter, "Produto não encontrado."))
-
-            add_select, rem_select = Campo.Cargos.ObterRoleSelects(inter, produtoID, campoID)
-            accent = _product_colour(produto, _brand_accent(inter))
-            text = (
-                f"**Gerenciar Cargos**\n"
-                f"-# Produto: **{produto.get('nome','Produto')}**\n"
-                f"-# Campo: **{(ObterCampo(produtoID, campoID) or {}).get('nome','Campo')}**\n\n"
-                f"{users} Selecione cargos para adicionar/remover automaticamente após a compra."  # noqa: F403
-            )
-
-            await inter.response.edit_message(
-                content="",
-                embed=None,
-                components=[
-                    ui.Container(
-                        _section_with_optional_thumb(text, inter),
-                        ui.Separator(),
-                        ui.TextDisplay("-# Cargos para **ADICIONAR**"),
-                        ui.ActionRow(add_select),
-                        ui.TextDisplay("-# Cargos para **REMOVER**"),
-                        ui.ActionRow(rem_select),
-                        ui.Separator(),
-                        ui.ActionRow(
-                            ui.Button(
-                                style=disnake.ButtonStyle.secondary,
-                                label="Voltar",
-                                emoji=voltar,  # noqa: F403
-                                custom_id=f"GerenciarCampo_{produtoID}_{campoID}",
-                            )
-                        ),
-                    )
-                ],
-            )
-
-        elif cid.startswith("GerenciarEstoque_"):
-            _, produtoID, campoID = cid.split("_", 2)
-            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Carregando estoque..."))
-            await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarEstoque(inter, produtoID, campoID))
-
-        elif cid.startswith("LimparEstoque_"):
-            _, produtoID, campoID = cid.split("_", 2)
-            await inter.response.edit_message(
-                content="",
-                embed=None,
-                components=_confirm_components(
-                    inter,
-                    "Limpar estoque",
-                    "Todos os itens do estoque serão removidos.",
-                    confirm_custom_id=f"ConfirmarLimparEstoque_{produtoID}_{campoID}",
-                    cancel_custom_id=f"GerenciarCampo_{produtoID}_{campoID}",
-                    confirm_emoji=apagar,  # noqa: F403
-                    cancel_emoji=voltar,  # noqa: F403
-                ),
-            )
-
-        elif cid.startswith("ConfirmarLimparEstoque_"):
-            _, produtoID, campoID = cid.split("_", 2)
-            Campo.Estoque.ApagarEstoque(produtoID, campoID)
-            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Atualizando..."))
-            await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarCampo(inter, produtoID, campoID))
-            await SincronizarMensagens(inter, produtoID)
-
-        elif cid.startswith("AdicionarEstoqueFantasma_"):
-            _, produtoID, campoID = cid.split("_", 2)
-            await inter.response.send_modal(Campo.Estoque.AdicionarEstoqueFantasmaModal(produtoID, campoID))
-
-        elif cid.startswith("AdicionarEstoque_"):
-            _, produtoID, campoID = cid.split("_", 2)
-            await inter.response.send_modal(Campo.Estoque.AdicionarEstoqueModal(produtoID, campoID))
-
-        elif cid.startswith("VerEstoque_"):
-            _, produtoID, campoID = cid.split("_", 2)
-            campo = ObterCampo(produtoID, campoID)
-            if not campo or len(campo.get("estoque", [])) <= 0:
-                return await inter.response.send_message(f"{negativo} Não há estoque no item.", ephemeral=True, delete_after=3)  # noqa: F403
-
-            path = Campo.Estoque.ObterEstoque(produtoID, campoID)
-            if not path:
-                return await inter.response.send_message(f"{negativo} Falha ao gerar o arquivo de estoque.", ephemeral=True)  # noqa: F403
-
-            await inter.response.send_message(files=[disnake.File(fp=path)], ephemeral=True)
-            try:
-                os.remove(path)
-            except Exception:
-                pass
-
-        elif cid.startswith("PegarItemEstoque_"):
-            _, produtoID, campoID = cid.split("_", 2)
-            campo = ObterCampo(produtoID, campoID)
-            if not campo or len(campo.get("estoque", [])) <= 0:
-                return await inter.response.send_message(f"{negativo} Não há estoque no item.", ephemeral=True, delete_after=3)  # noqa: F403
-
-            item = Campo.Estoque.ObterItemEstoque(produtoID, campoID)
-            if not item:
-                return await inter.response.send_message(f"{negativo} Não foi possível obter um item do estoque.", ephemeral=True)  # noqa: F403
-
-            await inter.response.send_message(
-                components=_info_components(inter, f"{positivo} **Seu item está pronto:**\n```{item}```", accent=disnake.Colour(0x57F287)),  # noqa: F403
-                ephemeral=True,
-            )
-            await SincronizarMensagens(inter, produtoID)
-
-        elif cid.startswith("EnviarArquivoEstoque_"):
-            _, produtoID, campoID = cid.split("_", 2)
-            await Campo.Estoque.AdicionarEstoqueArquivo(inter, produtoID, campoID)
-
-        elif cid.startswith("ColocarVenda_"):
-            produtoID = cid.replace("ColocarVenda_", "")
-            select = ui.ChannelSelect(
-                placeholder="Selecione o canal onde o produto será enviado",
-                custom_id=f"EnviarProduto_{produtoID}",
-                channel_types=[disnake.ChannelType.text],
-                max_values=1,
-                min_values=1,
-            )
-            await inter.response.send_message(
-                components=[
-                    ui.Container(
-                        _section_with_optional_thumb(
-                            "**Publicar produto**\n-# Selecione o canal de destino.",
-                            inter,
-                        ),
-                        ui.Separator(),
-                        ui.ActionRow(select),
-                    )
-                ],
-                ephemeral=True,
-            )
-
-        elif cid.startswith("SincronizarProduto_"):
-            produtoID = cid.replace("SincronizarProduto_", "")
-            await inter.response.send_message(components=_loading_components(inter, "Sincronizando mensagens..."), ephemeral=True)
-            await SincronizarMensagens(inter, produtoID)
-            await inter.edit_original_message(content="", embed=None, components=_success_components(inter, "Mensagens sincronizadas com sucesso."))
-
-        elif cid.startswith("AtivarDesativarEntregaAuto_"):
-            produtoID = cid.replace("AtivarDesativarEntregaAuto_", "")
-            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Atualizando..."))
-            db = ObterDatabase()
-            produto = db.get(produtoID)
-            if not isinstance(produto, dict):
-                return await inter.edit_original_message(content="", embed=None, components=_error_components(inter, "Produto não encontrado."))
-
-            produto["entrega"] = not bool(produto.get("entrega", False))
-            db[produtoID] = produto
-            _save_json(_DB_PRODUTOS, db)
-
-            await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarProduto(inter, produtoID))
-            await SincronizarMensagens(inter, produtoID)
-
-        elif cid == "GerenciarPersonalizarLoja":
-            await inter.response.edit_message(
-                content="",
-                embed=None,
-                components=_info_components(
-                    inter,
-                    f"{wand} **Personalizar Loja**\n-# Em breve. Esta área está reservada para customizações avançadas da loja.",  # noqa: F403
-                ),
-            )
-
-        elif cid.startswith("LojaDetalhe_"):
-            _, produtoID, campoID = cid.split("_", 2)
-            await inter.response.edit_message(
-                content="",
-                embed=None,
-                components=_build_loja_item_panel(inter, produtoID, campoID),
-            )
-
-        elif cid.startswith("LojaComprar_"):
-            _, produtoID, campoID = cid.split("_", 2)
-            campo = ObterCampo(produtoID, campoID)
-            estoque = campo.get("estoque", []) if campo and isinstance(campo.get("estoque", []), list) else []
-            if not campo or len(estoque) == 0:
+        with audit_context(inter=inter, source="panel.vendas", extra={"custom_id": cid}):
+    
+            if _is_vendas_custom_id(cid):
+                ok, reason = verificar_acesso_sistema(inter.user.id, "vendas")
+                if not ok:
+                    await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
+                    return
+            scope = _vendas_scope_for_custom_id(cid)
+            if scope:
+                ok, reason = avaliar_permissao(inter.user.id, scope)
+                if not ok:
+                    await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
+                    return
+            if cid == "GerenciarPainelVendas":
+                await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Carregando painel..."))
+                await inter.edit_original_message(content="", embed=None, components=ObterPainelPrincipal(inter))
+    
+            elif cid == "DefinirInstrucoesVendas":
+                await inter.response.send_modal(AlterarInstrucoesModal())
+    
+            elif cid == "GerenciarMarcaVendas":
+                await inter.response.send_modal(AlterarMarcaModal())
+    
+            elif cid == "CriarProdutoVendas":
+                await inter.response.send_modal(Produto.CriarProdutoModal())
+    
+            elif cid == "GerenciarProdutosVendas":
+                await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Carregando produtos..."))
+                await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarProdutos(inter))
+    
+            elif cid.startswith("EditarProduto_"):
+                produtoID = cid.replace("EditarProduto_", "")
+                await inter.response.send_modal(Produto.EditarProdutoModal(produtoID))
+    
+            elif cid.startswith("GerenciarProduto_"):
+                produtoID = cid.replace("GerenciarProduto_", "")
+                await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Abrindo produto..."))
+                await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarProduto(inter, produtoID))
+    
+            elif cid.startswith("ApagarProduto_"):
+                produtoID = cid.replace("ApagarProduto_", "")
+                await inter.response.edit_message(
+                    content="",
+                    embed=None,
+                    components=_confirm_components(
+                        inter,
+                        "Excluir produto",
+                        "Esta ação é permanente e removerá o produto do sistema.",
+                        confirm_custom_id=f"ConfirmarApagarProduto_{produtoID}",
+                        cancel_custom_id=f"GerenciarProduto_{produtoID}",
+                        confirm_emoji=apagar,  # noqa: F403
+                        cancel_emoji=voltar,  # noqa: F403
+                    ),
+                )
+    
+            elif cid.startswith("ConfirmarApagarProduto_"):
+                produtoID = cid.replace("ConfirmarApagarProduto_", "")
+                produto = ObterProduto(produtoID)
+                before_snapshot = _audit_produto_snapshot(produto)
+                produto_nome = str(produto.get("nome", "Produto")) if isinstance(produto, dict) else "Produto"
+                Produto.Apagar(produtoID)
+                await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Atualizando lista..."))
+                await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarProdutos(inter))
+                await SincronizarMensagens(inter, produtoID)
+                await log_audit_event(
+                    inter=inter,
+                    action="produto.remover",
+                    category="produtos",
+                    label="Remover produto",
+                    target={"type": "produto", "id": produtoID, "name": produto_nome},
+                    before=before_snapshot,
+                    extra={"produto_id": produtoID},
+                )
+    
+            elif cid.startswith("GerenciarCupons_"):
+                produtoID = cid.replace("GerenciarCupons_", "")
+                await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Carregando cupons..."))
+                await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarCupons(inter, produtoID))
+    
+            elif cid.startswith("AdicionarCupom_"):
+                produtoID = cid.replace("AdicionarCupom_", "")
+                await inter.response.send_modal(Cupom.CriarModal(produtoID))
+    
+            elif cid.startswith("EditarCupom_"):
+                payload = cid.replace("EditarCupom_", "")
+                produtoID, nome = payload.split(":", 1)
+                await inter.response.send_modal(Cupom.EditarModal(produtoID=produtoID, nome=nome))
+    
+            elif cid.startswith("Avancados_"):
+                payload = cid.replace("Avancados_", "")
+                produtoID, nome = payload.split(":", 1)
+                await inter.response.send_modal(Cupom.AvancadosModal(produtoID, nome))
+    
+            elif cid.startswith("ApagarCupom_"):
+                payload = cid.replace("ApagarCupom_", "")
+                produtoID, nome = payload.split(":", 1)
+                await inter.response.edit_message(
+                    content="",
+                    embed=None,
+                    components=_confirm_components(
+                        inter,
+                        "Excluir cupom",
+                        f"O cupom `{nome}` será removido.",
+                        confirm_custom_id=f"ConfirmarApagarCupom_{produtoID}:{nome}",
+                        cancel_custom_id=f"VoltarCupom_{produtoID}:{nome}",
+                        confirm_emoji=apagar,  # noqa: F403
+                        cancel_emoji=voltar,  # noqa: F403
+                    ),
+                )
+    
+            elif cid.startswith("ConfirmarApagarCupom_"):
+                payload = cid.replace("ConfirmarApagarCupom_", "")
+                produtoID, nome = payload.split(":", 1)
+                Cupom.Apagar(produtoID, nome)
+                await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Atualizando cupons..."))
+                await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarCupons(inter, produtoID))
+    
+            elif cid.startswith("VoltarCupom_"):
+                payload = cid.replace("VoltarCupom_", "")
+                produtoID, nome = payload.split(":", 1)
+                await inter.response.edit_message(content="", embed=None, components=ObterPainelCupom(inter, produtoID, nome))
+    
+            elif cid.startswith("GerenciarCampos_"):
+                produtoID = cid.replace("GerenciarCampos_", "")
+                await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Carregando campos..."))
+                await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarCampos(inter, produtoID))
+    
+            elif cid.startswith("CriarCampo_"):
+                produtoID = cid.replace("CriarCampo_", "")
+                await inter.response.send_modal(Campo.Criar(produtoID))
+    
+            elif cid.startswith("GerenciarCampo_"):
+                _, produtoID, campoID = cid.split("_", 2)
+                await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Abrindo campo..."))
+                await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarCampo(inter, produtoID, campoID))
+    
+            elif cid.startswith("EditarCampo_"):
+                _, produtoID, campoID = cid.split("_", 2)
+                await inter.response.send_modal(Campo.Editar(produtoID=produtoID, campoID=campoID))
+    
+            elif cid.startswith("ApagarCampo_"):
+                _, produtoID, campoID = cid.split("_", 2)
+                await inter.response.edit_message(
+                    content="",
+                    embed=None,
+                    components=_confirm_components(
+                        inter,
+                        "Excluir campo",
+                        "Esta ação é permanente e removerá o campo do produto.",
+                        confirm_custom_id=f"ConfirmarApagarCampo_{produtoID}_{campoID}",
+                        cancel_custom_id=f"GerenciarCampo_{produtoID}_{campoID}",
+                        confirm_emoji=apagar,  # noqa: F403
+                        cancel_emoji=voltar,  # noqa: F403
+                    ),
+                )
+    
+            elif cid.startswith("ConfirmarApagarCampo_"):
+                _, produtoID, campoID = cid.split("_", 2)
+                await Campo.Apagar(inter, produtoID, campoID)
+                await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Atualizando campos..."))
+                await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarCampos(inter, produtoID))
+    
+            elif cid.startswith("GerenciarCondicoes_"):
+                _, produtoID, campoID = cid.split("_", 2)
+                await inter.response.send_modal(Campo.Condicoes(produtoID=produtoID, campoID=campoID))
+    
+            elif cid.startswith("GerenciarCargos_"):
+                _, produtoID, campoID = cid.split("_", 2)
+                produto = ObterProduto(produtoID)
+                if not produto:
+                    return await inter.response.edit_message(content="", embed=None, components=_error_components(inter, "Produto não encontrado."))
+    
+                add_select, rem_select = Campo.Cargos.ObterRoleSelects(inter, produtoID, campoID)
+                accent = _product_colour(produto, _brand_accent(inter))
+                text = (
+                    f"**Gerenciar Cargos**\n"
+                    f"-# Produto: **{produto.get('nome','Produto')}**\n"
+                    f"-# Campo: **{(ObterCampo(produtoID, campoID) or {}).get('nome','Campo')}**\n\n"
+                    f"{users} Selecione cargos para adicionar/remover automaticamente após a compra."  # noqa: F403
+                )
+    
+                await inter.response.edit_message(
+                    content="",
+                    embed=None,
+                    components=[
+                        ui.Container(
+                            _section_with_optional_thumb(text, inter),
+                            ui.Separator(),
+                            ui.TextDisplay("-# Cargos para **ADICIONAR**"),
+                            ui.ActionRow(add_select),
+                            ui.TextDisplay("-# Cargos para **REMOVER**"),
+                            ui.ActionRow(rem_select),
+                            ui.Separator(),
+                            ui.ActionRow(
+                                ui.Button(
+                                    style=disnake.ButtonStyle.secondary,
+                                    label="Voltar",
+                                    emoji=voltar,  # noqa: F403
+                                    custom_id=f"GerenciarCampo_{produtoID}_{campoID}",
+                                )
+                            ),
+                        )
+                    ],
+                )
+    
+            elif cid.startswith("GerenciarEstoque_"):
+                _, produtoID, campoID = cid.split("_", 2)
+                await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Carregando estoque..."))
+                await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarEstoque(inter, produtoID, campoID))
+    
+            elif cid.startswith("LimparEstoque_"):
+                _, produtoID, campoID = cid.split("_", 2)
+                await inter.response.edit_message(
+                    content="",
+                    embed=None,
+                    components=_confirm_components(
+                        inter,
+                        "Limpar estoque",
+                        "Todos os itens do estoque serão removidos.",
+                        confirm_custom_id=f"ConfirmarLimparEstoque_{produtoID}_{campoID}",
+                        cancel_custom_id=f"GerenciarCampo_{produtoID}_{campoID}",
+                        confirm_emoji=apagar,  # noqa: F403
+                        cancel_emoji=voltar,  # noqa: F403
+                    ),
+                )
+    
+            elif cid.startswith("ConfirmarLimparEstoque_"):
+                _, produtoID, campoID = cid.split("_", 2)
+                Campo.Estoque.ApagarEstoque(produtoID, campoID)
+                await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Atualizando..."))
+                await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarCampo(inter, produtoID, campoID))
+                await SincronizarMensagens(inter, produtoID)
+    
+            elif cid.startswith("AdicionarEstoqueFantasma_"):
+                _, produtoID, campoID = cid.split("_", 2)
+                await inter.response.send_modal(Campo.Estoque.AdicionarEstoqueFantasmaModal(produtoID, campoID))
+    
+            elif cid.startswith("AdicionarEstoque_"):
+                _, produtoID, campoID = cid.split("_", 2)
+                await inter.response.send_modal(Campo.Estoque.AdicionarEstoqueModal(produtoID, campoID))
+    
+            elif cid.startswith("VerEstoque_"):
+                _, produtoID, campoID = cid.split("_", 2)
+                campo = ObterCampo(produtoID, campoID)
+                if not campo or len(campo.get("estoque", [])) <= 0:
+                    return await inter.response.send_message(f"{negativo} Não há estoque no item.", ephemeral=True, delete_after=3)  # noqa: F403
+    
+                path = Campo.Estoque.ObterEstoque(produtoID, campoID)
+                if not path:
+                    return await inter.response.send_message(f"{negativo} Falha ao gerar o arquivo de estoque.", ephemeral=True)  # noqa: F403
+    
+                await inter.response.send_message(files=[disnake.File(fp=path)], ephemeral=True)
+                try:
+                    os.remove(path)
+                except Exception:
+                    pass
+    
+            elif cid.startswith("PegarItemEstoque_"):
+                _, produtoID, campoID = cid.split("_", 2)
+                campo = ObterCampo(produtoID, campoID)
+                if not campo or len(campo.get("estoque", [])) <= 0:
+                    return await inter.response.send_message(f"{negativo} Não há estoque no item.", ephemeral=True, delete_after=3)  # noqa: F403
+    
+                item = Campo.Estoque.ObterItemEstoque(produtoID, campoID)
+                if not item:
+                    return await inter.response.send_message(f"{negativo} Não foi possível obter um item do estoque.", ephemeral=True)  # noqa: F403
+    
+                await inter.response.send_message(
+                    components=_info_components(inter, f"{positivo} **Seu item está pronto:**\n```{item}```", accent=disnake.Colour(0x57F287)),  # noqa: F403
+                    ephemeral=True,
+                )
+                await SincronizarMensagens(inter, produtoID)
+    
+            elif cid.startswith("EnviarArquivoEstoque_"):
+                _, produtoID, campoID = cid.split("_", 2)
+                await Campo.Estoque.AdicionarEstoqueArquivo(inter, produtoID, campoID)
+    
+            elif cid.startswith("ColocarVenda_"):
+                produtoID = cid.replace("ColocarVenda_", "")
+                select = ui.ChannelSelect(
+                    placeholder="Selecione o canal onde o produto será enviado",
+                    custom_id=f"EnviarProduto_{produtoID}",
+                    channel_types=[disnake.ChannelType.text],
+                    max_values=1,
+                    min_values=1,
+                )
+                await inter.response.send_message(
+                    components=[
+                        ui.Container(
+                            _section_with_optional_thumb(
+                                "**Publicar produto**\n-# Selecione o canal de destino.",
+                                inter,
+                            ),
+                            ui.Separator(),
+                            ui.ActionRow(select),
+                        )
+                    ],
+                    ephemeral=True,
+                )
+    
+            elif cid.startswith("SincronizarProduto_"):
+                produtoID = cid.replace("SincronizarProduto_", "")
+                await inter.response.send_message(components=_loading_components(inter, "Sincronizando mensagens..."), ephemeral=True)
+                await SincronizarMensagens(inter, produtoID)
+                await inter.edit_original_message(content="", embed=None, components=_success_components(inter, "Mensagens sincronizadas com sucesso."))
+    
+            elif cid.startswith("AtivarDesativarEntregaAuto_"):
+                produtoID = cid.replace("AtivarDesativarEntregaAuto_", "")
+                await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Atualizando..."))
+                db = ObterDatabase()
+                produto = db.get(produtoID)
+                if not isinstance(produto, dict):
+                    return await inter.edit_original_message(content="", embed=None, components=_error_components(inter, "Produto não encontrado."))
+    
+                produto["entrega"] = not bool(produto.get("entrega", False))
+                db[produtoID] = produto
+                _save_json(_DB_PRODUTOS, db)
+    
+                await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarProduto(inter, produtoID))
+                await SincronizarMensagens(inter, produtoID)
+    
+            elif cid == "GerenciarPersonalizarLoja":
+                await inter.response.edit_message(
+                    content="",
+                    embed=None,
+                    components=_info_components(
+                        inter,
+                        f"{wand} **Personalizar Loja**\n-# Em breve. Esta área está reservada para customizações avançadas da loja.",  # noqa: F403
+                    ),
+                )
+    
+            elif cid.startswith("LojaDetalhe_"):
+                _, produtoID, campoID = cid.split("_", 2)
                 await inter.response.edit_message(
                     content="",
                     embed=None,
                     components=_build_loja_item_panel(inter, produtoID, campoID),
                 )
-                return
-            from Commands.Admin.Plugins.Carrinho import Carrinho as CarrinhoFlow
-            await CarrinhoFlow.CriarCarrinho(inter, produtoID, campoID)
-
-        elif cid.startswith("LojaConfirmarCompra_"):
-            _, produtoID, campoID = cid.split("_", 2)
-            campo = ObterCampo(produtoID, campoID)
-            estoque = campo.get("estoque", []) if campo and isinstance(campo.get("estoque", []), list) else []
-            if not campo or len(estoque) == 0:
-                return await inter.response.send_message(
-                    f"{negativo} Sem estoque disponivel no momento.", ephemeral=True  # noqa: F403
+    
+            elif cid.startswith("LojaComprar_"):
+                _, produtoID, campoID = cid.split("_", 2)
+                campo = ObterCampo(produtoID, campoID)
+                estoque = campo.get("estoque", []) if campo and isinstance(campo.get("estoque", []), list) else []
+                if not campo or len(estoque) == 0:
+                    await inter.response.edit_message(
+                        content="",
+                        embed=None,
+                        components=_build_loja_item_panel(inter, produtoID, campoID),
+                    )
+                    return
+                from Commands.Admin.Plugins.Carrinho import Carrinho as CarrinhoFlow
+                await CarrinhoFlow.CriarCarrinho(inter, produtoID, campoID)
+    
+            elif cid.startswith("LojaConfirmarCompra_"):
+                _, produtoID, campoID = cid.split("_", 2)
+                campo = ObterCampo(produtoID, campoID)
+                estoque = campo.get("estoque", []) if campo and isinstance(campo.get("estoque", []), list) else []
+                if not campo or len(estoque) == 0:
+                    return await inter.response.send_message(
+                        f"{negativo} Sem estoque disponivel no momento.", ephemeral=True  # noqa: F403
+                    )
+                from Commands.Admin.Plugins.Carrinho import Carrinho as CarrinhoFlow
+                await CarrinhoFlow.CriarCarrinho(inter, produtoID, campoID)
+    
+            elif cid.startswith("LojaInstrucoes_"):
+                produtoID = cid.replace("LojaInstrucoes_", "")
+                cfg = _get_vendas_config()
+                instr = (cfg.get("instrucoes") or "").strip()
+                if not instr:
+                    instr = f"{negativo} `Nenhuma instrução definida.`"  # noqa: F403
+                await inter.response.send_message(
+                    components=_info_components(inter, f"**Instruções**\n{instr}"),
+                    ephemeral=True,
                 )
-            from Commands.Admin.Plugins.Carrinho import Carrinho as CarrinhoFlow
-            await CarrinhoFlow.CriarCarrinho(inter, produtoID, campoID)
-
-        elif cid.startswith("LojaInstrucoes_"):
-            produtoID = cid.replace("LojaInstrucoes_", "")
-            cfg = _get_vendas_config()
-            instr = (cfg.get("instrucoes") or "").strip()
-            if not instr:
-                instr = f"{negativo} `Nenhuma instrução definida.`"  # noqa: F403
-            await inter.response.send_message(
-                components=_info_components(inter, f"**Instruções**\n{instr}"),
-                ephemeral=True,
-            )
-
-        elif cid == "LojaFechar":
-            await inter.response.edit_message(content="", embed=None, components=_success_components(inter, "Painel fechado."))
-
-        elif cid.startswith("LojaAlertar_"):
-            _, produtoID, campoID = cid.split("_", 2)
-            db = ObterDatabase()
-            produto = db.get(produtoID, {})
-            if not isinstance(produto, dict):
-                return await inter.response.send_message(f"{negativo} Produto não encontrado.", ephemeral=True)  # noqa: F403
-            campo = produto.get("campos", {}).get(campoID, {})
-            if not isinstance(campo, dict):
-                return await inter.response.send_message(f"{negativo} Item não encontrado.", ephemeral=True)  # noqa: F403
-
-            campo.setdefault("estoqueinfo", {"last": None, "alertas": []})
-            alertas = campo["estoqueinfo"].get("alertas", [])
-            if not isinstance(alertas, list):
-                alertas = []
-            alert_set = set()
-            for x in alertas:
-                try:
-                    alert_set.add(int(x))
-                except Exception:
-                    pass
-            if inter.user.id not in alert_set:
-                alertas.append(str(inter.user.id))
-            campo["estoqueinfo"]["alertas"] = alertas
-            produto["campos"][campoID] = campo
-            db[produtoID] = produto
-            _save_json(_DB_PRODUTOS, db)
-            await inter.response.send_message(
-                components=_success_components(inter, "Tudo certo! Você será notificado quando este item tiver reposição."),
-                ephemeral=True,
-            )
-
-    # -------------------------------------------------------------------------
-    # Dropdowns / Selects
-    # -------------------------------------------------------------------------
-
+    
+            elif cid == "LojaFechar":
+                await inter.response.edit_message(content="", embed=None, components=_success_components(inter, "Painel fechado."))
+    
+            elif cid.startswith("LojaAlertar_"):
+                _, produtoID, campoID = cid.split("_", 2)
+                db = ObterDatabase()
+                produto = db.get(produtoID, {})
+                if not isinstance(produto, dict):
+                    return await inter.response.send_message(f"{negativo} Produto não encontrado.", ephemeral=True)  # noqa: F403
+                campo = produto.get("campos", {}).get(campoID, {})
+                if not isinstance(campo, dict):
+                    return await inter.response.send_message(f"{negativo} Item não encontrado.", ephemeral=True)  # noqa: F403
+    
+                campo.setdefault("estoqueinfo", {"last": None, "alertas": []})
+                alertas = campo["estoqueinfo"].get("alertas", [])
+                if not isinstance(alertas, list):
+                    alertas = []
+                alert_set = set()
+                for x in alertas:
+                    try:
+                        alert_set.add(int(x))
+                    except Exception:
+                        pass
+                if inter.user.id not in alert_set:
+                    alertas.append(str(inter.user.id))
+                campo["estoqueinfo"]["alertas"] = alertas
+                produto["campos"][campoID] = campo
+                db[produtoID] = produto
+                _save_json(_DB_PRODUTOS, db)
+                await inter.response.send_message(
+                    components=_success_components(inter, "Tudo certo! Você será notificado quando este item tiver reposição."),
+                    ephemeral=True,
+                )
+    
+        # -------------------------------------------------------------------------
+        # Dropdowns / Selects
+        # -------------------------------------------------------------------------
+    
     @commands.Cog.listener("on_dropdown")
     async def VendasDropdownListener(self, inter: disnake.MessageInteraction):
         cid = inter.component.custom_id
-
-        if _is_vendas_custom_id(cid):
-            ok, reason = verificar_acesso_sistema(inter.user.id, "vendas")
-            if not ok:
-                await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
-                return
-        scope = _vendas_scope_for_custom_id(cid)
-        if scope:
-            ok, reason = avaliar_permissao(inter.user.id, scope)
-            if not ok:
-                await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
-                return
-        if cid == "SelecionarProdutoDropdownVendas":
-            value = inter.values[0]
-            if value == "__none__":
-                return await inter.response.send_message(f"{negativo} Nenhum produto para selecionar.", ephemeral=True)  # noqa: F403
-            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Carregando produto..."))
-            await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarProduto(inter, value))
-
-        elif cid == "SelecionarCampoDropdownVendas":
-            value = inter.values[0]
-            if value == "__none__":
-                return await inter.response.send_message(f"{negativo} Nenhum campo para selecionar.", ephemeral=True)  # noqa: F403
-            produtoID, campoID = value.split(":", 1)
-            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Carregando campo..."))
-            await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarCampo(inter, produtoID, campoID))
-
-        elif cid == "SelecionarCupomDropdownVendas":
-            value = inter.values[0]
-            if value == "__none__":
-                return await inter.response.send_message(f"{negativo} Nenhum cupom para selecionar.", ephemeral=True)  # noqa: F403
-            produtoID, cupomID = value.split(":", 1)
-            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Carregando cupom..."))
-            await inter.edit_original_message(content="", embed=None, components=ObterPainelCupom(inter, produtoID, cupomID))
-
-        elif cid.startswith("EnviarProduto_"):
-            produtoID = cid.replace("EnviarProduto_", "")
-            channel_id = int(inter.values[0])
-            channel = inter.guild.get_channel(channel_id)
-            if not channel:
-                return await inter.response.send_message(f"{negativo} Canal inválido.", ephemeral=True)  # noqa: F403
-
-            components = ObterPainelLojaProduto(inter, produtoID)
-            msg = await channel.send(content="", components=components)
-
-            db = ObterDatabase()
-            if produtoID in db:
-                ids = {str(msg.channel.id): str(msg.id)}
-                db[produtoID].setdefault("ids", [])
-                db[produtoID]["ids"].append(ids)
-                _save_json(_DB_PRODUTOS, db)
-
-            await inter.response.edit_message(
-                content="",
-                embed=None,
-                components=_success_components(inter, f"Mensagem enviada com sucesso: {msg.jump_url}"),
-            )
-
-        elif cid.startswith("GerenciarCargos_"):
-            # RoleSelect values are role ids as strings
-            _, tipo, produtoID, campoID = cid.split("_", 3)
-
-            if tipo == "Adicionar":
-                cargosAdd = [int(role_id) for role_id in inter.values] if inter.values else []
-                Campo.Cargos.atualizarDB(produtoID, campoID, cargosAdd=cargosAdd)
-            elif tipo == "Remover":
-                cargosRem = [int(role_id) for role_id in inter.values] if inter.values else []
-                Campo.Cargos.atualizarDB(produtoID, campoID, cargosRem=cargosRem)
-
-            await inter.response.edit_message(content="", embed=None, components=ObterPainelGerenciarCampo(inter, produtoID, campoID))
-            await SincronizarMensagens(inter, produtoID)
-
-        elif cid.startswith("LojaSelecionarCampo_"):
-            produtoID = cid.replace("LojaSelecionarCampo_", "")
-            value = inter.values[0]
-            if value == "__none__":
-                return await inter.response.send_message(f"{negativo} Nenhum item disponível.", ephemeral=True)  # noqa: F403
-
-            produtoID2, campoID = value.split(":", 1)
-            components = _build_loja_item_panel(inter, produtoID2, campoID)
-            await inter.response.send_message(components=components, ephemeral=True)
-
+        with audit_context(inter=inter, source="panel.vendas", extra={"custom_id": cid}):
+    
+            if _is_vendas_custom_id(cid):
+                ok, reason = verificar_acesso_sistema(inter.user.id, "vendas")
+                if not ok:
+                    await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
+                    return
+            scope = _vendas_scope_for_custom_id(cid)
+            if scope:
+                ok, reason = avaliar_permissao(inter.user.id, scope)
+                if not ok:
+                    await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
+                    return
+            if cid == "SelecionarProdutoDropdownVendas":
+                value = inter.values[0]
+                if value == "__none__":
+                    return await inter.response.send_message(f"{negativo} Nenhum produto para selecionar.", ephemeral=True)  # noqa: F403
+                await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Carregando produto..."))
+                await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarProduto(inter, value))
+    
+            elif cid == "SelecionarCampoDropdownVendas":
+                value = inter.values[0]
+                if value == "__none__":
+                    return await inter.response.send_message(f"{negativo} Nenhum campo para selecionar.", ephemeral=True)  # noqa: F403
+                produtoID, campoID = value.split(":", 1)
+                await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Carregando campo..."))
+                await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarCampo(inter, produtoID, campoID))
+    
+            elif cid == "SelecionarCupomDropdownVendas":
+                value = inter.values[0]
+                if value == "__none__":
+                    return await inter.response.send_message(f"{negativo} Nenhum cupom para selecionar.", ephemeral=True)  # noqa: F403
+                produtoID, cupomID = value.split(":", 1)
+                await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Carregando cupom..."))
+                await inter.edit_original_message(content="", embed=None, components=ObterPainelCupom(inter, produtoID, cupomID))
+    
+            elif cid.startswith("EnviarProduto_"):
+                produtoID = cid.replace("EnviarProduto_", "")
+                channel_id = int(inter.values[0])
+                channel = inter.guild.get_channel(channel_id)
+                if not channel:
+                    return await inter.response.send_message(f"{negativo} Canal inválido.", ephemeral=True)  # noqa: F403
+    
+                components = ObterPainelLojaProduto(inter, produtoID)
+                msg = await channel.send(content="", components=components)
+    
+                db = ObterDatabase()
+                if produtoID in db:
+                    ids = {str(msg.channel.id): str(msg.id)}
+                    db[produtoID].setdefault("ids", [])
+                    db[produtoID]["ids"].append(ids)
+                    _save_json(_DB_PRODUTOS, db)
+    
+                await inter.response.edit_message(
+                    content="",
+                    embed=None,
+                    components=_success_components(inter, f"Mensagem enviada com sucesso: {msg.jump_url}"),
+                )
+    
+            elif cid.startswith("GerenciarCargos_"):
+                # RoleSelect values are role ids as strings
+                _, tipo, produtoID, campoID = cid.split("_", 3)
+    
+                if tipo == "Adicionar":
+                    cargosAdd = [int(role_id) for role_id in inter.values] if inter.values else []
+                    Campo.Cargos.atualizarDB(produtoID, campoID, cargosAdd=cargosAdd)
+                elif tipo == "Remover":
+                    cargosRem = [int(role_id) for role_id in inter.values] if inter.values else []
+                    Campo.Cargos.atualizarDB(produtoID, campoID, cargosRem=cargosRem)
+    
+                await inter.response.edit_message(content="", embed=None, components=ObterPainelGerenciarCampo(inter, produtoID, campoID))
+                await SincronizarMensagens(inter, produtoID)
+    
+            elif cid.startswith("LojaSelecionarCampo_"):
+                produtoID = cid.replace("LojaSelecionarCampo_", "")
+                value = inter.values[0]
+                if value == "__none__":
+                    return await inter.response.send_message(f"{negativo} Nenhum item disponível.", ephemeral=True)  # noqa: F403
+    
+                produtoID2, campoID = value.split(":", 1)
+                components = _build_loja_item_panel(inter, produtoID2, campoID)
+                await inter.response.send_message(components=components, ephemeral=True)
+    
 def setup(bot: commands.Bot):
     bot.add_cog(VendasCommand(bot))

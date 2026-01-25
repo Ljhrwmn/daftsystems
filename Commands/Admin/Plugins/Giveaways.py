@@ -1098,22 +1098,23 @@ class DraftMessageModal(disnake.ui.Modal):
         super().__init__(title="Editar mensagem do sorteio", components=components)
 
     async def callback(self, inter: disnake.ModalInteraction):
-        drafts = _load_drafts()
-        draft = drafts.get(self.draft_id)
-        if not isinstance(draft, dict):
-            return await inter.response.send_message(f"{negativo} Rascunho nao encontrado.", ephemeral=True)  # noqa: F403
-
-        title = (inter.text_values.get("title") or "").strip()
-        prize = (inter.text_values.get("prize") or "").strip()
-        draft["title"] = title or "Giveaway"
-        draft["description"] = (inter.text_values.get("description") or "").strip()
-        draft["prize"] = prize or "Premio"
-        drafts[self.draft_id] = draft
-        _save_drafts(drafts)
-
-        await inter.response.edit_message(components=ObterPainelRascunho(inter, self.draft_id))
-
-
+        with audit_context(inter=inter, source="panel.giveaways", extra={"modal": "DraftMessageModal"}):
+            drafts = _load_drafts()
+            draft = drafts.get(self.draft_id)
+            if not isinstance(draft, dict):
+                return await inter.response.send_message(f"{negativo} Rascunho nao encontrado.", ephemeral=True)  # noqa: F403
+    
+            title = (inter.text_values.get("title") or "").strip()
+            prize = (inter.text_values.get("prize") or "").strip()
+            draft["title"] = title or "Giveaway"
+            draft["description"] = (inter.text_values.get("description") or "").strip()
+            draft["prize"] = prize or "Premio"
+            drafts[self.draft_id] = draft
+            _save_drafts(drafts)
+    
+            await inter.response.edit_message(components=ObterPainelRascunho(inter, self.draft_id))
+    
+    
 class DraftRulesModal(disnake.ui.Modal):
     def __init__(self, draft_id: str):
         self.draft_id = draft_id
@@ -1132,16 +1133,17 @@ class DraftRulesModal(disnake.ui.Modal):
         super().__init__(title="Editar regras do sorteio", components=components)
 
     async def callback(self, inter: disnake.ModalInteraction):
-        drafts = _load_drafts()
-        draft = drafts.get(self.draft_id)
-        if not isinstance(draft, dict):
-            return await inter.response.send_message(f"{negativo} Rascunho nao encontrado.", ephemeral=True)  # noqa: F403
-        draft["rules"] = (inter.text_values.get("rules") or "").strip()
-        drafts[self.draft_id] = draft
-        _save_drafts(drafts)
-        await inter.response.edit_message(components=ObterPainelRascunho(inter, self.draft_id))
-
-
+        with audit_context(inter=inter, source="panel.giveaways", extra={"modal": "DraftRulesModal"}):
+            drafts = _load_drafts()
+            draft = drafts.get(self.draft_id)
+            if not isinstance(draft, dict):
+                return await inter.response.send_message(f"{negativo} Rascunho nao encontrado.", ephemeral=True)  # noqa: F403
+            draft["rules"] = (inter.text_values.get("rules") or "").strip()
+            drafts[self.draft_id] = draft
+            _save_drafts(drafts)
+            await inter.response.edit_message(components=ObterPainelRascunho(inter, self.draft_id))
+    
+    
 class DraftLimitsModal(disnake.ui.Modal):
     def __init__(self, draft_id: str):
         self.draft_id = draft_id
@@ -1175,26 +1177,27 @@ class DraftLimitsModal(disnake.ui.Modal):
         super().__init__(title="Editar limites", components=components)
 
     async def callback(self, inter: disnake.ModalInteraction):
-        drafts = _load_drafts()
-        draft = drafts.get(self.draft_id)
-        if not isinstance(draft, dict):
-            return await inter.response.send_message(f"{negativo} Rascunho nao encontrado.", ephemeral=True)  # noqa: F403
-
-        duration = (inter.text_values.get("duration") or "").strip()
-        winners = _safe_int(inter.text_values.get("winners"), draft.get("winners", 1), 1)
-        entries = _safe_int(inter.text_values.get("entries_per_user"), draft.get("entries_per_user", 1), 1)
-        max_entries = _safe_int(inter.text_values.get("max_entries"), draft.get("max_entries_per_user", entries), entries)
-
-        draft["duration"] = duration or "1h"
-        draft["winners"] = winners
-        draft["entries_per_user"] = entries
-        draft["max_entries_per_user"] = max_entries
-        drafts[self.draft_id] = draft
-        _save_drafts(drafts)
-
-        await inter.response.edit_message(components=ObterPainelRascunho(inter, self.draft_id))
-
-
+        with audit_context(inter=inter, source="panel.giveaways", extra={"modal": "DraftLimitsModal"}):
+            drafts = _load_drafts()
+            draft = drafts.get(self.draft_id)
+            if not isinstance(draft, dict):
+                return await inter.response.send_message(f"{negativo} Rascunho nao encontrado.", ephemeral=True)  # noqa: F403
+    
+            duration = (inter.text_values.get("duration") or "").strip()
+            winners = _safe_int(inter.text_values.get("winners"), draft.get("winners", 1), 1)
+            entries = _safe_int(inter.text_values.get("entries_per_user"), draft.get("entries_per_user", 1), 1)
+            max_entries = _safe_int(inter.text_values.get("max_entries"), draft.get("max_entries_per_user", entries), entries)
+    
+            draft["duration"] = duration or "1h"
+            draft["winners"] = winners
+            draft["entries_per_user"] = entries
+            draft["max_entries_per_user"] = max_entries
+            drafts[self.draft_id] = draft
+            _save_drafts(drafts)
+    
+            await inter.response.edit_message(components=ObterPainelRascunho(inter, self.draft_id))
+    
+    
 class DraftTemplateModal(disnake.ui.Modal):
     def __init__(self, draft_id: str):
         self.draft_id = draft_id
@@ -1213,17 +1216,18 @@ class DraftTemplateModal(disnake.ui.Modal):
         super().__init__(title="Editar template do sorteio", components=components)
 
     async def callback(self, inter: disnake.ModalInteraction):
-        drafts = _load_drafts()
-        draft = drafts.get(self.draft_id)
-        if not isinstance(draft, dict):
-            return await inter.response.send_message(f"{negativo} Rascunho nao encontrado.", ephemeral=True)  # noqa: F403
-        template = (inter.text_values.get("template") or "").strip()
-        draft["message_template"] = template
-        drafts[self.draft_id] = draft
-        _save_drafts(drafts)
-        await inter.response.edit_message(components=ObterPainelRascunho(inter, self.draft_id))
-
-
+        with audit_context(inter=inter, source="panel.giveaways", extra={"modal": "DraftTemplateModal"}):
+            drafts = _load_drafts()
+            draft = drafts.get(self.draft_id)
+            if not isinstance(draft, dict):
+                return await inter.response.send_message(f"{negativo} Rascunho nao encontrado.", ephemeral=True)  # noqa: F403
+            template = (inter.text_values.get("template") or "").strip()
+            draft["message_template"] = template
+            drafts[self.draft_id] = draft
+            _save_drafts(drafts)
+            await inter.response.edit_message(components=ObterPainelRascunho(inter, self.draft_id))
+    
+    
 class BonusRoleModal(disnake.ui.Modal):
     def __init__(self, draft_id: str, role_id: str):
         self.draft_id = draft_id
@@ -1243,21 +1247,22 @@ class BonusRoleModal(disnake.ui.Modal):
         super().__init__(title="Bonus por cargo", components=components)
 
     async def callback(self, inter: disnake.ModalInteraction):
-        drafts = _load_drafts()
-        draft = drafts.get(self.draft_id)
-        if not isinstance(draft, dict):
-            return await inter.response.send_message(f"{negativo} Rascunho nao encontrado.", ephemeral=True)  # noqa: F403
-        bonus = _safe_int(inter.text_values.get("bonus"), 1, 1)
-        bonus_roles = draft.get("bonus_roles", {})
-        if not isinstance(bonus_roles, dict):
-            bonus_roles = {}
-        bonus_roles[str(self.role_id)] = bonus
-        draft["bonus_roles"] = bonus_roles
-        drafts[self.draft_id] = draft
-        _save_drafts(drafts)
-        await inter.response.edit_message(components=ObterPainelRascunho(inter, self.draft_id))
-
-
+        with audit_context(inter=inter, source="panel.giveaways", extra={"modal": "BonusRoleModal"}):
+            drafts = _load_drafts()
+            draft = drafts.get(self.draft_id)
+            if not isinstance(draft, dict):
+                return await inter.response.send_message(f"{negativo} Rascunho nao encontrado.", ephemeral=True)  # noqa: F403
+            bonus = _safe_int(inter.text_values.get("bonus"), 1, 1)
+            bonus_roles = draft.get("bonus_roles", {})
+            if not isinstance(bonus_roles, dict):
+                bonus_roles = {}
+            bonus_roles[str(self.role_id)] = bonus
+            draft["bonus_roles"] = bonus_roles
+            drafts[self.draft_id] = draft
+            _save_drafts(drafts)
+            await inter.response.edit_message(components=ObterPainelRascunho(inter, self.draft_id))
+    
+    
 class ConfigMessageModal(disnake.ui.Modal):
     def __init__(self):
         defaults = _get_config().get("defaults", {})
@@ -1288,16 +1293,17 @@ class ConfigMessageModal(disnake.ui.Modal):
         super().__init__(title="Mensagem padrao", components=components)
 
     async def callback(self, inter: disnake.ModalInteraction):
-        cfg = _get_config()
-        defaults = cfg.get("defaults", {})
-        defaults["title"] = (inter.text_values.get("title") or "").strip() or "Giveaway"
-        defaults["description"] = (inter.text_values.get("description") or "").strip()
-        defaults["prize"] = (inter.text_values.get("prize") or "").strip() or "Premio"
-        cfg["defaults"] = defaults
-        _save_config(cfg)
-        await inter.response.edit_message(components=ObterPainelConfig(inter))
-
-
+        with audit_context(inter=inter, source="panel.giveaways", extra={"modal": "ConfigMessageModal"}):
+            cfg = _get_config()
+            defaults = cfg.get("defaults", {})
+            defaults["title"] = (inter.text_values.get("title") or "").strip() or "Giveaway"
+            defaults["description"] = (inter.text_values.get("description") or "").strip()
+            defaults["prize"] = (inter.text_values.get("prize") or "").strip() or "Premio"
+            cfg["defaults"] = defaults
+            _save_config(cfg)
+            await inter.response.edit_message(components=ObterPainelConfig(inter))
+    
+    
 class ConfigLimitsModal(disnake.ui.Modal):
     def __init__(self):
         defaults = _get_config().get("defaults", {})
@@ -1330,18 +1336,19 @@ class ConfigLimitsModal(disnake.ui.Modal):
         super().__init__(title="Limites padroes", components=components)
 
     async def callback(self, inter: disnake.ModalInteraction):
-        cfg = _get_config()
-        defaults = cfg.get("defaults", {})
-        defaults["duration"] = (inter.text_values.get("duration") or "").strip() or "1h"
-        defaults["winners"] = _safe_int(inter.text_values.get("winners"), defaults.get("winners", 1), 1)
-        entries = _safe_int(inter.text_values.get("entries_per_user"), defaults.get("entries_per_user", 1), 1)
-        defaults["entries_per_user"] = entries
-        defaults["max_entries_per_user"] = _safe_int(inter.text_values.get("max_entries"), defaults.get("max_entries_per_user", entries), entries)
-        cfg["defaults"] = defaults
-        _save_config(cfg)
-        await inter.response.edit_message(components=ObterPainelConfig(inter))
-
-
+        with audit_context(inter=inter, source="panel.giveaways", extra={"modal": "ConfigLimitsModal"}):
+            cfg = _get_config()
+            defaults = cfg.get("defaults", {})
+            defaults["duration"] = (inter.text_values.get("duration") or "").strip() or "1h"
+            defaults["winners"] = _safe_int(inter.text_values.get("winners"), defaults.get("winners", 1), 1)
+            entries = _safe_int(inter.text_values.get("entries_per_user"), defaults.get("entries_per_user", 1), 1)
+            defaults["entries_per_user"] = entries
+            defaults["max_entries_per_user"] = _safe_int(inter.text_values.get("max_entries"), defaults.get("max_entries_per_user", entries), entries)
+            cfg["defaults"] = defaults
+            _save_config(cfg)
+            await inter.response.edit_message(components=ObterPainelConfig(inter))
+    
+    
 class ConfigTemplateModal(disnake.ui.Modal):
     def __init__(self):
         defaults = _get_config().get("defaults", {})
@@ -1359,15 +1366,16 @@ class ConfigTemplateModal(disnake.ui.Modal):
         super().__init__(title="Template padrao", components=components)
 
     async def callback(self, inter: disnake.ModalInteraction):
-        cfg = _get_config()
-        defaults = cfg.get("defaults", {})
-        template = (inter.text_values.get("template") or "").strip()
-        defaults["message_template"] = template
-        cfg["defaults"] = defaults
-        _save_config(cfg)
-        await inter.response.edit_message(components=ObterPainelConfig(inter))
-
-
+        with audit_context(inter=inter, source="panel.giveaways", extra={"modal": "ConfigTemplateModal"}):
+            cfg = _get_config()
+            defaults = cfg.get("defaults", {})
+            template = (inter.text_values.get("template") or "").strip()
+            defaults["message_template"] = template
+            cfg["defaults"] = defaults
+            _save_config(cfg)
+            await inter.response.edit_message(components=ObterPainelConfig(inter))
+    
+    
 # =============================================================================
 # Cog / Giveaways Logic
 # =============================================================================
@@ -1926,258 +1934,277 @@ class GiveawaysCommand(commands.Cog):
             )
             return await inter.response.send_message(components=_info_components(inter, body), ephemeral=True)
 
-        scope = _giveaways_scope(cid)
-        if scope and not verificar_permissao(inter.user.id, scope):
-            return await inter.response.send_message(f"{negativo} Faltam permissoes.", ephemeral=True)  # noqa: F403
-
-        if cid == "GerenciarPainelGiveaways" or cid == "GW_MAIN":
-            await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Carregando painel..."))
-            return await inter.edit_original_message(content="", embed=None, components=ObterPainelPrincipal(inter))
-
-        if cid == "GW_MAIN_CREATE":
-            cfg = _get_config()
-            defaults = cfg.get("defaults", {})
-            draft_id = _generate_id(10)
-            drafts = _load_drafts()
-            drafts[draft_id] = {
-                "id": draft_id,
-                "created_by": inter.user.id,
-                "title": defaults.get("title", "Giveaway"),
-                "description": defaults.get("description", ""),
-                "prize": defaults.get("prize", "Premio"),
-                "rules": defaults.get("rules", ""),
-                "duration": defaults.get("duration", "1h"),
-                "winners": defaults.get("winners", 1),
-                "entries_per_user": defaults.get("entries_per_user", 1),
-                "max_entries_per_user": defaults.get("max_entries_per_user", defaults.get("entries_per_user", 1)),
-                "channel_id": defaults.get("channel_id", ""),
-                "message_template": defaults.get("message_template", ""),
-                "reserve_stock": defaults.get("reserve_stock", True),
-                "bonus_roles": dict(defaults.get("bonus_roles", {}) or {}),
-                "product_id": "",
-                "campo_id": "",
-                "created_at": _now_ts(),
-                "update_message": defaults.get("update_message", True),
-            }
-            _save_drafts(drafts)
-            await inter.response.edit_message(components=_loading_components(inter, "Criando rascunho..."))
-            return await inter.edit_original_message(components=ObterPainelRascunho(inter, draft_id))
-
-        if cid == "GW_MAIN_LIST":
-            await inter.response.edit_message(components=_loading_components(inter, "Carregando lista..."))
-            return await inter.edit_original_message(components=ObterPainelLista(inter))
-
-        if cid == "GW_MAIN_DRAFTS":
-            await inter.response.edit_message(components=_loading_components(inter, "Carregando rascunhos..."))
-            return await inter.edit_original_message(components=ObterPainelListaRascunhos(inter))
-
-        if cid == "GW_MAIN_CONFIG":
-            await inter.response.edit_message(components=_loading_components(inter, "Carregando configuracoes..."))
-            return await inter.edit_original_message(components=ObterPainelConfig(inter))
-
-        if cid.startswith("GW_DRAFT_BACK_"):
-            draft_id = cid.replace("GW_DRAFT_BACK_", "")
-            await inter.response.edit_message(components=_loading_components(inter, "Voltando..."))
-            return await inter.edit_original_message(components=ObterPainelRascunho(inter, draft_id))
-
-        if cid.startswith("GW_DRAFT_MSG_"):
-            draft_id = cid.replace("GW_DRAFT_MSG_", "")
-            return await inter.response.send_modal(DraftMessageModal(draft_id))
-
-        if cid.startswith("GW_DRAFT_RULES_"):
-            draft_id = cid.replace("GW_DRAFT_RULES_", "")
-            return await inter.response.send_modal(DraftRulesModal(draft_id))
-
-        if cid.startswith("GW_DRAFT_LIMITS_"):
-            draft_id = cid.replace("GW_DRAFT_LIMITS_", "")
-            return await inter.response.send_modal(DraftLimitsModal(draft_id))
-
-        if cid.startswith("GW_DRAFT_TEMPLATE_"):
-            draft_id = cid.replace("GW_DRAFT_TEMPLATE_", "")
-            return await inter.response.send_modal(DraftTemplateModal(draft_id))
-
-        if cid.startswith("GW_DRAFT_CHAN_"):
-            draft_id = cid.replace("GW_DRAFT_CHAN_", "")
-            drafts = _load_drafts()
-            draft = drafts.get(draft_id)
-            if not isinstance(draft, dict):
-                return await self._flash_error(inter, "Rascunho nao encontrado.", lambda: ObterPainelPrincipal(inter))
-            await inter.response.edit_message(components=ObterPainelSelecionarCanalDraft(inter, draft_id))
-            return
-
-        if cid.startswith("GW_DRAFT_PROD_"):
-            draft_id = cid.replace("GW_DRAFT_PROD_", "")
-            drafts = _load_drafts()
-            draft = drafts.get(draft_id)
-            if not isinstance(draft, dict):
-                return await self._flash_error(inter, "Rascunho nao encontrado.", lambda: ObterPainelPrincipal(inter))
-            await inter.response.edit_message(components=ObterPainelSelecionarProdutoDraft(inter, draft_id))
-            return
-
-        if cid.startswith("GW_DRAFT_CAMPO_"):
-            draft_id = cid.replace("GW_DRAFT_CAMPO_", "")
-            drafts = _load_drafts()
-            draft = drafts.get(draft_id)
-            if not isinstance(draft, dict):
-                return await self._flash_error(inter, "Rascunho nao encontrado.", lambda: ObterPainelPrincipal(inter))
-            produto_id = str(draft.get("product_id") or "")
-            if not produto_id:
-                return await self._flash_error(inter, "Defina um produto antes.", lambda: ObterPainelRascunho(inter, draft_id))
-            produto = _get_produto(produto_id)
-            if not isinstance(produto, dict):
-                return await self._flash_error(inter, "Produto nao encontrado.", lambda: ObterPainelRascunho(inter, draft_id))
-            campos = produto.get("campos", {}) if isinstance(produto.get("campos", {}), dict) else {}
-            if not isinstance(campos, dict) or not campos:
-                return await self._flash_error(inter, "Produto sem itens cadastrados.", lambda: ObterPainelRascunho(inter, draft_id))
-            await inter.response.edit_message(components=ObterPainelSelecionarCampoDraft(inter, draft_id))
-            return
-
-        if cid.startswith("GW_DRAFT_BONUS_CLEAR_"):
-            draft_id = cid.replace("GW_DRAFT_BONUS_CLEAR_", "")
-            drafts = _load_drafts()
-            draft = drafts.get(draft_id)
-            if not isinstance(draft, dict):
-                return await self._flash_error(inter, "Rascunho nao encontrado.", lambda: ObterPainelPrincipal(inter))
-            draft["bonus_roles"] = {}
-            drafts[draft_id] = draft
-            _save_drafts(drafts)
-            await inter.response.edit_message(components=ObterPainelRascunho(inter, draft_id))
-            return
-
-        if cid.startswith("GW_DRAFT_BONUS_"):
-            draft_id = cid.replace("GW_DRAFT_BONUS_", "")
-            drafts = _load_drafts()
-            draft = drafts.get(draft_id)
-            if not isinstance(draft, dict):
-                return await self._flash_error(inter, "Rascunho nao encontrado.", lambda: ObterPainelPrincipal(inter))
-            await inter.response.edit_message(components=ObterPainelBonusRolesDraft(inter, draft_id))
-            return
-
-        if cid.startswith("GW_DRAFT_RESERVE_"):
-            draft_id = cid.replace("GW_DRAFT_RESERVE_", "")
-            drafts = _load_drafts()
-            draft = drafts.get(draft_id)
-            if not isinstance(draft, dict):
-                return await self._flash_error(inter, "Rascunho nao encontrado.", lambda: ObterPainelPrincipal(inter))
-            draft["reserve_stock"] = not bool(draft.get("reserve_stock", True))
-            drafts[draft_id] = draft
-            _save_drafts(drafts)
-            return await inter.response.edit_message(components=ObterPainelRascunho(inter, draft_id))
-
-        if cid.startswith("GW_DRAFT_DELETE_") and not cid.startswith("GW_DRAFT_DELETE_CONFIRM_"):
-            draft_id = cid.replace("GW_DRAFT_DELETE_", "")
-            return await inter.response.edit_message(
-                components=_confirm_components(
-                    inter,
-                    "Excluir rascunho",
-                    "Esta acao remove o rascunho atual.",
-                    confirm_custom_id=f"GW_DRAFT_DELETE_CONFIRM_{draft_id}",
-                    cancel_custom_id=f"GW_DRAFT_BACK_{draft_id}",
-                    confirm_emoji=apagar,  # noqa: F403
-                    cancel_emoji=voltar,  # noqa: F403
-                )
-            )
-
-        if cid.startswith("GW_DRAFT_DELETE_CONFIRM_"):
-            draft_id = cid.replace("GW_DRAFT_DELETE_CONFIRM_", "")
-            drafts = _load_drafts()
-            if draft_id in drafts:
-                del drafts[draft_id]
+        with audit_context(inter=inter, source="panel.giveaways", extra={"custom_id": cid}):
+            scope = _giveaways_scope(cid)
+            if scope and not verificar_permissao(inter.user.id, scope):
+                return await inter.response.send_message(f"{negativo} Faltam permissoes.", ephemeral=True)  # noqa: F403
+    
+            if cid == "GerenciarPainelGiveaways" or cid == "GW_MAIN":
+                await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Carregando painel..."))
+                return await inter.edit_original_message(content="", embed=None, components=ObterPainelPrincipal(inter))
+    
+            if cid == "GW_MAIN_CREATE":
+                cfg = _get_config()
+                defaults = cfg.get("defaults", {})
+                draft_id = _generate_id(10)
+                drafts = _load_drafts()
+                drafts[draft_id] = {
+                    "id": draft_id,
+                    "created_by": inter.user.id,
+                    "title": defaults.get("title", "Giveaway"),
+                    "description": defaults.get("description", ""),
+                    "prize": defaults.get("prize", "Premio"),
+                    "rules": defaults.get("rules", ""),
+                    "duration": defaults.get("duration", "1h"),
+                    "winners": defaults.get("winners", 1),
+                    "entries_per_user": defaults.get("entries_per_user", 1),
+                    "max_entries_per_user": defaults.get("max_entries_per_user", defaults.get("entries_per_user", 1)),
+                    "channel_id": defaults.get("channel_id", ""),
+                    "message_template": defaults.get("message_template", ""),
+                    "reserve_stock": defaults.get("reserve_stock", True),
+                    "bonus_roles": dict(defaults.get("bonus_roles", {}) or {}),
+                    "product_id": "",
+                    "campo_id": "",
+                    "created_at": _now_ts(),
+                    "update_message": defaults.get("update_message", True),
+                }
                 _save_drafts(drafts)
-            await self._flash_success(inter, "Rascunho removido.", lambda: ObterPainelListaRascunhos(inter))
-            return
-
-        if cid.startswith("GW_DRAFT_START_"):
-            draft_id = cid.replace("GW_DRAFT_START_", "")
-            return await self._start_giveaway_from_draft(inter, draft_id)
-
-        if cid == "GW_CFG_MSG":
-            return await inter.response.send_modal(ConfigMessageModal())
-
-        if cid == "GW_CFG_LIMITS":
-            return await inter.response.send_modal(ConfigLimitsModal())
-
-        if cid == "GW_CFG_TEMPLATE":
-            return await inter.response.send_modal(ConfigTemplateModal())
-
-        if cid == "GW_CFG_CHANNEL":
-            return await inter.response.edit_message(components=ObterPainelSelecionarCanalConfig(inter))
-
-        if cid == "GW_CFG_RESERVE":
-            cfg = _get_config()
-            defaults = cfg.get("defaults", {})
-            defaults["reserve_stock"] = not bool(defaults.get("reserve_stock", True))
-            cfg["defaults"] = defaults
-            _save_config(cfg)
-            return await inter.response.edit_message(components=ObterPainelConfig(inter))
-
-        if cid.startswith("GW_EXPORT_"):
-            giveaway_id = cid.replace("GW_EXPORT_", "")
-            giveaways = _load_giveaways()
-            giveaway = giveaways.get(giveaway_id)
-            if not isinstance(giveaway, dict):
-                return await inter.response.send_message(f"{negativo} Sorteio nao encontrado.", ephemeral=True)  # noqa: F403
-            text = self._participants_text(giveaway_id, giveaway, inter.guild)
-            fp = io.BytesIO(text.encode("utf-8"))
-            file = disnake.File(fp=fp, filename=f"participantes_{giveaway_id}.txt")
-            return await inter.response.send_message(content="Arquivo gerado.", file=file, ephemeral=True)
-
-        if cid.startswith("GW_REFRESH_"):
-            giveaway_id = cid.replace("GW_REFRESH_", "")
-            giveaways = _load_giveaways()
-            giveaway = giveaways.get(giveaway_id)
-            if not isinstance(giveaway, dict):
-                return await inter.response.send_message(f"{negativo} Sorteio nao encontrado.", ephemeral=True)  # noqa: F403
-            await self._update_public_message(giveaway_id, giveaway)
-            return await inter.response.send_message(f"{positivo} Mensagem atualizada.", ephemeral=True)  # noqa: F403
-
+                await inter.response.edit_message(components=_loading_components(inter, "Criando rascunho..."))
+                return await inter.edit_original_message(components=ObterPainelRascunho(inter, draft_id))
+    
+            if cid == "GW_MAIN_LIST":
+                await inter.response.edit_message(components=_loading_components(inter, "Carregando lista..."))
+                return await inter.edit_original_message(components=ObterPainelLista(inter))
+    
+            if cid == "GW_MAIN_DRAFTS":
+                await inter.response.edit_message(components=_loading_components(inter, "Carregando rascunhos..."))
+                return await inter.edit_original_message(components=ObterPainelListaRascunhos(inter))
+    
+            if cid == "GW_MAIN_CONFIG":
+                await inter.response.edit_message(components=_loading_components(inter, "Carregando configuracoes..."))
+                return await inter.edit_original_message(components=ObterPainelConfig(inter))
+    
+            if cid.startswith("GW_DRAFT_BACK_"):
+                draft_id = cid.replace("GW_DRAFT_BACK_", "")
+                await inter.response.edit_message(components=_loading_components(inter, "Voltando..."))
+                return await inter.edit_original_message(components=ObterPainelRascunho(inter, draft_id))
+    
+            if cid.startswith("GW_DRAFT_MSG_"):
+                draft_id = cid.replace("GW_DRAFT_MSG_", "")
+                return await inter.response.send_modal(DraftMessageModal(draft_id))
+    
+            if cid.startswith("GW_DRAFT_RULES_"):
+                draft_id = cid.replace("GW_DRAFT_RULES_", "")
+                return await inter.response.send_modal(DraftRulesModal(draft_id))
+    
+            if cid.startswith("GW_DRAFT_LIMITS_"):
+                draft_id = cid.replace("GW_DRAFT_LIMITS_", "")
+                return await inter.response.send_modal(DraftLimitsModal(draft_id))
+    
+            if cid.startswith("GW_DRAFT_TEMPLATE_"):
+                draft_id = cid.replace("GW_DRAFT_TEMPLATE_", "")
+                return await inter.response.send_modal(DraftTemplateModal(draft_id))
+    
+            if cid.startswith("GW_DRAFT_CHAN_"):
+                draft_id = cid.replace("GW_DRAFT_CHAN_", "")
+                drafts = _load_drafts()
+                draft = drafts.get(draft_id)
+                if not isinstance(draft, dict):
+                    return await self._flash_error(inter, "Rascunho nao encontrado.", lambda: ObterPainelPrincipal(inter))
+                await inter.response.edit_message(components=ObterPainelSelecionarCanalDraft(inter, draft_id))
+                return
+    
+            if cid.startswith("GW_DRAFT_PROD_"):
+                draft_id = cid.replace("GW_DRAFT_PROD_", "")
+                drafts = _load_drafts()
+                draft = drafts.get(draft_id)
+                if not isinstance(draft, dict):
+                    return await self._flash_error(inter, "Rascunho nao encontrado.", lambda: ObterPainelPrincipal(inter))
+                await inter.response.edit_message(components=ObterPainelSelecionarProdutoDraft(inter, draft_id))
+                return
+    
+            if cid.startswith("GW_DRAFT_CAMPO_"):
+                draft_id = cid.replace("GW_DRAFT_CAMPO_", "")
+                drafts = _load_drafts()
+                draft = drafts.get(draft_id)
+                if not isinstance(draft, dict):
+                    return await self._flash_error(inter, "Rascunho nao encontrado.", lambda: ObterPainelPrincipal(inter))
+                produto_id = str(draft.get("product_id") or "")
+                if not produto_id:
+                    return await self._flash_error(inter, "Defina um produto antes.", lambda: ObterPainelRascunho(inter, draft_id))
+                produto = _get_produto(produto_id)
+                if not isinstance(produto, dict):
+                    return await self._flash_error(inter, "Produto nao encontrado.", lambda: ObterPainelRascunho(inter, draft_id))
+                campos = produto.get("campos", {}) if isinstance(produto.get("campos", {}), dict) else {}
+                if not isinstance(campos, dict) or not campos:
+                    return await self._flash_error(inter, "Produto sem itens cadastrados.", lambda: ObterPainelRascunho(inter, draft_id))
+                await inter.response.edit_message(components=ObterPainelSelecionarCampoDraft(inter, draft_id))
+                return
+    
+            if cid.startswith("GW_DRAFT_BONUS_CLEAR_"):
+                draft_id = cid.replace("GW_DRAFT_BONUS_CLEAR_", "")
+                drafts = _load_drafts()
+                draft = drafts.get(draft_id)
+                if not isinstance(draft, dict):
+                    return await self._flash_error(inter, "Rascunho nao encontrado.", lambda: ObterPainelPrincipal(inter))
+                draft["bonus_roles"] = {}
+                drafts[draft_id] = draft
+                _save_drafts(drafts)
+                await inter.response.edit_message(components=ObterPainelRascunho(inter, draft_id))
+                return
+    
+            if cid.startswith("GW_DRAFT_BONUS_"):
+                draft_id = cid.replace("GW_DRAFT_BONUS_", "")
+                drafts = _load_drafts()
+                draft = drafts.get(draft_id)
+                if not isinstance(draft, dict):
+                    return await self._flash_error(inter, "Rascunho nao encontrado.", lambda: ObterPainelPrincipal(inter))
+                await inter.response.edit_message(components=ObterPainelBonusRolesDraft(inter, draft_id))
+                return
+    
+            if cid.startswith("GW_DRAFT_RESERVE_"):
+                draft_id = cid.replace("GW_DRAFT_RESERVE_", "")
+                drafts = _load_drafts()
+                draft = drafts.get(draft_id)
+                if not isinstance(draft, dict):
+                    return await self._flash_error(inter, "Rascunho nao encontrado.", lambda: ObterPainelPrincipal(inter))
+                draft["reserve_stock"] = not bool(draft.get("reserve_stock", True))
+                drafts[draft_id] = draft
+                _save_drafts(drafts)
+                return await inter.response.edit_message(components=ObterPainelRascunho(inter, draft_id))
+    
+            if cid.startswith("GW_DRAFT_DELETE_") and not cid.startswith("GW_DRAFT_DELETE_CONFIRM_"):
+                draft_id = cid.replace("GW_DRAFT_DELETE_", "")
+                return await inter.response.edit_message(
+                    components=_confirm_components(
+                        inter,
+                        "Excluir rascunho",
+                        "Esta acao remove o rascunho atual.",
+                        confirm_custom_id=f"GW_DRAFT_DELETE_CONFIRM_{draft_id}",
+                        cancel_custom_id=f"GW_DRAFT_BACK_{draft_id}",
+                        confirm_emoji=apagar,  # noqa: F403
+                        cancel_emoji=voltar,  # noqa: F403
+                    )
+                )
+    
+            if cid.startswith("GW_DRAFT_DELETE_CONFIRM_"):
+                draft_id = cid.replace("GW_DRAFT_DELETE_CONFIRM_", "")
+                drafts = _load_drafts()
+                if draft_id in drafts:
+                    del drafts[draft_id]
+                    _save_drafts(drafts)
+                await self._flash_success(inter, "Rascunho removido.", lambda: ObterPainelListaRascunhos(inter))
+                return
+    
+            if cid.startswith("GW_DRAFT_START_"):
+                draft_id = cid.replace("GW_DRAFT_START_", "")
+                return await self._start_giveaway_from_draft(inter, draft_id)
+    
+            if cid == "GW_CFG_MSG":
+                return await inter.response.send_modal(ConfigMessageModal())
+    
+            if cid == "GW_CFG_LIMITS":
+                return await inter.response.send_modal(ConfigLimitsModal())
+    
+            if cid == "GW_CFG_TEMPLATE":
+                return await inter.response.send_modal(ConfigTemplateModal())
+    
+            if cid == "GW_CFG_CHANNEL":
+                return await inter.response.edit_message(components=ObterPainelSelecionarCanalConfig(inter))
+    
+            if cid == "GW_CFG_RESERVE":
+                cfg = _get_config()
+                defaults = cfg.get("defaults", {})
+                defaults["reserve_stock"] = not bool(defaults.get("reserve_stock", True))
+                cfg["defaults"] = defaults
+                _save_config(cfg)
+                return await inter.response.edit_message(components=ObterPainelConfig(inter))
+    
+            if cid.startswith("GW_EXPORT_"):
+                giveaway_id = cid.replace("GW_EXPORT_", "")
+                giveaways = _load_giveaways()
+                giveaway = giveaways.get(giveaway_id)
+                if not isinstance(giveaway, dict):
+                    return await inter.response.send_message(f"{negativo} Sorteio nao encontrado.", ephemeral=True)  # noqa: F403
+                text = self._participants_text(giveaway_id, giveaway, inter.guild)
+                fp = io.BytesIO(text.encode("utf-8"))
+                file = disnake.File(fp=fp, filename=f"participantes_{giveaway_id}.txt")
+                return await inter.response.send_message(content="Arquivo gerado.", file=file, ephemeral=True)
+    
+            if cid.startswith("GW_REFRESH_"):
+                giveaway_id = cid.replace("GW_REFRESH_", "")
+                giveaways = _load_giveaways()
+                giveaway = giveaways.get(giveaway_id)
+                if not isinstance(giveaway, dict):
+                    return await inter.response.send_message(f"{negativo} Sorteio nao encontrado.", ephemeral=True)  # noqa: F403
+                await self._update_public_message(giveaway_id, giveaway)
+                return await inter.response.send_message(f"{positivo} Mensagem atualizada.", ephemeral=True)  # noqa: F403
+    
         if cid.startswith("GW_END_"):
             giveaway_id = cid.replace("GW_END_", "")
             giveaways = _load_giveaways()
             if not isinstance(giveaways.get(giveaway_id), dict):
                 return await self._flash_error(inter, "Sorteio nao encontrado.", lambda: ObterPainelLista(inter))
+            before = giveaways.get(giveaway_id, {})
             await inter.response.edit_message(components=_loading_components(inter, "Encerrando sorteio..."))
             await self._finalize_giveaway(giveaway_id, reason="manual")
-            return await inter.edit_original_message(components=ObterPainelDetalhe(inter, giveaway_id))
-
-        if cid.startswith("GW_CANCEL_") and not cid.startswith("GW_CANCEL_CONFIRM_"):
-            giveaway_id = cid.replace("GW_CANCEL_", "")
-            return await inter.response.edit_message(
-                components=_confirm_components(
-                    inter,
-                    "Cancelar sorteio",
-                    "Esta acao cancela o sorteio e devolve estoque reservado.",
-                    confirm_custom_id=f"GW_CANCEL_CONFIRM_{giveaway_id}",
-                    cancel_custom_id=f"GW_MAIN_LIST",
-                    confirm_emoji=apagar,  # noqa: F403
-                    cancel_emoji=voltar,  # noqa: F403
-                )
-            )
-
-        if cid.startswith("GW_CANCEL_CONFIRM_"):
-            giveaway_id = cid.replace("GW_CANCEL_CONFIRM_", "")
-            giveaways = _load_giveaways()
-            giveaway = giveaways.get(giveaway_id)
-            if not isinstance(giveaway, dict):
-                return await self._flash_error(inter, "Sorteio nao encontrado.", lambda: ObterPainelLista(inter))
-            await inter.response.edit_message(components=_loading_components(inter, "Cancelando sorteio..."))
-            await self._cancel_giveaway(giveaway_id)
             after = _load_giveaways().get(giveaway_id, {})
             await log_audit_event(
                 inter=inter,
-                action="giveaway.cancelar",
+                action="giveaway.encerrar",
                 category="giveaways",
-                label="Cancelar giveaway",
-                target={"type": "giveaway", "id": giveaway_id, "name": giveaway.get("title")},
+                label="Encerrar giveaway",
+                target={"type": "giveaway", "id": giveaway_id, "name": before.get("title")},
                 before={
-                    "status": giveaway.get("status"),
-                    "channel_id": giveaway.get("channel_id"),
-                    "end_at": giveaway.get("end_at"),
+                    "status": before.get("status"),
+                    "end_at": before.get("end_at"),
                 },
-                after={"status": after.get("status"), "cancelled_at": after.get("cancelled_at")},
+                after={
+                    "status": after.get("status"),
+                    "ended_at": after.get("ended_at"),
+                    "winners": after.get("winners_list", []),
+                },
             )
             return await inter.edit_original_message(components=ObterPainelDetalhe(inter, giveaway_id))
-
+    
+            if cid.startswith("GW_CANCEL_") and not cid.startswith("GW_CANCEL_CONFIRM_"):
+                giveaway_id = cid.replace("GW_CANCEL_", "")
+                return await inter.response.edit_message(
+                    components=_confirm_components(
+                        inter,
+                        "Cancelar sorteio",
+                        "Esta acao cancela o sorteio e devolve estoque reservado.",
+                        confirm_custom_id=f"GW_CANCEL_CONFIRM_{giveaway_id}",
+                        cancel_custom_id=f"GW_MAIN_LIST",
+                        confirm_emoji=apagar,  # noqa: F403
+                        cancel_emoji=voltar,  # noqa: F403
+                    )
+                )
+    
+            if cid.startswith("GW_CANCEL_CONFIRM_"):
+                giveaway_id = cid.replace("GW_CANCEL_CONFIRM_", "")
+                giveaways = _load_giveaways()
+                giveaway = giveaways.get(giveaway_id)
+                if not isinstance(giveaway, dict):
+                    return await self._flash_error(inter, "Sorteio nao encontrado.", lambda: ObterPainelLista(inter))
+                await inter.response.edit_message(components=_loading_components(inter, "Cancelando sorteio..."))
+                await self._cancel_giveaway(giveaway_id)
+                after = _load_giveaways().get(giveaway_id, {})
+                await log_audit_event(
+                    inter=inter,
+                    action="giveaway.cancelar",
+                    category="giveaways",
+                    label="Cancelar giveaway",
+                    target={"type": "giveaway", "id": giveaway_id, "name": giveaway.get("title")},
+                    before={
+                        "status": giveaway.get("status"),
+                        "channel_id": giveaway.get("channel_id"),
+                        "end_at": giveaway.get("end_at"),
+                    },
+                    after={"status": after.get("status"), "cancelled_at": after.get("cancelled_at")},
+                )
+                return await inter.edit_original_message(components=ObterPainelDetalhe(inter, giveaway_id))
+    
         if cid.startswith("GW_REROLL_"):
             giveaway_id = cid.replace("GW_REROLL_", "")
             giveaways = _load_giveaways()
@@ -2187,103 +2214,118 @@ class GiveawaysCommand(commands.Cog):
             ok, message = await self._reroll_giveaway(giveaway_id)
             if not ok:
                 return await self._flash_error(inter, message, lambda: ObterPainelDetalhe(inter, giveaway_id))
+            after = _load_giveaways().get(giveaway_id, {})
+            rerolls = after.get("rerolls", []) if isinstance(after, dict) else []
+            last_reroll = rerolls[-1] if isinstance(rerolls, list) and rerolls else {}
+            await log_audit_event(
+                inter=inter,
+                action="giveaway.reroll",
+                category="giveaways",
+                label="Reroll giveaway",
+                target={"type": "giveaway", "id": giveaway_id, "name": after.get("title")},
+                after={
+                    "reroll_at": last_reroll.get("at"),
+                    "winners": last_reroll.get("winners", []),
+                },
+            )
             return await inter.edit_original_message(components=ObterPainelDetalhe(inter, giveaway_id))
-
-    # ---------------------------------------------------------------------
-    # Dropdowns
-    # ---------------------------------------------------------------------
-
+    
+        # ---------------------------------------------------------------------
+        # Dropdowns
+        # ---------------------------------------------------------------------
+    
     @commands.Cog.listener("on_dropdown")
     async def GiveawaysDropdownListener(self, inter: disnake.MessageInteraction):
         cid = inter.component.custom_id
-        scope = _giveaways_scope(cid)
-        if scope and not verificar_permissao(inter.user.id, scope):
-            return await inter.response.send_message(f"{negativo} Faltam permissoes.", ephemeral=True)  # noqa: F403
-
-        if cid == "GW_SELECT_GIVEAWAY":
-            value = inter.values[0]
-            if value == "__none__":
-                return await inter.response.send_message(f"{negativo} Nenhum sorteio disponivel.", ephemeral=True)  # noqa: F403
-            giveaways = _load_giveaways()
-            giveaway = giveaways.get(value)
-            if not isinstance(giveaway, dict):
-                return await self._flash_error(inter, "Sorteio nao encontrado.", lambda: ObterPainelLista(inter))
-            await inter.response.edit_message(components=_loading_components(inter, "Carregando sorteio..."))
-            return await inter.edit_original_message(components=ObterPainelDetalhe(inter, value))
-
-        if cid == "GW_SELECT_DRAFT":
-            value = inter.values[0]
-            if value == "__none__":
-                return await inter.response.send_message(f"{negativo} Nenhum rascunho disponivel.", ephemeral=True)  # noqa: F403
-            drafts = _load_drafts()
-            draft = drafts.get(value)
-            if not isinstance(draft, dict):
-                return await self._flash_error(inter, "Rascunho nao encontrado.", lambda: ObterPainelListaRascunhos(inter))
-            await inter.response.edit_message(components=_loading_components(inter, "Carregando rascunho..."))
-            return await inter.edit_original_message(components=ObterPainelRascunho(inter, value))
-
-        if cid.startswith("GW_DRAFT_CHAN_SELECT_"):
-            draft_id = cid.replace("GW_DRAFT_CHAN_SELECT_", "")
-            channel_id = inter.values[0]
-            drafts = _load_drafts()
-            draft = drafts.get(draft_id)
-            if not isinstance(draft, dict):
-                return await self._flash_error(inter, "Rascunho nao encontrado.", lambda: ObterPainelPrincipal(inter))
-            await inter.response.defer()
-            draft["channel_id"] = channel_id
-            drafts[draft_id] = draft
-            _save_drafts(drafts)
-            return await inter.edit_original_message(components=ObterPainelRascunho(inter, draft_id))
-
-        if cid == "GW_CFG_CHAN_SELECT":
-            channel_id = inter.values[0]
-            await inter.response.defer()
-            cfg = _get_config()
-            defaults = cfg.get("defaults", {})
-            defaults["channel_id"] = channel_id
-            cfg["defaults"] = defaults
-            _save_config(cfg)
-            return await inter.edit_original_message(components=ObterPainelConfig(inter))
-
-        if cid.startswith("GW_DRAFT_PROD_SELECT_"):
-            draft_id = cid.replace("GW_DRAFT_PROD_SELECT_", "")
-            value = inter.values[0]
-            drafts = _load_drafts()
-            draft = drafts.get(draft_id)
-            if not isinstance(draft, dict):
-                return await self._flash_error(inter, "Rascunho nao encontrado.", lambda: ObterPainelPrincipal(inter))
-            await inter.response.defer()
-            if value == "__none__":
-                draft["product_id"] = ""
-                draft["campo_id"] = ""
-            else:
-                draft["product_id"] = value
-                draft["campo_id"] = ""
-            drafts[draft_id] = draft
-            _save_drafts(drafts)
-            return await inter.edit_original_message(components=ObterPainelRascunho(inter, draft_id))
-
-        if cid.startswith("GW_DRAFT_CAMPO_SELECT_"):
-            draft_id = cid.replace("GW_DRAFT_CAMPO_SELECT_", "")
-            value = inter.values[0]
-            drafts = _load_drafts()
-            draft = drafts.get(draft_id)
-            if not isinstance(draft, dict):
-                return await self._flash_error(inter, "Rascunho nao encontrado.", lambda: ObterPainelPrincipal(inter))
-            await inter.response.defer()
-            draft["campo_id"] = value
-            drafts[draft_id] = draft
-            _save_drafts(drafts)
-            return await inter.edit_original_message(components=ObterPainelRascunho(inter, draft_id))
-
-        if cid.startswith("GW_DRAFT_BONUS_ROLE_"):
-            draft_id = cid.replace("GW_DRAFT_BONUS_ROLE_", "")
-            role_id = inter.values[0]
-            drafts = _load_drafts()
-            draft = drafts.get(draft_id)
-            if not isinstance(draft, dict):
-                return await self._flash_error(inter, "Rascunho nao encontrado.", lambda: ObterPainelPrincipal(inter))
-            return await inter.response.send_modal(BonusRoleModal(draft_id, role_id))
-
+        with audit_context(inter=inter, source="panel.giveaways", extra={"custom_id": cid}):
+            scope = _giveaways_scope(cid)
+            if scope and not verificar_permissao(inter.user.id, scope):
+                return await inter.response.send_message(f"{negativo} Faltam permissoes.", ephemeral=True)  # noqa: F403
+    
+            if cid == "GW_SELECT_GIVEAWAY":
+                value = inter.values[0]
+                if value == "__none__":
+                    return await inter.response.send_message(f"{negativo} Nenhum sorteio disponivel.", ephemeral=True)  # noqa: F403
+                giveaways = _load_giveaways()
+                giveaway = giveaways.get(value)
+                if not isinstance(giveaway, dict):
+                    return await self._flash_error(inter, "Sorteio nao encontrado.", lambda: ObterPainelLista(inter))
+                await inter.response.edit_message(components=_loading_components(inter, "Carregando sorteio..."))
+                return await inter.edit_original_message(components=ObterPainelDetalhe(inter, value))
+    
+            if cid == "GW_SELECT_DRAFT":
+                value = inter.values[0]
+                if value == "__none__":
+                    return await inter.response.send_message(f"{negativo} Nenhum rascunho disponivel.", ephemeral=True)  # noqa: F403
+                drafts = _load_drafts()
+                draft = drafts.get(value)
+                if not isinstance(draft, dict):
+                    return await self._flash_error(inter, "Rascunho nao encontrado.", lambda: ObterPainelListaRascunhos(inter))
+                await inter.response.edit_message(components=_loading_components(inter, "Carregando rascunho..."))
+                return await inter.edit_original_message(components=ObterPainelRascunho(inter, value))
+    
+            if cid.startswith("GW_DRAFT_CHAN_SELECT_"):
+                draft_id = cid.replace("GW_DRAFT_CHAN_SELECT_", "")
+                channel_id = inter.values[0]
+                drafts = _load_drafts()
+                draft = drafts.get(draft_id)
+                if not isinstance(draft, dict):
+                    return await self._flash_error(inter, "Rascunho nao encontrado.", lambda: ObterPainelPrincipal(inter))
+                await inter.response.defer()
+                draft["channel_id"] = channel_id
+                drafts[draft_id] = draft
+                _save_drafts(drafts)
+                return await inter.edit_original_message(components=ObterPainelRascunho(inter, draft_id))
+    
+            if cid == "GW_CFG_CHAN_SELECT":
+                channel_id = inter.values[0]
+                await inter.response.defer()
+                cfg = _get_config()
+                defaults = cfg.get("defaults", {})
+                defaults["channel_id"] = channel_id
+                cfg["defaults"] = defaults
+                _save_config(cfg)
+                return await inter.edit_original_message(components=ObterPainelConfig(inter))
+    
+            if cid.startswith("GW_DRAFT_PROD_SELECT_"):
+                draft_id = cid.replace("GW_DRAFT_PROD_SELECT_", "")
+                value = inter.values[0]
+                drafts = _load_drafts()
+                draft = drafts.get(draft_id)
+                if not isinstance(draft, dict):
+                    return await self._flash_error(inter, "Rascunho nao encontrado.", lambda: ObterPainelPrincipal(inter))
+                await inter.response.defer()
+                if value == "__none__":
+                    draft["product_id"] = ""
+                    draft["campo_id"] = ""
+                else:
+                    draft["product_id"] = value
+                    draft["campo_id"] = ""
+                drafts[draft_id] = draft
+                _save_drafts(drafts)
+                return await inter.edit_original_message(components=ObterPainelRascunho(inter, draft_id))
+    
+            if cid.startswith("GW_DRAFT_CAMPO_SELECT_"):
+                draft_id = cid.replace("GW_DRAFT_CAMPO_SELECT_", "")
+                value = inter.values[0]
+                drafts = _load_drafts()
+                draft = drafts.get(draft_id)
+                if not isinstance(draft, dict):
+                    return await self._flash_error(inter, "Rascunho nao encontrado.", lambda: ObterPainelPrincipal(inter))
+                await inter.response.defer()
+                draft["campo_id"] = value
+                drafts[draft_id] = draft
+                _save_drafts(drafts)
+                return await inter.edit_original_message(components=ObterPainelRascunho(inter, draft_id))
+    
+            if cid.startswith("GW_DRAFT_BONUS_ROLE_"):
+                draft_id = cid.replace("GW_DRAFT_BONUS_ROLE_", "")
+                role_id = inter.values[0]
+                drafts = _load_drafts()
+                draft = drafts.get(draft_id)
+                if not isinstance(draft, dict):
+                    return await self._flash_error(inter, "Rascunho nao encontrado.", lambda: ObterPainelPrincipal(inter))
+                return await inter.response.send_modal(BonusRoleModal(draft_id, role_id))
+    
 def setup(bot: commands.Bot):
     bot.add_cog(GiveawaysCommand(bot))

@@ -8,8 +8,20 @@ from disnake import *
 from disnake import ui
 from typing import Any, Dict, List, Optional
 from Functions.CarregarEmojis import *
+from Functions.Auditoria import audit_context, audit_write_json
 from Functions.VerificarPerms import avaliar_permissao
 from datetime import datetime
+
+_DB_PATH = "Database/Server/acoesauto.json"
+
+
+def _save_db(data: Dict[str, Any]) -> None:
+    def _writer(dest: str, payload: Any) -> None:
+        with open(dest, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=4, ensure_ascii=True)
+
+    audit_write_json(_DB_PATH, data, writer=_writer)
+
 
 # helpers (components v2)
 def _thumb_url(inter_or_guild: Any) -> str:
@@ -612,38 +624,38 @@ class Modals():
             super().__init__(title="Configurar Limpeza", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            canais = inter.text_values["idscanais"]
-            delay = inter.text_values["delay"]
-
-            try:
-                delay = int(delay)
-            except:
+            with audit_context(inter=inter, source="panel.acoes_auto", extra={"modal": "AlterarLimpezaModal"}):
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                canais = inter.text_values["idscanais"]
+                delay = inter.text_values["delay"]
+    
+                try:
+                    delay = int(delay)
+                except:
+                    components = Panels.ObterPainelLimpeza(inter)
+                    await _v2_edit_original(inter, components)
+                    await inter.followup.send(f"{negativo} Não foi possível transformar o delay em minutos.", ephemeral=True, delete_after=3)
+                    return
+                
+                canais2 = []
+                for canal in canais.split("\n"):
+                    try:
+                        canal = inter.guild.get_channel(int(canal))
+                        if canal:
+                            canais2.append(canal.id)
+                        else: pass
+                    except: pass
+    
+    
+                db = ObterDatabase()
+                db["limpeza"]["canal"] = canais2
+                db["limpeza"]["delay"] = int(delay) if delay else None
+    
+                _save_db(db)
+    
                 components = Panels.ObterPainelLimpeza(inter)
                 await _v2_edit_original(inter, components)
-                await inter.followup.send(f"{negativo} Não foi possível transformar o delay em minutos.", ephemeral=True, delete_after=3)
-                return
-            
-            canais2 = []
-            for canal in canais.split("\n"):
-                try:
-                    canal = inter.guild.get_channel(int(canal))
-                    if canal:
-                        canais2.append(canal.id)
-                    else: pass
-                except: pass
-
-
-            db = ObterDatabase()
-            db["limpeza"]["canal"] = canais2
-            db["limpeza"]["delay"] = int(delay) if delay else None
-
-            with open("Database/Server/acoesauto.json", "w") as f:
-                json.dump(db, f, indent=4)
-
-            components = Panels.ObterPainelLimpeza(inter)
-            await _v2_edit_original(inter, components)
-
+    
     class AlterarMensagensModal(disnake.ui.Modal):
         def __init__(self):
             db = ObterDatabase()
@@ -669,32 +681,32 @@ class Modals():
             super().__init__(title="Configurar Mensagens", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            canais = inter.text_values["idscanais"]
-            delay = inter.text_values["delay"]
-
-            try:
-                delay = int(delay) if delay else None
-            except ValueError:
+            with audit_context(inter=inter, source="panel.acoes_auto", extra={"modal": "AlterarMensagensModal"}):
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                canais = inter.text_values["idscanais"]
+                delay = inter.text_values["delay"]
+    
+                try:
+                    delay = int(delay) if delay else None
+                except ValueError:
+                    components = Panels.ObterPainelMensagensConfig(inter)
+                    await _v2_edit_original(inter, components)
+                    await inter.followup.send(f"{negativo} Não foi possível transformar o delay em minutos.", ephemeral=True, delete_after=3)
+                    return
+    
+                canais = [item.strip() for item in canais.splitlines()] if canais else []
+                canais = [item for item in canais if item]
+    
+                db = ObterDatabase()
+                mensagens = _ensure_mensagens(db)
+                mensagens["canal"] = canais
+                mensagens["delay"] = delay
+    
+                _save_db(db)
+    
                 components = Panels.ObterPainelMensagensConfig(inter)
                 await _v2_edit_original(inter, components)
-                await inter.followup.send(f"{negativo} Não foi possível transformar o delay em minutos.", ephemeral=True, delete_after=3)
-                return
-
-            canais = [item.strip() for item in canais.splitlines()] if canais else []
-            canais = [item for item in canais if item]
-
-            db = ObterDatabase()
-            mensagens = _ensure_mensagens(db)
-            mensagens["canal"] = canais
-            mensagens["delay"] = delay
-
-            with open("Database/Server/acoesauto.json", "w") as f:
-                json.dump(db, f, indent=4)
-
-            components = Panels.ObterPainelMensagensConfig(inter)
-            await _v2_edit_original(inter, components)
-
+    
     class AlterarMensagensConteudoModal(disnake.ui.Modal):
         def __init__(self):
             db = ObterDatabase()
@@ -713,19 +725,19 @@ class Modals():
             super().__init__(title="Configurar Conteudo", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            content = inter.text_values.get("content") or ""
-
-            db = ObterDatabase()
-            mensagens = _ensure_mensagens(db)
-            mensagens["content"] = content
-
-            with open("Database/Server/acoesauto.json", "w") as f:
-                json.dump(db, f, indent=4)
-
-            components = Panels.ObterPainelMensagensConfig(inter)
-            await _v2_edit_original(inter, components)
-
+            with audit_context(inter=inter, source="panel.acoes_auto", extra={"modal": "AlterarMensagensConteudoModal"}):
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                content = inter.text_values.get("content") or ""
+    
+                db = ObterDatabase()
+                mensagens = _ensure_mensagens(db)
+                mensagens["content"] = content
+    
+                _save_db(db)
+    
+                components = Panels.ObterPainelMensagensConfig(inter)
+                await _v2_edit_original(inter, components)
+    
     class AlterarMensagensEmbedModal(disnake.ui.Modal):
         def __init__(self):
             db = ObterDatabase()
@@ -777,30 +789,30 @@ class Modals():
             super().__init__(title="Configurar Embed", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            title = inter.text_values.get("title") or ""
-            description = inter.text_values.get("description") or ""
-            color = inter.text_values.get("color") or ""
-            footer = inter.text_values.get("footer") or ""
-            image = inter.text_values.get("image") or ""
-
-            db = ObterDatabase()
-            mensagens = _ensure_mensagens(db)
-            mensagens["embed"] = {
-                "title": title,
-                "description": description,
-                "color": color,
-                "thumbnail": mensagens.get("embed", {}).get("thumbnail", ""),
-                "image": image,
-                "footer": footer,
-            }
-
-            with open("Database/Server/acoesauto.json", "w") as f:
-                json.dump(db, f, indent=4)
-
-            components = Panels.ObterPainelMensagensConfig(inter)
-            await _v2_edit_original(inter, components)
-
+            with audit_context(inter=inter, source="panel.acoes_auto", extra={"modal": "AlterarMensagensEmbedModal"}):
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                title = inter.text_values.get("title") or ""
+                description = inter.text_values.get("description") or ""
+                color = inter.text_values.get("color") or ""
+                footer = inter.text_values.get("footer") or ""
+                image = inter.text_values.get("image") or ""
+    
+                db = ObterDatabase()
+                mensagens = _ensure_mensagens(db)
+                mensagens["embed"] = {
+                    "title": title,
+                    "description": description,
+                    "color": color,
+                    "thumbnail": mensagens.get("embed", {}).get("thumbnail", ""),
+                    "image": image,
+                    "footer": footer,
+                }
+    
+                _save_db(db)
+    
+                components = Panels.ObterPainelMensagensConfig(inter)
+                await _v2_edit_original(inter, components)
+    
     class AlterarMensagensContainerModal(disnake.ui.Modal):
         def __init__(self):
             db = ObterDatabase()
@@ -836,25 +848,25 @@ class Modals():
             super().__init__(title="Configurar Container", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            header = inter.text_values.get("header") or ""
-            body = inter.text_values.get("body") or ""
-            footer = inter.text_values.get("footer") or ""
-
-            db = ObterDatabase()
-            mensagens = _ensure_mensagens(db)
-            mensagens["container"] = {
-                "header": header,
-                "body": body,
-                "footer": footer,
-            }
-
-            with open("Database/Server/acoesauto.json", "w") as f:
-                json.dump(db, f, indent=4)
-
-            components = Panels.ObterPainelMensagensConfig(inter)
-            await _v2_edit_original(inter, components)
-
+            with audit_context(inter=inter, source="panel.acoes_auto", extra={"modal": "AlterarMensagensContainerModal"}):
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                header = inter.text_values.get("header") or ""
+                body = inter.text_values.get("body") or ""
+                footer = inter.text_values.get("footer") or ""
+    
+                db = ObterDatabase()
+                mensagens = _ensure_mensagens(db)
+                mensagens["container"] = {
+                    "header": header,
+                    "body": body,
+                    "footer": footer,
+                }
+    
+                _save_db(db)
+    
+                components = Panels.ObterPainelMensagensConfig(inter)
+                await _v2_edit_original(inter, components)
+    
     class AlterarMensagensBotaoModal(disnake.ui.Modal):
         def __init__(self):
             db = ObterDatabase()
@@ -890,25 +902,25 @@ class Modals():
             super().__init__(title="Configurar Botao", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            mode = _normalize_button_mode(inter.text_values.get("mode") or "disabled")
-            label = (inter.text_values.get("label") or "Mensagem do sistema").strip()
-            style = _normalize_button_style(inter.text_values.get("style") or "secondary")
-
-            db = ObterDatabase()
-            mensagens = _ensure_mensagens(db)
-            mensagens.setdefault("button", {})
-            mensagens["button"]["mode"] = mode
-            mensagens["button"]["label"] = label
-            mensagens["button"]["style"] = style
-            mensagens["botao_label"] = label
-
-            with open("Database/Server/acoesauto.json", "w") as f:
-                json.dump(db, f, indent=4)
-
-            components = Panels.ObterPainelMensagensBotao(inter)
-            await _v2_edit_original(inter, components)
-
+            with audit_context(inter=inter, source="panel.acoes_auto", extra={"modal": "AlterarMensagensBotaoModal"}):
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                mode = _normalize_button_mode(inter.text_values.get("mode") or "disabled")
+                label = (inter.text_values.get("label") or "Mensagem do sistema").strip()
+                style = _normalize_button_style(inter.text_values.get("style") or "secondary")
+    
+                db = ObterDatabase()
+                mensagens = _ensure_mensagens(db)
+                mensagens.setdefault("button", {})
+                mensagens["button"]["mode"] = mode
+                mensagens["button"]["label"] = label
+                mensagens["button"]["style"] = style
+                mensagens["botao_label"] = label
+    
+                _save_db(db)
+    
+                components = Panels.ObterPainelMensagensBotao(inter)
+                await _v2_edit_original(inter, components)
+    
     class AlterarMensagensBotaoLabelModal(disnake.ui.Modal):
         def __init__(self):
             db = ObterDatabase()
@@ -929,21 +941,21 @@ class Modals():
             super().__init__(title="Texto do Botao", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            label = (inter.text_values.get("label") or "Mensagem do sistema").strip()
-
-            db = ObterDatabase()
-            mensagens = _ensure_mensagens(db)
-            mensagens.setdefault("button", {})
-            mensagens["button"]["label"] = label
-            mensagens["botao_label"] = label
-
-            with open("Database/Server/acoesauto.json", "w") as f:
-                json.dump(db, f, indent=4)
-
-            components = Panels.ObterPainelMensagensBotao(inter)
-            await _v2_edit_original(inter, components)
-
+            with audit_context(inter=inter, source="panel.acoes_auto", extra={"modal": "AlterarMensagensBotaoLabelModal"}):
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                label = (inter.text_values.get("label") or "Mensagem do sistema").strip()
+    
+                db = ObterDatabase()
+                mensagens = _ensure_mensagens(db)
+                mensagens.setdefault("button", {})
+                mensagens["button"]["label"] = label
+                mensagens["botao_label"] = label
+    
+                _save_db(db)
+    
+                components = Panels.ObterPainelMensagensBotao(inter)
+                await _v2_edit_original(inter, components)
+    
     class AlterarMensagensBotaoRespostaModal(disnake.ui.Modal):
         def __init__(self):
             db = ObterDatabase()
@@ -980,25 +992,25 @@ class Modals():
             super().__init__(title="Resposta do Botao", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            resp_type = _normalize_response_type(inter.text_values.get("type") or "texto")
-            content = inter.text_values.get("content") or ""
-            url = inter.text_values.get("url") or ""
-
-            db = ObterDatabase()
-            mensagens = _ensure_mensagens(db)
-            mensagens.setdefault("button", {})
-            mensagens["button"].setdefault("response", {})
-            mensagens["button"]["response"]["type"] = resp_type
-            mensagens["button"]["response"]["content"] = content
-            mensagens["button"]["response"]["url"] = url
-
-            with open("Database/Server/acoesauto.json", "w") as f:
-                json.dump(db, f, indent=4)
-
-            components = Panels.ObterPainelMensagensBotao(inter)
-            await _v2_edit_original(inter, components)
-
+            with audit_context(inter=inter, source="panel.acoes_auto", extra={"modal": "AlterarMensagensBotaoRespostaModal"}):
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                resp_type = _normalize_response_type(inter.text_values.get("type") or "texto")
+                content = inter.text_values.get("content") or ""
+                url = inter.text_values.get("url") or ""
+    
+                db = ObterDatabase()
+                mensagens = _ensure_mensagens(db)
+                mensagens.setdefault("button", {})
+                mensagens["button"].setdefault("response", {})
+                mensagens["button"]["response"]["type"] = resp_type
+                mensagens["button"]["response"]["content"] = content
+                mensagens["button"]["response"]["url"] = url
+    
+                _save_db(db)
+    
+                components = Panels.ObterPainelMensagensBotao(inter)
+                await _v2_edit_original(inter, components)
+    
     class AlterarMensagensPorCanalSimplesModal(disnake.ui.Modal):
         def __init__(self):
             components = [
@@ -1020,34 +1032,34 @@ class Modals():
             super().__init__(title="Mensagem simples por canal", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            raw_channel = inter.text_values.get("channel_id") or ""
-            channel_id = _parse_channel_id(raw_channel)
-            channel = None
-            if channel_id and inter.guild:
-                channel = inter.guild.get_channel(int(channel_id))
-            if not channel:
+            with audit_context(inter=inter, source="panel.acoes_auto", extra={"modal": "AlterarMensagensPorCanalSimplesModal"}):
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                raw_channel = inter.text_values.get("channel_id") or ""
+                channel_id = _parse_channel_id(raw_channel)
+                channel = None
+                if channel_id and inter.guild:
+                    channel = inter.guild.get_channel(int(channel_id))
+                if not channel:
+                    components = Panels.ObterPainelMensagensPorCanal(inter)
+                    await _v2_edit_original(inter, components)
+                    await inter.followup.send(f"{negativo} Canal invalido.", ephemeral=True, delete_after=3)
+                    return
+    
+                content = inter.text_values.get("content") or ""
+                db = ObterDatabase()
+                mensagens = _ensure_mensagens(db)
+                entry = _ensure_por_canal_entry(mensagens, channel_id)
+                entry["tipo"] = "simple"
+                if content.strip():
+                    entry["content"] = content
+                else:
+                    entry.pop("content", None)
+    
+                _save_db(db)
+    
                 components = Panels.ObterPainelMensagensPorCanal(inter)
                 await _v2_edit_original(inter, components)
-                await inter.followup.send(f"{negativo} Canal invalido.", ephemeral=True, delete_after=3)
-                return
-
-            content = inter.text_values.get("content") or ""
-            db = ObterDatabase()
-            mensagens = _ensure_mensagens(db)
-            entry = _ensure_por_canal_entry(mensagens, channel_id)
-            entry["tipo"] = "simple"
-            if content.strip():
-                entry["content"] = content
-            else:
-                entry.pop("content", None)
-
-            with open("Database/Server/acoesauto.json", "w") as f:
-                json.dump(db, f, indent=4)
-
-            components = Panels.ObterPainelMensagensPorCanal(inter)
-            await _v2_edit_original(inter, components)
-
+    
     class AlterarMensagensPorCanalEmbedModal(disnake.ui.Modal):
         def __init__(self):
             components = [
@@ -1090,47 +1102,47 @@ class Modals():
             super().__init__(title="Mensagem embed por canal", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            raw_channel = inter.text_values.get("channel_id") or ""
-            channel_id = _parse_channel_id(raw_channel)
-            channel = None
-            if channel_id and inter.guild:
-                channel = inter.guild.get_channel(int(channel_id))
-            if not channel:
+            with audit_context(inter=inter, source="panel.acoes_auto", extra={"modal": "AlterarMensagensPorCanalEmbedModal"}):
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                raw_channel = inter.text_values.get("channel_id") or ""
+                channel_id = _parse_channel_id(raw_channel)
+                channel = None
+                if channel_id and inter.guild:
+                    channel = inter.guild.get_channel(int(channel_id))
+                if not channel:
+                    components = Panels.ObterPainelMensagensPorCanal(inter)
+                    await _v2_edit_original(inter, components)
+                    await inter.followup.send(f"{negativo} Canal invalido.", ephemeral=True, delete_after=3)
+                    return
+    
+                title = inter.text_values.get("title") or ""
+                description = inter.text_values.get("description") or ""
+                color = inter.text_values.get("color") or ""
+                image = inter.text_values.get("image") or ""
+    
+                db = ObterDatabase()
+                mensagens = _ensure_mensagens(db)
+                entry = _ensure_por_canal_entry(mensagens, channel_id)
+                entry["tipo"] = "embed"
+                embed_override = entry.get("embed", {})
+                if not isinstance(embed_override, dict):
+                    embed_override = {}
+                if title.strip():
+                    embed_override["title"] = title
+                if description.strip():
+                    embed_override["description"] = description
+                if color.strip():
+                    embed_override["color"] = color
+                if image.strip():
+                    embed_override["image"] = image
+                if embed_override:
+                    entry["embed"] = embed_override
+    
+                _save_db(db)
+    
                 components = Panels.ObterPainelMensagensPorCanal(inter)
                 await _v2_edit_original(inter, components)
-                await inter.followup.send(f"{negativo} Canal invalido.", ephemeral=True, delete_after=3)
-                return
-
-            title = inter.text_values.get("title") or ""
-            description = inter.text_values.get("description") or ""
-            color = inter.text_values.get("color") or ""
-            image = inter.text_values.get("image") or ""
-
-            db = ObterDatabase()
-            mensagens = _ensure_mensagens(db)
-            entry = _ensure_por_canal_entry(mensagens, channel_id)
-            entry["tipo"] = "embed"
-            embed_override = entry.get("embed", {})
-            if not isinstance(embed_override, dict):
-                embed_override = {}
-            if title.strip():
-                embed_override["title"] = title
-            if description.strip():
-                embed_override["description"] = description
-            if color.strip():
-                embed_override["color"] = color
-            if image.strip():
-                embed_override["image"] = image
-            if embed_override:
-                entry["embed"] = embed_override
-
-            with open("Database/Server/acoesauto.json", "w") as f:
-                json.dump(db, f, indent=4)
-
-            components = Panels.ObterPainelMensagensPorCanal(inter)
-            await _v2_edit_original(inter, components)
-
+    
     class AlterarMensagensPorCanalContainerModal(disnake.ui.Modal):
         def __init__(self):
             components = [
@@ -1166,44 +1178,44 @@ class Modals():
             super().__init__(title="Mensagem container por canal", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            raw_channel = inter.text_values.get("channel_id") or ""
-            channel_id = _parse_channel_id(raw_channel)
-            channel = None
-            if channel_id and inter.guild:
-                channel = inter.guild.get_channel(int(channel_id))
-            if not channel:
+            with audit_context(inter=inter, source="panel.acoes_auto", extra={"modal": "AlterarMensagensPorCanalContainerModal"}):
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                raw_channel = inter.text_values.get("channel_id") or ""
+                channel_id = _parse_channel_id(raw_channel)
+                channel = None
+                if channel_id and inter.guild:
+                    channel = inter.guild.get_channel(int(channel_id))
+                if not channel:
+                    components = Panels.ObterPainelMensagensPorCanal(inter)
+                    await _v2_edit_original(inter, components)
+                    await inter.followup.send(f"{negativo} Canal invalido.", ephemeral=True, delete_after=3)
+                    return
+    
+                header = inter.text_values.get("header") or ""
+                body = inter.text_values.get("body") or ""
+                footer = inter.text_values.get("footer") or ""
+    
+                db = ObterDatabase()
+                mensagens = _ensure_mensagens(db)
+                entry = _ensure_por_canal_entry(mensagens, channel_id)
+                entry["tipo"] = "container"
+                container_override = entry.get("container", {})
+                if not isinstance(container_override, dict):
+                    container_override = {}
+                if header.strip():
+                    container_override["header"] = header
+                if body.strip():
+                    container_override["body"] = body
+                if footer.strip():
+                    container_override["footer"] = footer
+                if container_override:
+                    entry["container"] = container_override
+    
+                _save_db(db)
+    
                 components = Panels.ObterPainelMensagensPorCanal(inter)
                 await _v2_edit_original(inter, components)
-                await inter.followup.send(f"{negativo} Canal invalido.", ephemeral=True, delete_after=3)
-                return
-
-            header = inter.text_values.get("header") or ""
-            body = inter.text_values.get("body") or ""
-            footer = inter.text_values.get("footer") or ""
-
-            db = ObterDatabase()
-            mensagens = _ensure_mensagens(db)
-            entry = _ensure_por_canal_entry(mensagens, channel_id)
-            entry["tipo"] = "container"
-            container_override = entry.get("container", {})
-            if not isinstance(container_override, dict):
-                container_override = {}
-            if header.strip():
-                container_override["header"] = header
-            if body.strip():
-                container_override["body"] = body
-            if footer.strip():
-                container_override["footer"] = footer
-            if container_override:
-                entry["container"] = container_override
-
-            with open("Database/Server/acoesauto.json", "w") as f:
-                json.dump(db, f, indent=4)
-
-            components = Panels.ObterPainelMensagensPorCanal(inter)
-            await _v2_edit_original(inter, components)
-
+    
     class AlterarMensagensPorCanalBotaoModal(disnake.ui.Modal):
         def __init__(self):
             components = [
@@ -1239,39 +1251,39 @@ class Modals():
             super().__init__(title="Botao por canal", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            raw_channel = inter.text_values.get("channel_id") or ""
-            channel_id = _parse_channel_id(raw_channel)
-            channel = None
-            if channel_id and inter.guild:
-                channel = inter.guild.get_channel(int(channel_id))
-            if not channel:
+            with audit_context(inter=inter, source="panel.acoes_auto", extra={"modal": "AlterarMensagensPorCanalBotaoModal"}):
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                raw_channel = inter.text_values.get("channel_id") or ""
+                channel_id = _parse_channel_id(raw_channel)
+                channel = None
+                if channel_id and inter.guild:
+                    channel = inter.guild.get_channel(int(channel_id))
+                if not channel:
+                    components = Panels.ObterPainelMensagensPorCanal(inter)
+                    await _v2_edit_original(inter, components)
+                    await inter.followup.send(f"{negativo} Canal invalido.", ephemeral=True, delete_after=3)
+                    return
+    
+                mode = inter.text_values.get("mode") or ""
+                label = (inter.text_values.get("label") or "").strip()
+                style = inter.text_values.get("style") or ""
+    
+                db = ObterDatabase()
+                mensagens = _ensure_mensagens(db)
+                entry = _ensure_por_canal_entry(mensagens, channel_id)
+                entry.setdefault("button", {})
+                if mode.strip():
+                    entry["button"]["mode"] = _normalize_button_mode(mode)
+                if label:
+                    entry["button"]["label"] = label
+                if style.strip():
+                    entry["button"]["style"] = _normalize_button_style(style)
+    
+                _save_db(db)
+    
                 components = Panels.ObterPainelMensagensPorCanal(inter)
                 await _v2_edit_original(inter, components)
-                await inter.followup.send(f"{negativo} Canal invalido.", ephemeral=True, delete_after=3)
-                return
-
-            mode = inter.text_values.get("mode") or ""
-            label = (inter.text_values.get("label") or "").strip()
-            style = inter.text_values.get("style") or ""
-
-            db = ObterDatabase()
-            mensagens = _ensure_mensagens(db)
-            entry = _ensure_por_canal_entry(mensagens, channel_id)
-            entry.setdefault("button", {})
-            if mode.strip():
-                entry["button"]["mode"] = _normalize_button_mode(mode)
-            if label:
-                entry["button"]["label"] = label
-            if style.strip():
-                entry["button"]["style"] = _normalize_button_style(style)
-
-            with open("Database/Server/acoesauto.json", "w") as f:
-                json.dump(db, f, indent=4)
-
-            components = Panels.ObterPainelMensagensPorCanal(inter)
-            await _v2_edit_original(inter, components)
-
+    
     class AlterarMensagensPorCanalRespostaModal(disnake.ui.Modal):
         def __init__(self):
             components = [
@@ -1307,40 +1319,40 @@ class Modals():
             super().__init__(title="Resposta por canal", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            raw_channel = inter.text_values.get("channel_id") or ""
-            channel_id = _parse_channel_id(raw_channel)
-            channel = None
-            if channel_id and inter.guild:
-                channel = inter.guild.get_channel(int(channel_id))
-            if not channel:
+            with audit_context(inter=inter, source="panel.acoes_auto", extra={"modal": "AlterarMensagensPorCanalRespostaModal"}):
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                raw_channel = inter.text_values.get("channel_id") or ""
+                channel_id = _parse_channel_id(raw_channel)
+                channel = None
+                if channel_id and inter.guild:
+                    channel = inter.guild.get_channel(int(channel_id))
+                if not channel:
+                    components = Panels.ObterPainelMensagensPorCanal(inter)
+                    await _v2_edit_original(inter, components)
+                    await inter.followup.send(f"{negativo} Canal invalido.", ephemeral=True, delete_after=3)
+                    return
+    
+                resp_type = inter.text_values.get("type") or ""
+                content = inter.text_values.get("content") or ""
+                url = inter.text_values.get("url") or ""
+    
+                db = ObterDatabase()
+                mensagens = _ensure_mensagens(db)
+                entry = _ensure_por_canal_entry(mensagens, channel_id)
+                entry.setdefault("button", {})
+                entry["button"].setdefault("response", {})
+                if resp_type.strip():
+                    entry["button"]["response"]["type"] = _normalize_response_type(resp_type)
+                if content.strip():
+                    entry["button"]["response"]["content"] = content
+                if url.strip():
+                    entry["button"]["response"]["url"] = url
+    
+                _save_db(db)
+    
                 components = Panels.ObterPainelMensagensPorCanal(inter)
                 await _v2_edit_original(inter, components)
-                await inter.followup.send(f"{negativo} Canal invalido.", ephemeral=True, delete_after=3)
-                return
-
-            resp_type = inter.text_values.get("type") or ""
-            content = inter.text_values.get("content") or ""
-            url = inter.text_values.get("url") or ""
-
-            db = ObterDatabase()
-            mensagens = _ensure_mensagens(db)
-            entry = _ensure_por_canal_entry(mensagens, channel_id)
-            entry.setdefault("button", {})
-            entry["button"].setdefault("response", {})
-            if resp_type.strip():
-                entry["button"]["response"]["type"] = _normalize_response_type(resp_type)
-            if content.strip():
-                entry["button"]["response"]["content"] = content
-            if url.strip():
-                entry["button"]["response"]["url"] = url
-
-            with open("Database/Server/acoesauto.json", "w") as f:
-                json.dump(db, f, indent=4)
-
-            components = Panels.ObterPainelMensagensPorCanal(inter)
-            await _v2_edit_original(inter, components)
-
+    
     class AlterarMensagensPorCanalRemoverModal(disnake.ui.Modal):
         def __init__(self):
             components = [
@@ -1355,26 +1367,26 @@ class Modals():
             super().__init__(title="Remover overrides por canal", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            raw = inter.text_values.get("channels") or ""
-            channel_ids = _parse_channel_ids(raw)
-            if not channel_ids:
+            with audit_context(inter=inter, source="panel.acoes_auto", extra={"modal": "AlterarMensagensPorCanalRemoverModal"}):
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                raw = inter.text_values.get("channels") or ""
+                channel_ids = _parse_channel_ids(raw)
+                if not channel_ids:
+                    components = Panels.ObterPainelMensagensPorCanal(inter)
+                    await _v2_edit_original(inter, components)
+                    await inter.followup.send(f"{negativo} Nenhum canal valido.", ephemeral=True, delete_after=3)
+                    return
+    
+                db = ObterDatabase()
+                mensagens = _ensure_mensagens(db)
+                for channel_id in channel_ids:
+                    _remove_por_canal_entry(mensagens, channel_id)
+    
+                _save_db(db)
+    
                 components = Panels.ObterPainelMensagensPorCanal(inter)
                 await _v2_edit_original(inter, components)
-                await inter.followup.send(f"{negativo} Nenhum canal valido.", ephemeral=True, delete_after=3)
-                return
-
-            db = ObterDatabase()
-            mensagens = _ensure_mensagens(db)
-            for channel_id in channel_ids:
-                _remove_por_canal_entry(mensagens, channel_id)
-
-            with open("Database/Server/acoesauto.json", "w") as f:
-                json.dump(db, f, indent=4)
-
-            components = Panels.ObterPainelMensagensPorCanal(inter)
-            await _v2_edit_original(inter, components)
-
+    
     class AlterarMensagensPorCanalLimparModal(disnake.ui.Modal):
         def __init__(self):
             components = [
@@ -1389,24 +1401,24 @@ class Modals():
             super().__init__(title="Limpar overrides por canal", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            confirm = (inter.text_values.get("confirm") or "").strip().upper()
-            if confirm != "CONFIRMAR":
+            with audit_context(inter=inter, source="panel.acoes_auto", extra={"modal": "AlterarMensagensPorCanalLimparModal"}):
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                confirm = (inter.text_values.get("confirm") or "").strip().upper()
+                if confirm != "CONFIRMAR":
+                    components = Panels.ObterPainelMensagensPorCanal(inter)
+                    await _v2_edit_original(inter, components)
+                    await inter.followup.send(f"{negativo} Confirmacao incorreta.", ephemeral=True, delete_after=3)
+                    return
+    
+                db = ObterDatabase()
+                mensagens = _ensure_mensagens(db)
+                mensagens["por_canal"] = {}
+    
+                _save_db(db)
+    
                 components = Panels.ObterPainelMensagensPorCanal(inter)
                 await _v2_edit_original(inter, components)
-                await inter.followup.send(f"{negativo} Confirmacao incorreta.", ephemeral=True, delete_after=3)
-                return
-
-            db = ObterDatabase()
-            mensagens = _ensure_mensagens(db)
-            mensagens["por_canal"] = {}
-
-            with open("Database/Server/acoesauto.json", "w") as f:
-                json.dump(db, f, indent=4)
-
-            components = Panels.ObterPainelMensagensPorCanal(inter)
-            await _v2_edit_original(inter, components)
-
+    
     class AlterarMensagensPorCanalModal(disnake.ui.Modal):
         def __init__(self):
             db = ObterDatabase()
@@ -1431,31 +1443,31 @@ class Modals():
             super().__init__(title="Mensagens por Canal", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            raw = inter.text_values.get("por_canal") or ""
-            overrides = {}
-            for line in raw.splitlines():
-                if not line.strip():
-                    continue
-                if "|" not in line:
-                    continue
-                channel_id, content = line.split("|", 1)
-                channel_id = channel_id.strip()
-                content = content.strip()
-                if not channel_id:
-                    continue
-                overrides[channel_id] = content
-
-            db = ObterDatabase()
-            mensagens = _ensure_mensagens(db)
-            mensagens["por_canal"] = overrides
-
-            with open("Database/Server/acoesauto.json", "w") as f:
-                json.dump(db, f, indent=4)
-
-            components = Panels.ObterPainelMensagensConfig(inter)
-            await _v2_edit_original(inter, components)
-
+            with audit_context(inter=inter, source="panel.acoes_auto", extra={"modal": "AlterarMensagensPorCanalModal"}):
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                raw = inter.text_values.get("por_canal") or ""
+                overrides = {}
+                for line in raw.splitlines():
+                    if not line.strip():
+                        continue
+                    if "|" not in line:
+                        continue
+                    channel_id, content = line.split("|", 1)
+                    channel_id = channel_id.strip()
+                    content = content.strip()
+                    if not channel_id:
+                        continue
+                    overrides[channel_id] = content
+    
+                db = ObterDatabase()
+                mensagens = _ensure_mensagens(db)
+                mensagens["por_canal"] = overrides
+    
+                _save_db(db)
+    
+                components = Panels.ObterPainelMensagensConfig(inter)
+                await _v2_edit_original(inter, components)
+    
     class AlterarFechamentoModal(disnake.ui.Modal):
         def __init__(self):
             db = ObterDatabase()
@@ -1498,71 +1510,71 @@ class Modals():
             super().__init__(title="Configurar Fechamento de Canais", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            canais_raw = inter.text_values["idscanais"]
-            hora_fechar = (inter.text_values["hora_fechar"] or "").strip()
-            hora_abrir = (inter.text_values["hora_abrir"] or "").strip()
-            acao = (inter.text_values["acao"] or "").strip().lower()
-
-            def parse_time(value: str) -> Optional[str]:
-                if not value:
-                    return ""
-                parts = value.split(":")
-                if len(parts) != 2:
-                    return None
-                try:
-                    hour = int(parts[0])
-                    minute = int(parts[1])
-                except ValueError:
-                    return None
-                if hour < 0 or hour > 23 or minute < 0 or minute > 59:
-                    return None
-                return f"{hour:02d}:{minute:02d}"
-
-            close_time = parse_time(hora_fechar)
-            open_time = parse_time(hora_abrir)
-            if close_time is None or open_time is None:
+            with audit_context(inter=inter, source="panel.acoes_auto", extra={"modal": "AlterarFechamentoModal"}):
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                canais_raw = inter.text_values["idscanais"]
+                hora_fechar = (inter.text_values["hora_fechar"] or "").strip()
+                hora_abrir = (inter.text_values["hora_abrir"] or "").strip()
+                acao = (inter.text_values["acao"] or "").strip().lower()
+    
+                def parse_time(value: str) -> Optional[str]:
+                    if not value:
+                        return ""
+                    parts = value.split(":")
+                    if len(parts) != 2:
+                        return None
+                    try:
+                        hour = int(parts[0])
+                        minute = int(parts[1])
+                    except ValueError:
+                        return None
+                    if hour < 0 or hour > 23 or minute < 0 or minute > 59:
+                        return None
+                    return f"{hour:02d}:{minute:02d}"
+    
+                close_time = parse_time(hora_fechar)
+                open_time = parse_time(hora_abrir)
+                if close_time is None or open_time is None:
+                    components = Panels.ObterPainelFechamentoCanais(inter)
+                    await _v2_edit_original(inter, components)
+                    await inter.followup.send(
+                        f"{negativo} Horario invalido. Use HH:MM.",
+                        ephemeral=True,
+                        delete_after=3,
+                    )
+                    return
+    
+                if acao not in ("fechar", "limpar", "nuke", "limpar_fechar"):
+                    acao = "fechar"
+                if acao in ("nuke", "limpar_fechar"):
+                    acao = "limpar"
+    
+                canais_ids: List[str] = []
+                if canais_raw:
+                    for canal in canais_raw.split("\n"):
+                        canal = canal.strip()
+                        if not canal:
+                            continue
+                        try:
+                            canal_id = int(canal)
+                        except ValueError:
+                            continue
+                        channel = inter.guild.get_channel(canal_id) if inter.guild else None
+                        if channel:
+                            canais_ids.append(str(channel.id))
+    
+                db = ObterDatabase()
+                fechamento = _ensure_fechamento(db)
+                fechamento["canais"] = canais_ids
+                fechamento["horario_fechar"] = close_time or ""
+                fechamento["horario_abrir"] = open_time or ""
+                fechamento["acao"] = acao
+    
+                _save_db(db)
+    
                 components = Panels.ObterPainelFechamentoCanais(inter)
                 await _v2_edit_original(inter, components)
-                await inter.followup.send(
-                    f"{negativo} Horario invalido. Use HH:MM.",
-                    ephemeral=True,
-                    delete_after=3,
-                )
-                return
-
-            if acao not in ("fechar", "limpar", "nuke", "limpar_fechar"):
-                acao = "fechar"
-            if acao in ("nuke", "limpar_fechar"):
-                acao = "limpar"
-
-            canais_ids: List[str] = []
-            if canais_raw:
-                for canal in canais_raw.split("\n"):
-                    canal = canal.strip()
-                    if not canal:
-                        continue
-                    try:
-                        canal_id = int(canal)
-                    except ValueError:
-                        continue
-                    channel = inter.guild.get_channel(canal_id) if inter.guild else None
-                    if channel:
-                        canais_ids.append(str(channel.id))
-
-            db = ObterDatabase()
-            fechamento = _ensure_fechamento(db)
-            fechamento["canais"] = canais_ids
-            fechamento["horario_fechar"] = close_time or ""
-            fechamento["horario_abrir"] = open_time or ""
-            fechamento["acao"] = acao
-
-            with open("Database/Server/acoesauto.json", "w") as f:
-                json.dump(db, f, indent=4)
-
-            components = Panels.ObterPainelFechamentoCanais(inter)
-            await _v2_edit_original(inter, components)
-
+    
     class AlterarFechamentoMensagensModal(disnake.ui.Modal):
         def __init__(self):
             db = ObterDatabase()
@@ -1606,25 +1618,25 @@ class Modals():
             super().__init__(title="Mensagens do Fechamento", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            msg_fechar = inter.text_values["msg_fechar"]
-            msg_abrir = inter.text_values["msg_abrir"]
-            msg_limpar = inter.text_values["msg_limpar"]
-            botao_label = (inter.text_values["botao_label"] or "Mensagem do sistema").strip()
-
-            db = ObterDatabase()
-            fechamento = _ensure_fechamento(db)
-            fechamento["mensagens"]["fechar"] = msg_fechar
-            fechamento["mensagens"]["abrir"] = msg_abrir
-            fechamento["mensagens"]["limpar"] = msg_limpar
-            fechamento["botao_label"] = botao_label or "Mensagem do sistema"
-
-            with open("Database/Server/acoesauto.json", "w") as f:
-                json.dump(db, f, indent=4)
-
-            components = Panels.ObterPainelFechamentoCanais(inter)
-            await _v2_edit_original(inter, components)
-
+            with audit_context(inter=inter, source="panel.acoes_auto", extra={"modal": "AlterarFechamentoMensagensModal"}):
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                msg_fechar = inter.text_values["msg_fechar"]
+                msg_abrir = inter.text_values["msg_abrir"]
+                msg_limpar = inter.text_values["msg_limpar"]
+                botao_label = (inter.text_values["botao_label"] or "Mensagem do sistema").strip()
+    
+                db = ObterDatabase()
+                fechamento = _ensure_fechamento(db)
+                fechamento["mensagens"]["fechar"] = msg_fechar
+                fechamento["mensagens"]["abrir"] = msg_abrir
+                fechamento["mensagens"]["limpar"] = msg_limpar
+                fechamento["botao_label"] = botao_label or "Mensagem do sistema"
+    
+                _save_db(db)
+    
+                components = Panels.ObterPainelFechamentoCanais(inter)
+                await _v2_edit_original(inter, components)
+    
     class AlterarReacaoModal(disnake.ui.Modal):
         def __init__(self):
             db = ObterDatabase()
@@ -1651,29 +1663,29 @@ class Modals():
             super().__init__(title="Configurar Reações Automáticas", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            
-            canais = inter.text_values["idscanais"]
-            emoji = inter.text_values["emoji"]
-
-            if canais:
-                canais = canais.split("\n")
-            else:
-                canais = []
-
-            if not emoji:
-                emoji = ""
-
-            db = ObterDatabase()
-            db["reacoes"]["canal"] = canais
-            db["reacoes"]["emoji"] = emoji
-
-            with open("Database/Server/acoesauto.json", "w") as f:
-                json.dump(db, f, indent=4)
-
-            components = Panels.ObterPainelReacoes(inter)
-            await _v2_edit_original(inter, components)
-
+            with audit_context(inter=inter, source="panel.acoes_auto", extra={"modal": "AlterarReacaoModal"}):
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                
+                canais = inter.text_values["idscanais"]
+                emoji = inter.text_values["emoji"]
+    
+                if canais:
+                    canais = canais.split("\n")
+                else:
+                    canais = []
+    
+                if not emoji:
+                    emoji = ""
+    
+                db = ObterDatabase()
+                db["reacoes"]["canal"] = canais
+                db["reacoes"]["emoji"] = emoji
+    
+                _save_db(db)
+    
+                components = Panels.ObterPainelReacoes(inter)
+                await _v2_edit_original(inter, components)
+    
     class AdicionarContadorModal(disnake.ui.Modal):
         def __init__(self):
             components = [
@@ -1689,34 +1701,35 @@ class Modals():
             super().__init__(title="Adicionar contador de membros", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            prefixo_raw = (inter.text_values.get("prefixo") or "").strip()
-            if not inter.guild:
-                return await inter.response.send_message(f"{negativo} Servidor invalido.", ephemeral=True)  # noqa: F403
-            if not prefixo_raw:
-                return await inter.response.send_message(f"{negativo} Prefixo nao pode ficar vazio.", ephemeral=True)  # noqa: F403
-
-            prefixo = _sanitize_cont_prefix(prefixo_raw)
-            if not prefixo:
-                return await inter.response.send_message(
-                    f"{negativo} Prefixo invalido. Use letras, numeros e espacos.",  # noqa: F403
-                    ephemeral=True,
-                )
-
-            _PENDING_CONT_MEMBERS[str(inter.user.id)] = {
-                "prefixo": prefixo,
-                "guild_id": inter.guild.id,
-            }
-
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            components = Panels.ObterPainelContMembrosSelecionarCanal(inter, prefixo, str(inter.user.id))
-            await _v2_edit_original(inter, components)
-
-            if prefixo != prefixo_raw:
-                await inter.followup.send(
-                    f"{positivo} Prefixo ajustado para `{prefixo}`.",  # noqa: F403
-                    ephemeral=True,
-                )
-
+            with audit_context(inter=inter, source="panel.acoes_auto", extra={"modal": "AdicionarContadorModal"}):
+                prefixo_raw = (inter.text_values.get("prefixo") or "").strip()
+                if not inter.guild:
+                    return await inter.response.send_message(f"{negativo} Servidor invalido.", ephemeral=True)  # noqa: F403
+                if not prefixo_raw:
+                    return await inter.response.send_message(f"{negativo} Prefixo nao pode ficar vazio.", ephemeral=True)  # noqa: F403
+    
+                prefixo = _sanitize_cont_prefix(prefixo_raw)
+                if not prefixo:
+                    return await inter.response.send_message(
+                        f"{negativo} Prefixo invalido. Use letras, numeros e espacos.",  # noqa: F403
+                        ephemeral=True,
+                    )
+    
+                _PENDING_CONT_MEMBERS[str(inter.user.id)] = {
+                    "prefixo": prefixo,
+                    "guild_id": inter.guild.id,
+                }
+    
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                components = Panels.ObterPainelContMembrosSelecionarCanal(inter, prefixo, str(inter.user.id))
+                await _v2_edit_original(inter, components)
+    
+                if prefixo != prefixo_raw:
+                    await inter.followup.send(
+                        f"{positivo} Prefixo ajustado para `{prefixo}`.",  # noqa: F403
+                        ephemeral=True,
+                    )
+    
 # para facilitar o processo
 def ObterDatabase():
     with open("Database/Server/acoesauto.json") as f:
@@ -2510,400 +2523,393 @@ class AcoesAutoCommand(commands.Cog):
 
     @commands.Cog.listener("on_button_click")
     async def AcoesAutoButtonListener(self, inter: disnake.MessageInteraction):
-        if inter.component.custom_id.startswith("AcoesAutoMsgBtn:"):
+        cid = inter.component.custom_id
+        if cid.startswith("AcoesAutoMsgBtn:"):
             await _handle_auto_mensagem_button(inter)
             return
 
-        scope = _acoes_scope(inter.component.custom_id)
-        if scope:
-            ok, reason = avaliar_permissao(inter.user.id, scope)
-            if not ok:
-                return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)  # noqa: F403
-
-        if inter.component.custom_id == "GerenciarAcoesAutomaticas":
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            components = Panels.ObterPainelInicial(inter)
-            await _v2_edit_original(inter, components)
-
-        elif inter.component.custom_id == "AcessarRepostagemAcoesAuto":
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            components = Panels.ObterPainelRepostagem(inter)
-            await _v2_edit_original(inter, components)
-
-        elif inter.component.custom_id == "AcessarLimpezaAcoesAuto":
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            components = Panels.ObterPainelLimpeza(inter)
-            await _v2_edit_original(inter, components)
-
-        elif inter.component.custom_id == "AcessarMensagensAcoesAuto":
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            components = Panels.ObterPainelMensagens(inter)
-            await _v2_edit_original(inter, components)
-
-        elif inter.component.custom_id == "AcessarReacoesAcoesAuto":
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            components = Panels.ObterPainelReacoes(inter)
-            await _v2_edit_original(inter, components)
-
-        elif inter.component.custom_id == "AcessarContMembrosAcoesAuto":
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            components = Panels.ObterPainelContMembros(inter)
-            await _v2_edit_original(inter, components)
-
-        elif inter.component.custom_id == "AcessarFechamentoAcoesAuto":
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            components = Panels.ObterPainelFechamentoCanais(inter)
-            await _v2_edit_original(inter, components)
-
-        elif inter.component.custom_id.startswith("AtivarDesativarSistemaAcoesAuto_"):
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            sistema = inter.component.custom_id.replace("AtivarDesativarSistemaAcoesAuto_", "")
-
-            db = ObterDatabase()
-            if sistema == "fechamento_canais":
-                _ensure_fechamento(db)
-            db[sistema]["sistema"] = not db[sistema]["sistema"]
-
-            with open("Database/Server/acoesauto.json", "w") as newf:
-                newdb = json.dump(db, newf, indent=4)
-            
-            if sistema == "repostagem":
+        with audit_context(inter=inter, source="panel.acoes_auto", extra={"custom_id": cid}):
+            scope = _acoes_scope(cid)
+            if scope:
+                ok, reason = avaliar_permissao(inter.user.id, scope)
+                if not ok:
+                    return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)  # noqa: F403
+    
+            if cid == "GerenciarAcoesAutomaticas":
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                components = Panels.ObterPainelInicial(inter)
+                await _v2_edit_original(inter, components)
+    
+            elif cid == "AcessarRepostagemAcoesAuto":
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
                 components = Panels.ObterPainelRepostagem(inter)
                 await _v2_edit_original(inter, components)
-            elif sistema == "limpeza":
+    
+            elif cid == "AcessarLimpezaAcoesAuto":
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
                 components = Panels.ObterPainelLimpeza(inter)
                 await _v2_edit_original(inter, components)
-            elif sistema == "mensagens":
+    
+            elif cid == "AcessarMensagensAcoesAuto":
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
                 components = Panels.ObterPainelMensagens(inter)
                 await _v2_edit_original(inter, components)
-            elif sistema == "reacoes":
+    
+            elif cid == "AcessarReacoesAcoesAuto":
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
                 components = Panels.ObterPainelReacoes(inter)
                 await _v2_edit_original(inter, components)
-            elif sistema == "cont_membros":
+    
+            elif cid == "AcessarContMembrosAcoesAuto":
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
                 components = Panels.ObterPainelContMembros(inter)
                 await _v2_edit_original(inter, components)
-                if db.get("cont_membros", {}).get("sistema"):
-                    try:
-                        asyncio.create_task(_cont_membros_update_guild(self.bot, inter.guild, db.get("cont_membros", {})))
-                    except Exception:
-                        pass
-            elif sistema == "fechamento_canais":
+    
+            elif cid == "AcessarFechamentoAcoesAuto":
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
                 components = Panels.ObterPainelFechamentoCanais(inter)
                 await _v2_edit_original(inter, components)
-
-
-        elif inter.component.custom_id == "ConfigurarSistemaLimpeza":
-            await inter.response.send_modal(Modals.AlterarLimpezaModal())
-        elif inter.component.custom_id == "ConfigurarSistemaMensagens":
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            components = Panels.ObterPainelMensagensTipo(inter)
-            await _v2_edit_original(inter, components)
-        elif inter.component.custom_id == "ConfigurarSistemaReacoes":
-            await inter.response.send_modal(Modals.AlterarReacaoModal())
-        elif inter.component.custom_id == "ContMembros_ToggleSistema":
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            db = ObterDatabase()
-            cont_membros = _ensure_cont_membros(db)
-            cont_membros["sistema"] = not bool(cont_membros.get("sistema"))
-            with open("Database/Server/acoesauto.json", "w") as f:
-                json.dump(db, f, indent=4)
-            components = Panels.ObterPainelContMembros(inter)
-            await _v2_edit_original(inter, components)
-            if cont_membros.get("sistema"):
-                try:
-                    asyncio.create_task(_cont_membros_update_guild(self.bot, inter.guild, cont_membros))
-                except Exception:
-                    pass
-        elif inter.component.custom_id == "ContMembros_Adicionar":
-            await inter.response.send_modal(Modals.AdicionarContadorModal())
-        elif inter.component.custom_id == "ContMembros_Remover":
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            components = Panels.ObterPainelContMembrosRemover(inter)
-            await _v2_edit_original(inter, components)
-        elif inter.component.custom_id == "ContMembros_AtualizarAgora":
-            await _v2_edit_response(inter, _loading_components(inter, "Atualizando contadores..."))
-            db = ObterDatabase()
-            cont_membros = _ensure_cont_membros(db)
-            if cont_membros.get("sistema"):
-                try:
-                    asyncio.create_task(_cont_membros_update_guild(self.bot, inter.guild, cont_membros))
-                except Exception:
-                    pass
-            components = Panels.ObterPainelContMembros(inter)
-            await _v2_edit_original(inter, components)
-        elif inter.component.custom_id == "ContMembros_TrocarEstilo":
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            db = ObterDatabase()
-            cont_membros = _ensure_cont_membros(db)
-            estilo_atual = cont_membros.get("estilo", 0)
-            try:
-                estilo_atual = int(estilo_atual)
-            except Exception:
-                estilo_atual = 0
-            cont_membros["estilo"] = (estilo_atual + 1) % 4
-            with open("Database/Server/acoesauto.json", "w") as f:
-                json.dump(db, f, indent=4)
-            components = Panels.ObterPainelContMembros(inter)
-            await _v2_edit_original(inter, components)
-            if cont_membros.get("sistema"):
-                try:
-                    asyncio.create_task(_cont_membros_update_guild(self.bot, inter.guild, cont_membros))
-                except Exception:
-                    pass
-        elif inter.component.custom_id == "ContMembros_VoltarGerenciar":
-            _PENDING_CONT_MEMBERS.pop(str(inter.user.id), None)
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            components = Panels.ObterPainelContMembros(inter)
-            await _v2_edit_original(inter, components)
-        elif inter.component.custom_id.startswith("ContMembros_VoltarSelecionarCanal:"):
-            user_id = inter.component.custom_id.split(":", 1)[1]
-            pending = _PENDING_CONT_MEMBERS.get(user_id)
-            prefixo = pending.get("prefixo") if isinstance(pending, dict) else None
-            if not prefixo:
-                _PENDING_CONT_MEMBERS.pop(user_id, None)
+    
+            elif cid.startswith("AtivarDesativarSistemaAcoesAuto_"):
                 await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                sistema = cid.replace("AtivarDesativarSistemaAcoesAuto_", "")
+    
+                db = ObterDatabase()
+                if sistema == "fechamento_canais":
+                    _ensure_fechamento(db)
+                db[sistema]["sistema"] = not db[sistema]["sistema"]
+    
+                _save_db(db)
+                
+                if sistema == "repostagem":
+                    components = Panels.ObterPainelRepostagem(inter)
+                    await _v2_edit_original(inter, components)
+                elif sistema == "limpeza":
+                    components = Panels.ObterPainelLimpeza(inter)
+                    await _v2_edit_original(inter, components)
+                elif sistema == "mensagens":
+                    components = Panels.ObterPainelMensagens(inter)
+                    await _v2_edit_original(inter, components)
+                elif sistema == "reacoes":
+                    components = Panels.ObterPainelReacoes(inter)
+                    await _v2_edit_original(inter, components)
+                elif sistema == "cont_membros":
+                    components = Panels.ObterPainelContMembros(inter)
+                    await _v2_edit_original(inter, components)
+                    if db.get("cont_membros", {}).get("sistema"):
+                        try:
+                            asyncio.create_task(_cont_membros_update_guild(self.bot, inter.guild, db.get("cont_membros", {})))
+                        except Exception:
+                            pass
+                elif sistema == "fechamento_canais":
+                    components = Panels.ObterPainelFechamentoCanais(inter)
+                    await _v2_edit_original(inter, components)
+    
+    
+            elif cid == "ConfigurarSistemaLimpeza":
+                await inter.response.send_modal(Modals.AlterarLimpezaModal())
+            elif cid == "ConfigurarSistemaMensagens":
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                components = Panels.ObterPainelMensagensTipo(inter)
+                await _v2_edit_original(inter, components)
+            elif cid == "ConfigurarSistemaReacoes":
+                await inter.response.send_modal(Modals.AlterarReacaoModal())
+            elif cid == "ContMembros_ToggleSistema":
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                db = ObterDatabase()
+                cont_membros = _ensure_cont_membros(db)
+                cont_membros["sistema"] = not bool(cont_membros.get("sistema"))
+                _save_db(db)
                 components = Panels.ObterPainelContMembros(inter)
                 await _v2_edit_original(inter, components)
-            else:
-                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-                components = Panels.ObterPainelContMembrosSelecionarCanal(inter, prefixo, user_id)
-                await _v2_edit_original(inter, components)
-        elif inter.component.custom_id == "ConfigurarSistemaFechamento":
-            await inter.response.send_modal(Modals.AlterarFechamentoModal())
-        elif inter.component.custom_id == "ConfigurarSistemaFechamentoMensagens":
-            await inter.response.send_modal(Modals.AlterarFechamentoMensagensModal())
-        elif inter.component.custom_id == "MensagensBasico":
-            await inter.response.send_modal(Modals.AlterarMensagensModal())
-        elif inter.component.custom_id == "MensagensConteudo":
-            await inter.response.send_modal(Modals.AlterarMensagensConteudoModal())
-        elif inter.component.custom_id == "MensagensEmbed":
-            await inter.response.send_modal(Modals.AlterarMensagensEmbedModal())
-        elif inter.component.custom_id == "MensagensContainer":
-            await inter.response.send_modal(Modals.AlterarMensagensContainerModal())
-        elif inter.component.custom_id == "MensagensBotao":
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            components = Panels.ObterPainelMensagensBotao(inter)
-            await _v2_edit_original(inter, components)
-        elif inter.component.custom_id == "MensagensBotaoLabel":
-            await inter.response.send_modal(Modals.AlterarMensagensBotaoLabelModal())
-        elif inter.component.custom_id == "MensagensBotaoResposta":
-            await inter.response.send_modal(Modals.AlterarMensagensBotaoRespostaModal())
-        elif inter.component.custom_id.startswith("MensagensBotaoModo_"):
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            mode = inter.component.custom_id.replace("MensagensBotaoModo_", "").strip()
-            db = ObterDatabase()
-            mensagens = _ensure_mensagens(db)
-            mensagens.setdefault("button", {})
-            mensagens["button"]["mode"] = _normalize_button_mode(mode)
-            with open("Database/Server/acoesauto.json", "w") as f:
-                json.dump(db, f, indent=4)
-            components = Panels.ObterPainelMensagensBotao(inter)
-            await _v2_edit_original(inter, components)
-        elif inter.component.custom_id.startswith("MensagensBotaoStyle_"):
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            style = inter.component.custom_id.replace("MensagensBotaoStyle_", "").strip()
-            db = ObterDatabase()
-            mensagens = _ensure_mensagens(db)
-            mensagens.setdefault("button", {})
-            mensagens["button"]["style"] = _normalize_button_style(style)
-            with open("Database/Server/acoesauto.json", "w") as f:
-                json.dump(db, f, indent=4)
-            components = Panels.ObterPainelMensagensBotao(inter)
-            await _v2_edit_original(inter, components)
-        elif inter.component.custom_id == "MensagensPorCanal":
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            components = Panels.ObterPainelMensagensPorCanal(inter)
-            await _v2_edit_original(inter, components)
-        elif inter.component.custom_id == "MensagensPorCanalSimples":
-            await inter.response.send_modal(Modals.AlterarMensagensPorCanalSimplesModal())
-        elif inter.component.custom_id == "MensagensPorCanalEmbed":
-            await inter.response.send_modal(Modals.AlterarMensagensPorCanalEmbedModal())
-        elif inter.component.custom_id == "MensagensPorCanalContainer":
-            await inter.response.send_modal(Modals.AlterarMensagensPorCanalContainerModal())
-        elif inter.component.custom_id == "MensagensPorCanalBotao":
-            await inter.response.send_modal(Modals.AlterarMensagensPorCanalBotaoModal())
-        elif inter.component.custom_id == "MensagensPorCanalResposta":
-            await inter.response.send_modal(Modals.AlterarMensagensPorCanalRespostaModal())
-        elif inter.component.custom_id == "MensagensPorCanalRemover":
-            await inter.response.send_modal(Modals.AlterarMensagensPorCanalRemoverModal())
-        elif inter.component.custom_id == "MensagensPorCanalLimpar":
-            await inter.response.send_modal(Modals.AlterarMensagensPorCanalLimparModal())
-        elif inter.component.custom_id == "MensagensConfigVoltar":
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            components = Panels.ObterPainelMensagensConfig(inter)
-            await _v2_edit_original(inter, components)
-        elif inter.component.custom_id == "MensagensEscolherTipo":
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            components = Panels.ObterPainelMensagensTipo(inter)
-            await _v2_edit_original(inter, components)
-        elif inter.component.custom_id.startswith("MensagensTipo_"):
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            tipo = inter.component.custom_id.replace("MensagensTipo_", "").strip()
-            db = ObterDatabase()
-            mensagens = _ensure_mensagens(db)
-            if tipo not in ("simple", "embed", "container"):
-                tipo = "simple"
-            mensagens["tipo"] = tipo or "simple"
-            with open("Database/Server/acoesauto.json", "w") as f:
-                json.dump(db, f, indent=4)
-            components = Panels.ObterPainelMensagensConfig(inter)
-            await _v2_edit_original(inter, components)
-        elif inter.component.custom_id.startswith("AlternarNotifFechamento_"):
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            tipo = inter.component.custom_id.replace("AlternarNotifFechamento_", "")
-            db = ObterDatabase()
-            fechamento = _ensure_fechamento(db)
-            notificar = fechamento.get("notificar", {})
-            if tipo in notificar:
-                notificar[tipo] = not notificar.get(tipo, True)
-            fechamento["notificar"] = notificar
-            with open("Database/Server/acoesauto.json", "w") as f:
-                json.dump(db, f, indent=4)
-            components = Panels.ObterPainelFechamentoCanais(inter)
-            await _v2_edit_original(inter, components)
-
-    @commands.Cog.listener("on_dropdown")
-    async def AcoesAutoDropdownListener(self, inter: disnake.MessageInteraction):
-        scope = _acoes_scope(inter.component.custom_id)
-        if scope:
-            ok, reason = avaliar_permissao(inter.user.id, scope)
-            if not ok:
-                return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)  # noqa: F403
-
-        cid = inter.component.custom_id
-
-        if cid == "ContMembros_SelectContador":
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            db = ObterDatabase()
-            cont_membros = _ensure_cont_membros(db)
-            contadores = cont_membros.get("contadores", [])
-            try:
-                idx = int(inter.values[0])
-            except Exception:
-                idx = -1
-            if isinstance(contadores, list) and 0 <= idx < len(contadores):
-                contadores.pop(idx)
-                cont_membros["contadores"] = contadores
-                with open("Database/Server/acoesauto.json", "w") as f:
-                    json.dump(db, f, indent=4)
-            components = Panels.ObterPainelContMembros(inter)
-            await _v2_edit_original(inter, components)
-            return
-
-        if cid.startswith("ContMembros_SelecionarCanal:"):
-            user_id = cid.split(":", 1)[1]
-            if user_id != str(inter.user.id):
-                return await inter.response.send_message(f"{negativo} Selecao invalida.", ephemeral=True)  # noqa: F403
-            pending = _PENDING_CONT_MEMBERS.get(user_id)
-            if not isinstance(pending, dict):
-                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-                components = Panels.ObterPainelContMembros(inter)
-                await _v2_edit_original(inter, components)
-                return
-            if pending.get("guild_id") and inter.guild and int(pending["guild_id"]) != int(inter.guild.id):
-                _PENDING_CONT_MEMBERS.pop(user_id, None)
-                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-                components = Panels.ObterPainelContMembros(inter)
-                await _v2_edit_original(inter, components)
-                return
-
-            canal_id = inter.values[0]
-            canal = inter.guild.get_channel(int(canal_id)) if inter.guild else None
-            if not isinstance(canal, disnake.VoiceChannel):
-                return await inter.response.send_message(
-                    f"{negativo} Selecione um canal de voz.",  # noqa: F403
-                    ephemeral=True,
-                )
-            pending["canal_id"] = int(canal_id)
-            prefixo = pending.get("prefixo") or "Contador"
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            components = Panels.ObterPainelContMembrosSelecionarCargo(inter, str(prefixo), str(canal_id), user_id)
-            await _v2_edit_original(inter, components)
-            return
-
-        if cid.startswith("ContMembros_SelecionarCargo:"):
-            user_id = cid.split(":", 1)[1]
-            if user_id != str(inter.user.id):
-                return await inter.response.send_message(f"{negativo} Selecao invalida.", ephemeral=True)  # noqa: F403
-            pending = _PENDING_CONT_MEMBERS.get(user_id)
-            if not isinstance(pending, dict):
-                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-                components = Panels.ObterPainelContMembros(inter)
-                await _v2_edit_original(inter, components)
-                return
-            canal_id = pending.get("canal_id")
-            prefixo = pending.get("prefixo")
-            if not canal_id or not prefixo:
-                _PENDING_CONT_MEMBERS.pop(user_id, None)
-                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-                components = Panels.ObterPainelContMembros(inter)
-                await _v2_edit_original(inter, components)
-                return
-
-            try:
-                cargo_id = int(inter.values[0])
-            except Exception:
-                return await inter.response.send_message(f"{negativo} Cargo invalido.", ephemeral=True)  # noqa: F403
-
-            canal = inter.guild.get_channel(int(canal_id)) if inter.guild else None
-            cargo = inter.guild.get_role(int(cargo_id)) if inter.guild else None
-            if not canal or not isinstance(canal, disnake.VoiceChannel) or not cargo:
-                return await inter.response.send_message(
-                    f"{negativo} Nao foi possivel validar canal/cargo.",  # noqa: F403
-                    ephemeral=True,
-                )
-
-            db = ObterDatabase()
-            cont_membros = _ensure_cont_membros(db)
-            contadores = cont_membros.get("contadores", [])
-            if not isinstance(contadores, list):
-                contadores = []
-            novo_contadores: List[dict] = []
-            for entry in contadores:
-                if not isinstance(entry, dict):
-                    continue
-                entry_gid = entry.get("guild_id")
-                entry_canal = entry.get("canal_id")
-                if inter.guild and entry_gid is not None:
+                if cont_membros.get("sistema"):
                     try:
-                        if int(entry_gid) != int(inter.guild.id):
-                            novo_contadores.append(entry)
-                            continue
-                    except Exception:
-                        continue
-                if entry_canal is not None:
-                    try:
-                        if int(entry_canal) == int(canal_id):
-                            continue
+                        asyncio.create_task(_cont_membros_update_guild(self.bot, inter.guild, cont_membros))
                     except Exception:
                         pass
-                novo_contadores.append(entry)
-
-            novo_contadores.append(
-                {
-                    "guild_id": inter.guild.id if inter.guild else None,
-                    "canal_id": int(canal_id),
-                    "cargo_id": int(cargo_id),
-                    "prefixo": str(prefixo),
-                }
-            )
-            cont_membros["contadores"] = novo_contadores
-
-            with open("Database/Server/acoesauto.json", "w") as f:
-                json.dump(db, f, indent=4)
-
-            _PENDING_CONT_MEMBERS.pop(user_id, None)
-
-            if cont_membros.get("sistema"):
+            elif cid == "ContMembros_Adicionar":
+                await inter.response.send_modal(Modals.AdicionarContadorModal())
+            elif cid == "ContMembros_Remover":
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                components = Panels.ObterPainelContMembrosRemover(inter)
+                await _v2_edit_original(inter, components)
+            elif cid == "ContMembros_AtualizarAgora":
+                await _v2_edit_response(inter, _loading_components(inter, "Atualizando contadores..."))
+                db = ObterDatabase()
+                cont_membros = _ensure_cont_membros(db)
+                if cont_membros.get("sistema"):
+                    try:
+                        asyncio.create_task(_cont_membros_update_guild(self.bot, inter.guild, cont_membros))
+                    except Exception:
+                        pass
+                components = Panels.ObterPainelContMembros(inter)
+                await _v2_edit_original(inter, components)
+            elif cid == "ContMembros_TrocarEstilo":
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                db = ObterDatabase()
+                cont_membros = _ensure_cont_membros(db)
+                estilo_atual = cont_membros.get("estilo", 0)
                 try:
-                    asyncio.create_task(_cont_membros_update_guild(self.bot, inter.guild, cont_membros))
+                    estilo_atual = int(estilo_atual)
                 except Exception:
-                    pass
+                    estilo_atual = 0
+                cont_membros["estilo"] = (estilo_atual + 1) % 4
+                _save_db(db)
+                components = Panels.ObterPainelContMembros(inter)
+                await _v2_edit_original(inter, components)
+                if cont_membros.get("sistema"):
+                    try:
+                        asyncio.create_task(_cont_membros_update_guild(self.bot, inter.guild, cont_membros))
+                    except Exception:
+                        pass
+            elif cid == "ContMembros_VoltarGerenciar":
+                _PENDING_CONT_MEMBERS.pop(str(inter.user.id), None)
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                components = Panels.ObterPainelContMembros(inter)
+                await _v2_edit_original(inter, components)
+            elif cid.startswith("ContMembros_VoltarSelecionarCanal:"):
+                user_id = cid.split(":", 1)[1]
+                pending = _PENDING_CONT_MEMBERS.get(user_id)
+                prefixo = pending.get("prefixo") if isinstance(pending, dict) else None
+                if not prefixo:
+                    _PENDING_CONT_MEMBERS.pop(user_id, None)
+                    await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                    components = Panels.ObterPainelContMembros(inter)
+                    await _v2_edit_original(inter, components)
+                else:
+                    await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                    components = Panels.ObterPainelContMembrosSelecionarCanal(inter, prefixo, user_id)
+                    await _v2_edit_original(inter, components)
+            elif cid == "ConfigurarSistemaFechamento":
+                await inter.response.send_modal(Modals.AlterarFechamentoModal())
+            elif cid == "ConfigurarSistemaFechamentoMensagens":
+                await inter.response.send_modal(Modals.AlterarFechamentoMensagensModal())
+            elif cid == "MensagensBasico":
+                await inter.response.send_modal(Modals.AlterarMensagensModal())
+            elif cid == "MensagensConteudo":
+                await inter.response.send_modal(Modals.AlterarMensagensConteudoModal())
+            elif cid == "MensagensEmbed":
+                await inter.response.send_modal(Modals.AlterarMensagensEmbedModal())
+            elif cid == "MensagensContainer":
+                await inter.response.send_modal(Modals.AlterarMensagensContainerModal())
+            elif cid == "MensagensBotao":
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                components = Panels.ObterPainelMensagensBotao(inter)
+                await _v2_edit_original(inter, components)
+            elif cid == "MensagensBotaoLabel":
+                await inter.response.send_modal(Modals.AlterarMensagensBotaoLabelModal())
+            elif cid == "MensagensBotaoResposta":
+                await inter.response.send_modal(Modals.AlterarMensagensBotaoRespostaModal())
+            elif cid.startswith("MensagensBotaoModo_"):
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                mode = cid.replace("MensagensBotaoModo_", "").strip()
+                db = ObterDatabase()
+                mensagens = _ensure_mensagens(db)
+                mensagens.setdefault("button", {})
+                mensagens["button"]["mode"] = _normalize_button_mode(mode)
+                _save_db(db)
+                components = Panels.ObterPainelMensagensBotao(inter)
+                await _v2_edit_original(inter, components)
+            elif cid.startswith("MensagensBotaoStyle_"):
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                style = cid.replace("MensagensBotaoStyle_", "").strip()
+                db = ObterDatabase()
+                mensagens = _ensure_mensagens(db)
+                mensagens.setdefault("button", {})
+                mensagens["button"]["style"] = _normalize_button_style(style)
+                _save_db(db)
+                components = Panels.ObterPainelMensagensBotao(inter)
+                await _v2_edit_original(inter, components)
+            elif cid == "MensagensPorCanal":
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                components = Panels.ObterPainelMensagensPorCanal(inter)
+                await _v2_edit_original(inter, components)
+            elif cid == "MensagensPorCanalSimples":
+                await inter.response.send_modal(Modals.AlterarMensagensPorCanalSimplesModal())
+            elif cid == "MensagensPorCanalEmbed":
+                await inter.response.send_modal(Modals.AlterarMensagensPorCanalEmbedModal())
+            elif cid == "MensagensPorCanalContainer":
+                await inter.response.send_modal(Modals.AlterarMensagensPorCanalContainerModal())
+            elif cid == "MensagensPorCanalBotao":
+                await inter.response.send_modal(Modals.AlterarMensagensPorCanalBotaoModal())
+            elif cid == "MensagensPorCanalResposta":
+                await inter.response.send_modal(Modals.AlterarMensagensPorCanalRespostaModal())
+            elif cid == "MensagensPorCanalRemover":
+                await inter.response.send_modal(Modals.AlterarMensagensPorCanalRemoverModal())
+            elif cid == "MensagensPorCanalLimpar":
+                await inter.response.send_modal(Modals.AlterarMensagensPorCanalLimparModal())
+            elif cid == "MensagensConfigVoltar":
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                components = Panels.ObterPainelMensagensConfig(inter)
+                await _v2_edit_original(inter, components)
+            elif cid == "MensagensEscolherTipo":
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                components = Panels.ObterPainelMensagensTipo(inter)
+                await _v2_edit_original(inter, components)
+            elif cid.startswith("MensagensTipo_"):
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                tipo = cid.replace("MensagensTipo_", "").strip()
+                db = ObterDatabase()
+                mensagens = _ensure_mensagens(db)
+                if tipo not in ("simple", "embed", "container"):
+                    tipo = "simple"
+                mensagens["tipo"] = tipo or "simple"
+                _save_db(db)
+                components = Panels.ObterPainelMensagensConfig(inter)
+                await _v2_edit_original(inter, components)
+            elif cid.startswith("AlternarNotifFechamento_"):
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                tipo = cid.replace("AlternarNotifFechamento_", "")
+                db = ObterDatabase()
+                fechamento = _ensure_fechamento(db)
+                notificar = fechamento.get("notificar", {})
+                if tipo in notificar:
+                    notificar[tipo] = not notificar.get(tipo, True)
+                fechamento["notificar"] = notificar
+                _save_db(db)
+                components = Panels.ObterPainelFechamentoCanais(inter)
+                await _v2_edit_original(inter, components)
+    
+    @commands.Cog.listener("on_dropdown")
+    async def AcoesAutoDropdownListener(self, inter: disnake.MessageInteraction):
+        cid = inter.component.custom_id
+        with audit_context(inter=inter, source="panel.acoes_auto", extra={"custom_id": cid}):
+            scope = _acoes_scope(cid)
+            if scope:
+                ok, reason = avaliar_permissao(inter.user.id, scope)
+                if not ok:
+                    return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)  # noqa: F403
 
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            components = Panels.ObterPainelContMembros(inter)
-            await _v2_edit_original(inter, components)
-            return
-
+            if cid == "ContMembros_SelectContador":
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                db = ObterDatabase()
+                cont_membros = _ensure_cont_membros(db)
+                contadores = cont_membros.get("contadores", [])
+                try:
+                    idx = int(inter.values[0])
+                except Exception:
+                    idx = -1
+                if isinstance(contadores, list) and 0 <= idx < len(contadores):
+                    contadores.pop(idx)
+                    cont_membros["contadores"] = contadores
+                    _save_db(db)
+                components = Panels.ObterPainelContMembros(inter)
+                await _v2_edit_original(inter, components)
+                return
+    
+            if cid.startswith("ContMembros_SelecionarCanal:"):
+                user_id = cid.split(":", 1)[1]
+                if user_id != str(inter.user.id):
+                    return await inter.response.send_message(f"{negativo} Selecao invalida.", ephemeral=True)  # noqa: F403
+                pending = _PENDING_CONT_MEMBERS.get(user_id)
+                if not isinstance(pending, dict):
+                    await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                    components = Panels.ObterPainelContMembros(inter)
+                    await _v2_edit_original(inter, components)
+                    return
+                if pending.get("guild_id") and inter.guild and int(pending["guild_id"]) != int(inter.guild.id):
+                    _PENDING_CONT_MEMBERS.pop(user_id, None)
+                    await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                    components = Panels.ObterPainelContMembros(inter)
+                    await _v2_edit_original(inter, components)
+                    return
+    
+                canal_id = inter.values[0]
+                canal = inter.guild.get_channel(int(canal_id)) if inter.guild else None
+                if not isinstance(canal, disnake.VoiceChannel):
+                    return await inter.response.send_message(
+                        f"{negativo} Selecione um canal de voz.",  # noqa: F403
+                        ephemeral=True,
+                    )
+                pending["canal_id"] = int(canal_id)
+                prefixo = pending.get("prefixo") or "Contador"
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                components = Panels.ObterPainelContMembrosSelecionarCargo(inter, str(prefixo), str(canal_id), user_id)
+                await _v2_edit_original(inter, components)
+                return
+    
+            if cid.startswith("ContMembros_SelecionarCargo:"):
+                user_id = cid.split(":", 1)[1]
+                if user_id != str(inter.user.id):
+                    return await inter.response.send_message(f"{negativo} Selecao invalida.", ephemeral=True)  # noqa: F403
+                pending = _PENDING_CONT_MEMBERS.get(user_id)
+                if not isinstance(pending, dict):
+                    await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                    components = Panels.ObterPainelContMembros(inter)
+                    await _v2_edit_original(inter, components)
+                    return
+                canal_id = pending.get("canal_id")
+                prefixo = pending.get("prefixo")
+                if not canal_id or not prefixo:
+                    _PENDING_CONT_MEMBERS.pop(user_id, None)
+                    await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                    components = Panels.ObterPainelContMembros(inter)
+                    await _v2_edit_original(inter, components)
+                    return
+    
+                try:
+                    cargo_id = int(inter.values[0])
+                except Exception:
+                    return await inter.response.send_message(f"{negativo} Cargo invalido.", ephemeral=True)  # noqa: F403
+    
+                canal = inter.guild.get_channel(int(canal_id)) if inter.guild else None
+                cargo = inter.guild.get_role(int(cargo_id)) if inter.guild else None
+                if not canal or not isinstance(canal, disnake.VoiceChannel) or not cargo:
+                    return await inter.response.send_message(
+                        f"{negativo} Nao foi possivel validar canal/cargo.",  # noqa: F403
+                        ephemeral=True,
+                    )
+    
+                db = ObterDatabase()
+                cont_membros = _ensure_cont_membros(db)
+                contadores = cont_membros.get("contadores", [])
+                if not isinstance(contadores, list):
+                    contadores = []
+                novo_contadores: List[dict] = []
+                for entry in contadores:
+                    if not isinstance(entry, dict):
+                        continue
+                    entry_gid = entry.get("guild_id")
+                    entry_canal = entry.get("canal_id")
+                    if inter.guild and entry_gid is not None:
+                        try:
+                            if int(entry_gid) != int(inter.guild.id):
+                                novo_contadores.append(entry)
+                                continue
+                        except Exception:
+                            continue
+                    if entry_canal is not None:
+                        try:
+                            if int(entry_canal) == int(canal_id):
+                                continue
+                        except Exception:
+                            pass
+                    novo_contadores.append(entry)
+    
+                novo_contadores.append(
+                    {
+                        "guild_id": inter.guild.id if inter.guild else None,
+                        "canal_id": int(canal_id),
+                        "cargo_id": int(cargo_id),
+                        "prefixo": str(prefixo),
+                    }
+                )
+                cont_membros["contadores"] = novo_contadores
+    
+                _save_db(db)
+    
+                _PENDING_CONT_MEMBERS.pop(user_id, None)
+    
+                if cont_membros.get("sistema"):
+                    try:
+                        asyncio.create_task(_cont_membros_update_guild(self.bot, inter.guild, cont_membros))
+                    except Exception:
+                        pass
+    
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                components = Panels.ObterPainelContMembros(inter)
+                await _v2_edit_original(inter, components)
+                return
+    
 def setup(bot: commands.Bot):
     bot.add_cog(AcoesAutoCommand(bot))

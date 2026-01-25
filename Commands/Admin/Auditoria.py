@@ -6,17 +6,26 @@ import disnake
 from disnake import ui
 from disnake.ext import commands
 
-from Functions.Auditoria import clear_audit_logs, list_audit_logs, load_audit_config, save_audit_config
+from Functions.Auditoria import audit_context, clear_audit_logs, list_audit_logs, load_audit_config, save_audit_config
 from Functions.CarregarEmojis import *  # noqa: F403
 from Functions.VerificarPerms import VerificarDM, avaliar_permissao
 
 
 _CATEGORY_LABELS = {
-    "produtos": "Produtos",
+    "sistema": "Sistema",
+    "permissoes": "Permissoes",
+    "auditoria": "Auditoria",
+    "definicoes": "Definicoes",
+    "ecloud": "OAuth2/ECloud",
+    "boasvindas": "Boas-vindas",
+    "protecao": "Protecao",
+    "acoes_auto": "Acoes automaticas",
+    "vendas": "Vendas",
     "pagamentos": "Pagamentos",
+    "produtos": "Produtos",
+    "saldo": "Saldo",
     "giveaways": "Giveaways",
     "tickets": "Tickets",
-    "sistema": "Sistema",
 }
 
 _LOG_LIMITS = (5, 10, 25)
@@ -159,6 +168,24 @@ def _short_value(value: Any) -> str:
     return _truncate(value, 80)
 
 
+def _summarize_changes(changes: List[Dict[str, Any]]) -> str:
+    if not changes:
+        return ""
+    adds = sum(1 for item in changes if str(item.get("kind") or "") == "add")
+    removes = sum(1 for item in changes if str(item.get("kind") or "") == "remove")
+    updates = sum(1 for item in changes if str(item.get("kind") or "update") == "update")
+    parts = []
+    if adds:
+        parts.append(f"{adds} adicoes")
+    if removes:
+        parts.append(f"{removes} remocoes")
+    if updates:
+        parts.append(f"{updates} alteracoes")
+    if not parts:
+        return ""
+    return f"{len(changes)} ({', '.join(parts)})"
+
+
 def _truncate_block(text: str, limit: int = 3500) -> str:
     if len(text) <= limit:
         return text
@@ -170,10 +197,12 @@ def _format_changes_block(changes: List[Dict[str, Any]]) -> str:
         return ""
     lines = []
     for item in changes[:_MAX_CHANGES]:
+        kind = str(item.get("kind") or "update").lower()
+        prefix = {"add": "+", "remove": "-", "update": "~"}.get(kind, "~")
         path = _truncate(item.get("path") or "campo", 32)
         before = _truncate(item.get("before", "<unset>"), 32)
         after = _truncate(item.get("after", "<unset>"), 32)
-        lines.append(f"{path}: {before} -> {after}")
+        lines.append(f"{prefix} {path}: {before} -> {after}")
     if len(changes) > _MAX_CHANGES:
         lines.append(f"... +{len(changes) - _MAX_CHANGES} mudancas")
     return "```\n" + "\n".join(lines) + "\n```"
@@ -222,9 +251,11 @@ def _format_log_card(
     user_text = f"<@{user_id}>" if user_id else user_tag
     target_text = _format_target(entry.get("target"))
     channel_id = None
+    source_text = ""
     context = entry.get("context") or {}
     if isinstance(context, dict):
         channel_id = context.get("channel_id")
+        source_text = str(context.get("source") or "").strip()
     channel_text = f"<#{channel_id}>" if channel_id else ""
 
     header = f"{mensagem} **{_truncate(label, 72)}**"  # noqa: F403
@@ -235,9 +266,14 @@ def _format_log_card(
         lines.append(f"{procurar} **Alvo:** `{_truncate(target_text, 120)}`")  # noqa: F403
     if channel_text:
         lines.append(f"{canal} **Canal:** {channel_text}")  # noqa: F403
+    if source_text:
+        lines.append(f"{config2} **Origem:** `{_truncate(source_text, 80)}`")  # noqa: F403
 
     if not compact:
         changes = entry.get("changes") or []
+        changes_summary = _summarize_changes(changes)
+        if changes_summary:
+            lines.append(f"{config3} **Mudancas:** {changes_summary}")  # noqa: F403
         if include_changes and changes:
             lines.append("**Mudancas**")
             lines.append(_format_changes_block(changes))
@@ -269,14 +305,24 @@ def _format_log_compact_block(entries: List[Dict[str, Any]]) -> str:
         user_tag = entry.get("user_tag") or "Sistema"
         user_text = f"<@{user_id}>" if user_id else user_tag
         target_text = _format_target(entry.get("target"))
+        source_text = ""
+        context = entry.get("context") or {}
+        if isinstance(context, dict):
+            source_text = str(context.get("source") or "").strip()
+        changes = entry.get("changes") or []
+        changes_summary = _summarize_changes(changes)
 
         lines = [
             f"{mensagem} **{_truncate(label, 72)}**",  # noqa: F403
             f"-# {clock} {when} • {config2} {category} • {user} {user_text}",  # noqa: F403
             f"{config3} **Acao:** `{_truncate(action, 120)}`",  # noqa: F403
         ]
+        if changes_summary:
+            lines.append(f"{config3} **Mudancas:** {changes_summary}")  # noqa: F403
         if target_text:
             lines.append(f"{procurar} **Alvo:** `{_truncate(target_text, 120)}`")  # noqa: F403
+        if source_text:
+            lines.append(f"{config2} **Origem:** `{_truncate(source_text, 80)}`")  # noqa: F403
         blocks.append("\n".join(lines))
     if not blocks:
         return f"{negativo} `Nenhum evento encontrado.`"  # noqa: F403
@@ -621,12 +667,13 @@ class Modals:
                 max_entries = None
 
             await _v2_edit_response(inter, _loading_components(inter, "Salvando retencao..."))
-            cfg = load_audit_config()
-            if days is not None:
-                cfg["retention_days"] = days
-            if max_entries is not None:
-                cfg["max_entries"] = max_entries
-            save_audit_config(cfg)
+            with audit_context(inter=inter, source="panel.auditoria", extra={"modal": "Retencao"}):
+                cfg = load_audit_config()
+                if days is not None:
+                    cfg["retention_days"] = days
+                if max_entries is not None:
+                    cfg["max_entries"] = max_entries
+                save_audit_config(cfg)
             await _v2_edit_original(inter, Panels.ObterPainelInicial(inter))
 
 
@@ -660,82 +707,83 @@ class AuditoriaCommand(commands.Cog):
                 f"{negativo} Use este comando apenas em servidores.", ephemeral=True  # noqa: F403
             )
 
-        if cid == "AuditoriaPainel":
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando auditoria..."))
-            await _v2_edit_original(inter, Panels.ObterPainelInicial(inter))
-            return
+        with audit_context(inter=inter, source="panel.auditoria", extra={"custom_id": cid}):
+            if cid == "AuditoriaPainel":
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando auditoria..."))
+                await _v2_edit_original(inter, Panels.ObterPainelInicial(inter))
+                return
 
-        if cid == "AuditoriaViewLogs":
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando logs..."))
-            await _v2_edit_original(inter, Panels.ObterPainelLogs(inter))
-            return
+            if cid == "AuditoriaViewLogs":
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando logs..."))
+                await _v2_edit_original(inter, Panels.ObterPainelLogs(inter))
+                return
 
-        if cid == "AuditoriaToggleEnabled":
-            await _v2_edit_response(inter, _loading_components(inter, "Atualizando..."))
-            cfg = load_audit_config()
-            cfg["enabled"] = not bool(cfg.get("enabled", True))
-            save_audit_config(cfg)
-            await _v2_edit_original(inter, Panels.ObterPainelInicial(inter))
-            return
+            if cid == "AuditoriaToggleEnabled":
+                await _v2_edit_response(inter, _loading_components(inter, "Atualizando..."))
+                cfg = load_audit_config()
+                cfg["enabled"] = not bool(cfg.get("enabled", True))
+                save_audit_config(cfg)
+                await _v2_edit_original(inter, Panels.ObterPainelInicial(inter))
+                return
 
-        if cid == "AuditoriaToggleChannelLogs":
-            await _v2_edit_response(inter, _loading_components(inter, "Atualizando..."))
-            cfg = load_audit_config()
-            cfg["log_to_channel"] = not bool(cfg.get("log_to_channel", True))
-            save_audit_config(cfg)
-            await _v2_edit_original(inter, Panels.ObterPainelInicial(inter))
-            return
+            if cid == "AuditoriaToggleChannelLogs":
+                await _v2_edit_response(inter, _loading_components(inter, "Atualizando..."))
+                cfg = load_audit_config()
+                cfg["log_to_channel"] = not bool(cfg.get("log_to_channel", True))
+                save_audit_config(cfg)
+                await _v2_edit_original(inter, Panels.ObterPainelInicial(inter))
+                return
 
-        if cid == "AuditoriaToggleFileLogs":
-            await _v2_edit_response(inter, _loading_components(inter, "Atualizando..."))
-            cfg = load_audit_config()
-            cfg["log_to_file"] = not bool(cfg.get("log_to_file", True))
-            save_audit_config(cfg)
-            await _v2_edit_original(inter, Panels.ObterPainelInicial(inter))
-            return
+            if cid == "AuditoriaToggleFileLogs":
+                await _v2_edit_response(inter, _loading_components(inter, "Atualizando..."))
+                cfg = load_audit_config()
+                cfg["log_to_file"] = not bool(cfg.get("log_to_file", True))
+                save_audit_config(cfg)
+                await _v2_edit_original(inter, Panels.ObterPainelInicial(inter))
+                return
 
-        if cid == "AuditoriaToggleChanges":
-            await _v2_edit_response(inter, _loading_components(inter, "Atualizando..."))
-            cfg = load_audit_config()
-            cfg["include_changes"] = not bool(cfg.get("include_changes", True))
-            save_audit_config(cfg)
-            await _v2_edit_original(inter, Panels.ObterPainelInicial(inter))
-            return
+            if cid == "AuditoriaToggleChanges":
+                await _v2_edit_response(inter, _loading_components(inter, "Atualizando..."))
+                cfg = load_audit_config()
+                cfg["include_changes"] = not bool(cfg.get("include_changes", True))
+                save_audit_config(cfg)
+                await _v2_edit_original(inter, Panels.ObterPainelInicial(inter))
+                return
 
-        if cid == "AuditoriaToggleExtra":
-            await _v2_edit_response(inter, _loading_components(inter, "Atualizando..."))
-            cfg = load_audit_config()
-            cfg["include_extra"] = not bool(cfg.get("include_extra", True))
-            save_audit_config(cfg)
-            await _v2_edit_original(inter, Panels.ObterPainelInicial(inter))
-            return
+            if cid == "AuditoriaToggleExtra":
+                await _v2_edit_response(inter, _loading_components(inter, "Atualizando..."))
+                cfg = load_audit_config()
+                cfg["include_extra"] = not bool(cfg.get("include_extra", True))
+                save_audit_config(cfg)
+                await _v2_edit_original(inter, Panels.ObterPainelInicial(inter))
+                return
 
-        if cid == "AuditoriaRetention":
-            await inter.response.send_modal(Modals.RetencaoModal())
-            return
+            if cid == "AuditoriaRetention":
+                await inter.response.send_modal(Modals.RetencaoModal())
+                return
 
-        if cid == "AuditoriaChannelClear":
-            await _v2_edit_response(inter, _loading_components(inter, "Removendo canal..."))
-            cfg = load_audit_config()
-            cfg["channel_id"] = None
-            save_audit_config(cfg)
-            await _v2_edit_original(inter, Panels.ObterPainelInicial(inter))
-            return
+            if cid == "AuditoriaChannelClear":
+                await _v2_edit_response(inter, _loading_components(inter, "Removendo canal..."))
+                cfg = load_audit_config()
+                cfg["channel_id"] = None
+                save_audit_config(cfg)
+                await _v2_edit_original(inter, Panels.ObterPainelInicial(inter))
+                return
 
-        if cid == "AuditoriaClearLogs":
-            await _v2_edit_response(inter, _loading_components(inter, "Limpando logs..."))
-            clear_audit_logs()
-            await _v2_edit_original(inter, Panels.ObterPainelInicial(inter))
-            return
+            if cid == "AuditoriaClearLogs":
+                await _v2_edit_response(inter, _loading_components(inter, "Limpando logs..."))
+                clear_audit_logs()
+                await _v2_edit_original(inter, Panels.ObterPainelInicial(inter))
+                return
 
-        if cid == "AuditoriaExportLogs":
-            logs = list_audit_logs()
-            data = io.BytesIO()
-            data.write(json.dumps(logs, indent=2, ensure_ascii=True).encode("utf-8"))
-            data.seek(0)
-            file = disnake.File(fp=data, filename="auditoria_logs.json")
-            await inter.response.send_message(content="Arquivo gerado.", file=file, ephemeral=True)
-            return
+            if cid == "AuditoriaExportLogs":
+                logs = list_audit_logs()
+                data = io.BytesIO()
+                data.write(json.dumps(logs, indent=2, ensure_ascii=True).encode("utf-8"))
+                data.seek(0)
+                file = disnake.File(fp=data, filename="auditoria_logs.json")
+                await inter.response.send_message(content="Arquivo gerado.", file=file, ephemeral=True)
+                return
 
     @commands.Cog.listener("on_dropdown")
     async def AuditoriaDropdownListener(self, inter: disnake.MessageInteraction):
@@ -750,35 +798,36 @@ class AuditoriaCommand(commands.Cog):
                 f"{negativo} Use este comando apenas em servidores.", ephemeral=True  # noqa: F403
             )
 
-        if cid == "AuditoriaChannelSelect":
-            if not inter.values:
+        with audit_context(inter=inter, source="panel.auditoria", extra={"custom_id": cid}):
+            if cid == "AuditoriaChannelSelect":
+                if not inter.values:
+                    return
+                await _v2_edit_response(inter, _loading_components(inter, "Salvando canal..."))
+                cfg = load_audit_config()
+                cfg["channel_id"] = int(inter.values[0])
+                save_audit_config(cfg)
+                await _v2_edit_original(inter, Panels.ObterPainelInicial(inter))
                 return
-            await _v2_edit_response(inter, _loading_components(inter, "Salvando canal..."))
-            cfg = load_audit_config()
-            cfg["channel_id"] = int(inter.values[0])
-            save_audit_config(cfg)
-            await _v2_edit_original(inter, Panels.ObterPainelInicial(inter))
-            return
 
-        if cid == "AuditoriaCategoriesSelect":
-            await _v2_edit_response(inter, _loading_components(inter, "Salvando categorias..."))
-            selected = set(inter.values or [])
-            cfg = load_audit_config()
-            categories = cfg.get("categories", {}) if isinstance(cfg.get("categories", {}), dict) else {}
-            for key in _CATEGORY_LABELS.keys():
-                categories[key] = key in selected
-            cfg["categories"] = categories
-            save_audit_config(cfg)
-            await _v2_edit_original(inter, Panels.ObterPainelInicial(inter))
-            return
-
-        if cid == "AuditoriaLogsLimit":
-            if not inter.values:
+            if cid == "AuditoriaCategoriesSelect":
+                await _v2_edit_response(inter, _loading_components(inter, "Salvando categorias..."))
+                selected = set(inter.values or [])
+                cfg = load_audit_config()
+                categories = cfg.get("categories", {}) if isinstance(cfg.get("categories", {}), dict) else {}
+                for key in _CATEGORY_LABELS.keys():
+                    categories[key] = key in selected
+                cfg["categories"] = categories
+                save_audit_config(cfg)
+                await _v2_edit_original(inter, Panels.ObterPainelInicial(inter))
                 return
-            limit = _normalize_limit(inter.values[0])
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando logs..."))
-            await _v2_edit_original(inter, Panels.ObterPainelLogs(inter, limit=limit))
-            return
+
+            if cid == "AuditoriaLogsLimit":
+                if not inter.values:
+                    return
+                limit = _normalize_limit(inter.values[0])
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando logs..."))
+                await _v2_edit_original(inter, Panels.ObterPainelLogs(inter, limit=limit))
+                return
 
 
 def setup(bot: commands.Bot):

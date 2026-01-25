@@ -19,6 +19,7 @@ from Functions.Config.FormasPagamentos import (  # noqa: F403
     EfiBankPagamento,
     SemiAutoPagamento,
 )
+from Functions.Auditoria import audit_context, audit_write_json
 from Functions.VerificarPerms import *  # noqa: F403
 
 
@@ -116,11 +117,14 @@ def _save_json(path: str, payload: Any) -> None:
     Escrita atômica: escreve em arquivo temporário e faz replace.
     Evita ler JSON quebrado em leituras concorrentes.
     """
-    _ensure_parent(path)
-    tmp = f"{path}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(payload, f, indent=4, ensure_ascii=False)
-    os.replace(tmp, path)
+    def _writer(dest: str, data: Any) -> None:
+        _ensure_parent(dest)
+        tmp = f"{dest}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=4, ensure_ascii=False)
+        os.replace(tmp, dest)
+
+    audit_write_json(path, payload, writer=_writer)
 
 
 def _now_utc() -> datetime:
@@ -1309,7 +1313,8 @@ class SaldoProofModal(disnake.ui.Modal):
     async def callback(self, inter: disnake.ModalInteraction):
         proof = inter.text_values.get("proof", "").strip()
         note = inter.text_values.get("note", "").strip()
-        await self.system._handle_proof_submit(inter, self.topup_id, proof, note)
+        with audit_context(inter=inter, source="panel.saldo", extra={"modal": "SaldoProof"}):
+            await self.system._handle_proof_submit(inter, self.topup_id, proof, note)
 
 
 # =========================
@@ -2019,59 +2024,60 @@ class SaldoCommand(commands.Cog):
             if not ok:
                 return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
 
-        # =================
-        # ADMIN: Dashboard
-        # =================
-        if cid == "GerenciarSistemaDeSaldo":
-            if not verificar_permissao(inter.user.id, "vendas.saldo"):
-                return await inter.response.send_message(f"{negativo} Faltam permissões.", ephemeral=True)  # noqa: F403
-            # se estava em LIVE, desliga ao sair da lista
-            self._stop_admin_live(inter.message.id)
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando painel..."))
-            await _v2_edit_original(inter, _render_admin_dashboard(inter))
-            return
+        with audit_context(inter=inter, source="panel.saldo", extra={"custom_id": cid}):
+            # =================
+            # ADMIN: Dashboard
+            # =================
+            if cid == "GerenciarSistemaDeSaldo":
+                if not verificar_permissao(inter.user.id, "vendas.saldo"):
+                    return await inter.response.send_message(f"{negativo} Faltam permissões.", ephemeral=True)  # noqa: F403
+                # se estava em LIVE, desliga ao sair da lista
+                self._stop_admin_live(inter.message.id)
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando painel..."))
+                await _v2_edit_original(inter, _render_admin_dashboard(inter))
+                return
 
-        if cid == "SaldoToggle":
-            if not verificar_permissao(inter.user.id, "vendas.saldo"):
-                return await inter.response.send_message(f"{negativo} Faltam permissões.", ephemeral=True)  # noqa: F403
-            self._stop_admin_live(inter.message.id)
-            cfg = _load_config()
-            cfg["enabled"] = not bool(cfg.get("enabled", True))
-            _save_config(cfg)
-            await _v2_edit_response(inter, _loading_components(inter, "Atualizando..."))
-            await _v2_edit_original(inter, _render_admin_dashboard(inter))
-            await _toast(inter, f"{positivo} Configuração atualizada.")  # noqa: F403
-            return
+            if cid == "SaldoToggle":
+                if not verificar_permissao(inter.user.id, "vendas.saldo"):
+                    return await inter.response.send_message(f"{negativo} Faltam permissões.", ephemeral=True)  # noqa: F403
+                self._stop_admin_live(inter.message.id)
+                cfg = _load_config()
+                cfg["enabled"] = not bool(cfg.get("enabled", True))
+                _save_config(cfg)
+                await _v2_edit_response(inter, _loading_components(inter, "Atualizando..."))
+                await _v2_edit_original(inter, _render_admin_dashboard(inter))
+                await _toast(inter, f"{positivo} Configuração atualizada.")  # noqa: F403
+                return
 
-        # =================
-        # ADMIN: Lista
-        # =================
-        if cid.startswith("SaldoAdminList"):
-            if not verificar_permissao(inter.user.id, "vendas.saldo"):
-                return await inter.response.send_message(f"{negativo} Faltam permissões.", ephemeral=True)  # noqa: F403
+            # =================
+            # ADMIN: Lista
+            # =================
+            if cid.startswith("SaldoAdminList"):
+                if not verificar_permissao(inter.user.id, "vendas.saldo"):
+                    return await inter.response.send_message(f"{negativo} Faltam permissões.", ephemeral=True)  # noqa: F403
 
-            # compat: "SaldoAdminList" antigo
-            if cid == "SaldoAdminList":
-                filter_key = "pending"
-                page = 0
-            else:
-                parts = cid.split("_")
-                # SaldoAdminList_<filter>_<page>
-                if len(parts) >= 3:
-                    filter_key = parts[1]
-                    try:
-                        page = int(parts[2])
-                    except Exception:
-                        page = 0
-                else:
+                # compat: "SaldoAdminList" antigo
+                if cid == "SaldoAdminList":
                     filter_key = "pending"
                     page = 0
+                else:
+                    parts = cid.split("_")
+                    # SaldoAdminList_<filter>_<page>
+                    if len(parts) >= 3:
+                        filter_key = parts[1]
+                        try:
+                            page = int(parts[2])
+                        except Exception:
+                            page = 0
+                    else:
+                        filter_key = "pending"
+                        page = 0
 
-            self._stop_admin_live(inter.message.id)
+                self._stop_admin_live(inter.message.id)
 
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando recargas..."))
-            await _v2_edit_original(inter, _render_admin_list(inter, filter_key=filter_key, page=page, live=False))
-            return
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando recargas..."))
+                await _v2_edit_original(inter, _render_admin_list(inter, filter_key=filter_key, page=page, live=False))
+                return
 
         if cid.startswith("SaldoAdminRefresh_"):
             if not verificar_permissao(inter.user.id, "vendas.saldo"):
@@ -2446,69 +2452,70 @@ class SaldoCommand(commands.Cog):
     @commands.Cog.listener("on_dropdown")
     async def SaldoDropdownListener(self, inter: disnake.MessageInteraction):
         cid = inter.component.custom_id
-        if _is_saldo_admin_custom_id(cid):
-            ok, reason = verificar_acesso_sistema(inter.user.id, "saldo")
-            if not ok:
-                return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
-
-        # ADMIN select
-        if cid.startswith("SaldoAdminSelect_"):
-            if not verificar_permissao(inter.user.id, "vendas.saldo"):
-                return await inter.response.send_message(f"{negativo} Faltam permissões.", ephemeral=True)  # noqa: F403
-
-            parts = cid.split("_")
-            filter_key = parts[1] if len(parts) >= 3 else "pending"
-            try:
-                page = int(parts[2]) if len(parts) >= 3 else 0
-            except Exception:
-                page = 0
-
-            value = inter.values[0]
-            if value == "none":
-                return await inter.response.send_message(f"{negativo} Nenhuma recarga encontrada.", ephemeral=True)  # noqa: F403
-
-            topup = _load_topups().get(value)
-            if not isinstance(topup, dict):
-                return await inter.response.send_message(f"{negativo} Recarga não encontrada.", ephemeral=True)  # noqa: F403
-
-            # ao abrir detalhes, desliga LIVE para não sobrescrever a tela
-            self._stop_admin_live(inter.message.id)
-
-            comps = _render_admin_detail(inter, {"id": value, **topup}, back_filter=filter_key, back_page=page)
-            await _v2_edit_response(inter, comps)
-            return
-
-        # USER select
-        if cid.startswith("SaldoUserSelect_"):
-            back_topup_id = cid.replace("SaldoUserSelect_", "")
-            value = inter.values[0]
-            if value == "none":
-                return await inter.response.send_message(f"{negativo} Nenhuma recarga encontrada.", ephemeral=True)  # noqa: F403
-
-            topup = _load_topups().get(value)
-            if not isinstance(topup, dict) or str(topup.get("user_id")) != str(inter.user.id):
-                return await inter.response.send_message(f"{negativo} Recarga não encontrada.", ephemeral=True)  # noqa: F403
-
-            comps = _render_user_payment(inter, {"id": value, **topup})
-
-            comps2: List[ui.UIComponent] = []
-            for c in comps:
-                comps2.append(c)
-            comps2.append(
-                ui.Container(
-                    ui.ActionRow(
-                        ui.Button(
-                            label="Voltar ao histórico",
-                            emoji=voltar,  # noqa: F403
-                            custom_id=f"SaldoUserHistory_{back_topup_id}",
-                            style=disnake.ButtonStyle.secondary,
+        with audit_context(inter=inter, source="panel.saldo", extra={"custom_id": cid}):
+            if _is_saldo_admin_custom_id(cid):
+                ok, reason = verificar_acesso_sistema(inter.user.id, "saldo")
+                if not ok:
+                    return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)
+    
+            # ADMIN select
+            if cid.startswith("SaldoAdminSelect_"):
+                if not verificar_permissao(inter.user.id, "vendas.saldo"):
+                    return await inter.response.send_message(f"{negativo} Faltam permissões.", ephemeral=True)  # noqa: F403
+    
+                parts = cid.split("_")
+                filter_key = parts[1] if len(parts) >= 3 else "pending"
+                try:
+                    page = int(parts[2]) if len(parts) >= 3 else 0
+                except Exception:
+                    page = 0
+    
+                value = inter.values[0]
+                if value == "none":
+                    return await inter.response.send_message(f"{negativo} Nenhuma recarga encontrada.", ephemeral=True)  # noqa: F403
+    
+                topup = _load_topups().get(value)
+                if not isinstance(topup, dict):
+                    return await inter.response.send_message(f"{negativo} Recarga não encontrada.", ephemeral=True)  # noqa: F403
+    
+                # ao abrir detalhes, desliga LIVE para não sobrescrever a tela
+                self._stop_admin_live(inter.message.id)
+    
+                comps = _render_admin_detail(inter, {"id": value, **topup}, back_filter=filter_key, back_page=page)
+                await _v2_edit_response(inter, comps)
+                return
+    
+            # USER select
+            if cid.startswith("SaldoUserSelect_"):
+                back_topup_id = cid.replace("SaldoUserSelect_", "")
+                value = inter.values[0]
+                if value == "none":
+                    return await inter.response.send_message(f"{negativo} Nenhuma recarga encontrada.", ephemeral=True)  # noqa: F403
+    
+                topup = _load_topups().get(value)
+                if not isinstance(topup, dict) or str(topup.get("user_id")) != str(inter.user.id):
+                    return await inter.response.send_message(f"{negativo} Recarga não encontrada.", ephemeral=True)  # noqa: F403
+    
+                comps = _render_user_payment(inter, {"id": value, **topup})
+    
+                comps2: List[ui.UIComponent] = []
+                for c in comps:
+                    comps2.append(c)
+                comps2.append(
+                    ui.Container(
+                        ui.ActionRow(
+                            ui.Button(
+                                label="Voltar ao histórico",
+                                emoji=voltar,  # noqa: F403
+                                custom_id=f"SaldoUserHistory_{back_topup_id}",
+                                style=disnake.ButtonStyle.secondary,
+                            )
                         )
                     )
                 )
-            )
-            await _v2_edit_response(inter, comps2)
-            return
-
-
+                await _v2_edit_response(inter, comps2)
+                return
+    
+    
 def setup(bot: commands.Bot):
     bot.add_cog(SaldoCommand(bot))
