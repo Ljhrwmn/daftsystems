@@ -32,6 +32,7 @@ _OWNER_ONLY_SCOPES = {"perms.manage"}
 _ADMIN_SCOPE_PREFIXES = {
     "panel",
     "perms",
+    "auditoria",
     "vendas",
     "ticket",
     "boasvindas",

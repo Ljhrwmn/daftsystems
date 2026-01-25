@@ -9,6 +9,7 @@ from disnake import ui
 from disnake.ext import commands
 
 from Functions import CarregarEmojis as emoji_db
+from Functions.Auditoria import log_audit_event
 from Functions.VerificarPerms import verificar_acesso_sistema, verificar_permissao
 from Functions.Tickets import helpers, meta, panels, transcripts
 from Functions.Tickets.formatting import SafeFormatter, render_template, safe_emoji
@@ -751,11 +752,21 @@ class RenameTicketModal(ui.Modal):
             return
 
         for_thread = isinstance(inter.channel, disnake.Thread)
+        old_name = getattr(inter.channel, "name", "ticket")
         safe_name = helpers.sanitize_channel_name(new_name, for_thread=for_thread)
 
         try:
             await inter.channel.edit(name=safe_name)
             meta.log_ticket_event(inter.channel.id, "rename", inter.user.id, {"new_name": safe_name})
+            await log_audit_event(
+                inter=inter,
+                action="ticket.renomear",
+                category="tickets",
+                label="Renomear ticket",
+                target={"type": "ticket", "id": inter.channel.id, "name": old_name},
+                before={"nome": old_name},
+                after={"nome": safe_name},
+            )
             await send_v2(
                 inter,
                 build_panel(guild=inter.guild, kind="success", title="Ticket renomeado", description=f"{emote('editar', inter.guild)} Novo nome: `{safe_name}`"),
@@ -869,8 +880,18 @@ async def resolved_ticket(inter: disnake.MessageInteraction) -> None:
     except Exception:
         pass
 
+    before_state = (meta.get_ticket_meta(inter.channel.id) or {}).get("resolved")
     meta.update_ticket_meta(inter.channel.id, {"resolved": True})
     meta.log_ticket_event(inter.channel.id, "resolved", inter.user.id, {"new_name": new_name})
+    await log_audit_event(
+        inter=inter,
+        action="ticket.resolvido",
+        category="tickets",
+        label="Marcar resolvido",
+        target={"type": "ticket", "id": inter.channel.id, "name": getattr(inter.channel, "name", "ticket")},
+        before={"resolved": before_state},
+        after={"resolved": True, "nome": new_name},
+    )
 
     await send_v2(
         inter,
@@ -893,6 +914,8 @@ async def archive_ticket(inter: disnake.MessageInteraction) -> None:
         await send_v2(inter, build_panel(guild=inter.guild, kind="error", title="Ticket não encontrado", description="Não foi possível localizar este ticket."), ephemeral=True)
         return
 
+    before_archived = (meta.get_ticket_meta(inter.channel.id) or {}).get("archived")
+
     if not await _ensure_staff_action(inter, ticket_data, ACTION_SCOPES["archive"]):
         return
     if isinstance(inter.channel, disnake.Thread):
@@ -911,6 +934,15 @@ async def archive_ticket(inter: disnake.MessageInteraction) -> None:
 
         meta.update_ticket_meta(inter.channel.id, {"archived": True})
         meta.log_ticket_event(inter.channel.id, "archive", inter.user.id, {"status": "archived"})
+        await log_audit_event(
+            inter=inter,
+            action="ticket.arquivar",
+            category="tickets",
+            label="Arquivar ticket",
+            target={"type": "ticket", "id": inter.channel.id, "name": getattr(inter.channel, "name", "ticket")},
+            before={"archived": before_archived},
+            after={"archived": True},
+        )
         await edit_response_v2(
             inter,
             build_panel(guild=inter.guild, kind="success", title="Arquivado", description=f"{emote('db', inter.guild)} Ticket arquivado com sucesso."),
@@ -974,6 +1006,15 @@ async def archive_ticket(inter: disnake.MessageInteraction) -> None:
 
     meta.update_ticket_meta(inter.channel.id, {"archived": True})
     meta.log_ticket_event(inter.channel.id, "archive", inter.user.id, {"status": "archived"})
+    await log_audit_event(
+        inter=inter,
+        action="ticket.arquivar",
+        category="tickets",
+        label="Arquivar ticket",
+        target={"type": "ticket", "id": inter.channel.id, "name": getattr(inter.channel, "name", "ticket")},
+        before={"archived": before_archived},
+        after={"archived": True},
+    )
 
     await send_v2(
         inter,
@@ -990,6 +1031,8 @@ async def unarchive_ticket(inter: disnake.MessageInteraction) -> None:
     if not record or not ticket_data:
         await send_v2(inter, build_panel(guild=inter.guild, kind="error", title="Ticket não encontrado", description="Não foi possível localizar este ticket."), ephemeral=True)
         return
+
+    before_archived = (meta.get_ticket_meta(inter.channel.id) or {}).get("archived")
 
     if not await _ensure_staff_action(inter, ticket_data, ACTION_SCOPES["archive"]):
         return
@@ -1051,6 +1094,15 @@ async def unarchive_ticket(inter: disnake.MessageInteraction) -> None:
 
     meta.update_ticket_meta(inter.channel.id, {"archived": False})
     meta.log_ticket_event(inter.channel.id, "archive", inter.user.id, {"status": "unarchived"})
+    await log_audit_event(
+        inter=inter,
+        action="ticket.desarquivar",
+        category="tickets",
+        label="Reabrir ticket",
+        target={"type": "ticket", "id": inter.channel.id, "name": getattr(inter.channel, "name", "ticket")},
+        before={"archived": before_archived},
+        after={"archived": False},
+    )
 
     await send_v2(
         inter,
@@ -1730,6 +1782,7 @@ async def _handle_add_user_select(inter: disnake.MessageInteraction, allow_owner
 
     entry = meta.get_ticket_meta(inter.channel.id) or {}
     added = set(entry.get("added_users", []) or [])
+    before_users = list(added)
     added.add(member.id)
     meta.update_ticket_meta(inter.channel.id, {"added_users": list(added)})
 
@@ -1755,6 +1808,16 @@ async def _handle_add_user_select(inter: disnake.MessageInteraction, allow_owner
         await send_dm_notice_v2(member, guild=inter.guild, kind="info", title="Você foi adicionado", text=dm_msg, jump_url=inter.channel.jump_url)
 
     meta.log_ticket_event(inter.channel.id, "add_user", inter.user.id, {"added_user_id": member.id})
+    await log_audit_event(
+        inter=inter,
+        action="ticket.adicionar_usuario",
+        category="tickets",
+        label="Adicionar usuario",
+        target={"type": "ticket", "id": inter.channel.id, "name": getattr(inter.channel, "name", "ticket")},
+        before={"added_users": before_users},
+        after={"added_users": list(added)},
+        extra={"added_user_id": member.id},
+    )
 
     await edit_source_message_v2(
         inter,
@@ -1827,6 +1890,7 @@ async def _handle_remove_user_select(inter: disnake.MessageInteraction, allow_ow
 
     entry = meta.get_ticket_meta(inter.channel.id) or {}
     added = set(entry.get("added_users", []) or [])
+    before_users = list(added)
     added.discard(member.id)
     meta.update_ticket_meta(inter.channel.id, {"added_users": list(added)})
 
@@ -1852,6 +1916,16 @@ async def _handle_remove_user_select(inter: disnake.MessageInteraction, allow_ow
         await send_dm_notice_v2(member, guild=inter.guild, kind="warning", title="Você foi removido", text=dm_msg, jump_url=inter.channel.jump_url)
 
     meta.log_ticket_event(inter.channel.id, "remove_user", inter.user.id, {"removed_user_id": member.id})
+    await log_audit_event(
+        inter=inter,
+        action="ticket.remover_usuario",
+        category="tickets",
+        label="Remover usuario",
+        target={"type": "ticket", "id": inter.channel.id, "name": getattr(inter.channel, "name", "ticket")},
+        before={"added_users": before_users},
+        after={"added_users": list(added)},
+        extra={"removed_user_id": member.id},
+    )
 
     await edit_source_message_v2(
         inter,
@@ -2045,6 +2119,16 @@ async def _execute_transfer(
         inter.user.id,
         {"old_owner_id": old_owner_id, "new_owner_id": new_owner.id, "removed_old_owner": remove_old},
     )
+    await log_audit_event(
+        inter=inter,
+        action="ticket.transferir",
+        category="tickets",
+        label="Transferir ticket",
+        target={"type": "ticket", "id": inter.channel.id, "name": getattr(inter.channel, "name", "ticket")},
+        before={"owner_id": old_owner_id},
+        after={"owner_id": new_owner.id},
+        extra={"removed_old_owner": remove_old},
+    )
 
     # Atualiza painel do sistema (se existir)
     system = helpers.get_ticket_system(inter.bot)
@@ -2084,6 +2168,8 @@ async def _handle_priority_select(inter: disnake.MessageInteraction) -> None:
         await edit_source_message_v2(inter, build_panel(guild=inter.guild, kind="error", title="Valor inválido", description="Prioridade inválida selecionada."))
         return
 
+    entry = meta.get_ticket_meta(inter.channel.id) or {}
+    before_priority = entry.get("priority")
     prefix = PRIORITY_PREFIX[value]
     base = re.sub(r"^(p[1-3]-|res-)", "", getattr(inter.channel, "name", ""), flags=re.IGNORECASE)
     for_thread = isinstance(inter.channel, disnake.Thread)
@@ -2096,6 +2182,15 @@ async def _handle_priority_select(inter: disnake.MessageInteraction) -> None:
 
     meta.update_ticket_meta(inter.channel.id, {"priority": value})
     meta.log_ticket_event(inter.channel.id, "set_priority", inter.user.id, {"priority": value})
+    await log_audit_event(
+        inter=inter,
+        action="ticket.prioridade",
+        category="tickets",
+        label="Definir prioridade",
+        target={"type": "ticket", "id": inter.channel.id, "name": getattr(inter.channel, "name", "ticket")},
+        before={"priority": before_priority},
+        after={"priority": value},
+    )
 
     await edit_source_message_v2(
         inter,

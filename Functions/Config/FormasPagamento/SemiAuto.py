@@ -9,6 +9,7 @@ from typing import Any, List
 
 from Functions.CarregarEmojis import *
 from Functions.Config.FormasPagamentos import *
+from Functions.Auditoria import log_audit_event
 
 def _thumb_url(inter_or_guild: Any) -> str:
     if isinstance(inter_or_guild, disnake.Guild):
@@ -118,8 +119,19 @@ class AlterarChaveDeAcessoSemiModal(disnake.ui.Modal):
             )
             return
         
+        before = ObterFormasPagamento().get("semiauto", {})
         salvarSemi(tipo_chave=tipo_chave, chavePIX=chave_pix)
         await GerenciarSemiAuto(inter)
+        after = ObterFormasPagamento().get("semiauto", {})
+        await log_audit_event(
+            inter=inter,
+            action="pagamento.semiauto.configurar",
+            category="pagamentos",
+            label="Configurar Semi Auto",
+            target={"type": "pagamento", "name": "Semi Auto"},
+            before=before,
+            after=after,
+        )
 
 async def GerenciarSemiAuto(inter: disnake.MessageInteraction):
     FormasPagamento = ObterFormasPagamento()
@@ -179,10 +191,21 @@ class SemiAutoPagamentosPlugin(commands.Cog):
                 db = json.load(f)
 
             if db["semiauto"]["configurado"] == True:
+                before_enabled = bool(db["semiauto"].get("habilitado"))
                 db["semiauto"]["habilitado"] = not db["semiauto"]["habilitado"]
                 
                 with open("Database/Vendas/pagamentos.json", "w") as f:
                     json.dump(db, f, indent=4)
+
+                await log_audit_event(
+                    inter=inter,
+                    action="pagamento.semiauto.toggle",
+                    category="pagamentos",
+                    label="Alterar Semi Auto",
+                    target={"type": "pagamento", "name": "Semi Auto"},
+                    before={"habilitado": before_enabled},
+                    after={"habilitado": bool(db["semiauto"].get("habilitado"))},
+                )
 
                 if db["semiauto"]["habilitado"]:
                     await GerenciarSemiAuto(inter)

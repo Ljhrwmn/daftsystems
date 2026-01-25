@@ -236,6 +236,44 @@ DEFAULT_SERVER_AI = {
     "headers": {},
 }
 
+DEFAULT_AUDITORIA_CONFIG = {
+    "enabled": True,
+    "log_to_channel": True,
+    "log_to_file": True,
+    "channel_id": None,
+    "max_entries": 2000,
+    "retention_days": 30,
+    "include_changes": True,
+    "include_extra": True,
+    "compact": True,
+    "redact_fields": [
+        "token",
+        "secret",
+        "access_key",
+        "client_secret",
+        "client_id",
+        "clientsecret",
+        "clientid",
+        "authorization",
+        "api_key",
+        "adminkey",
+        "masterkey",
+        "pix",
+    ],
+    "categories": {
+        "produtos": True,
+        "pagamentos": True,
+        "giveaways": True,
+        "tickets": True,
+        "sistema": True,
+    },
+    "event_overrides": {},
+    "embed": {
+        "title": "Registro de auditoria",
+        "color": "F0B429",
+    },
+}
+
 DEFAULT_TICKETS_META = {
     "version": 1,
     "tickets": {},
@@ -339,6 +377,8 @@ def _default_json_files() -> Iterable[Tuple[Path, Dict[str, Any], bool]]:
         (ROOT / "Database" / "Server" / "cargos.json", DEFAULT_SERVER_CARGOS, True),
         (ROOT / "Database" / "Server" / "protection.json", DEFAULT_SERVER_PROTECTION, True),
         (ROOT / "Database" / "Server" / "ai.json", DEFAULT_SERVER_AI, True),
+        (ROOT / "Database" / "Server" / "auditoria.json", DEFAULT_AUDITORIA_CONFIG, True),
+        (ROOT / "Database" / "Auditoria" / "logs.json", [], False),
         (ROOT / "Database" / "Tickets" / "ticket.json", {}, False),
         (ROOT / "Database" / "Tickets" / "ticketsAbertos.json", {}, False),
         (ROOT / "Database" / "Tickets" / "tickets_meta.json", DEFAULT_TICKETS_META, True),
@@ -419,6 +459,7 @@ def ensure_initial_setup() -> None:
         ROOT / "Emojis",
         ROOT / "Database",
         ROOT / "Database" / "Auth",
+        ROOT / "Database" / "Auditoria",
         ROOT / "Database" / "Giveaways",
         ROOT / "Database" / "Saldo",
         ROOT / "Database" / "Server",

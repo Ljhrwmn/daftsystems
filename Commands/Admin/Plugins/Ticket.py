@@ -15,6 +15,7 @@ from disnake.ext import commands, tasks
 from Functions.CarregarEmojis import *  # noqa: F403
 
 from Functions.VerificarPerms import tem_qualquer_permissao, verificar_acesso_sistema, verificar_permissao
+from Functions.Auditoria import log_audit_event
 
 
 _CUSTOM_EMOJI_RE = re.compile(r"^<a?:\w+:\d+>$")
@@ -4116,6 +4117,20 @@ class TicketSystem(commands.Cog):
                 self._mark_open_dirty()
 
             await self._send_open_log(guild=inter.guild, ticket=ticket_data, categoria=categoria, user_id=inter.user.id, url=url, channel=channel, open_id=open_id)
+            await log_audit_event(
+                inter=inter,
+                action="ticket.abrir",
+                category="tickets",
+                label="Abrir ticket",
+                target={"type": "ticket", "id": ticket_id, "name": ticket_data.get("nome")},
+                after={
+                    "channel_id": channel.id,
+                    "categoria_id": category_id,
+                    "open_id": open_id,
+                    "modo_criacao": record.get("modo_criacao"),
+                },
+                extra={"message_id": first_message.id},
+            )
 
             try:
                 from Functions.Tickets import actions as ticket_actions
@@ -4690,6 +4705,24 @@ class TicketSystem(commands.Cog):
             ticket_meta.log_ticket_event(int(record.get("channel_id") or 0), "close", actor_id, {"reason": reason, "auto": auto})
         except Exception:
             ticket_meta = None
+
+        await log_audit_event(
+            bot=self.bot,
+            guild=guild,
+            user=closed_by or (self.bot.user if self.bot else None),
+            action="ticket.fechar",
+            category="tickets",
+            label="Fechar ticket",
+            target={"type": "ticket", "id": record.get("ticketID"), "name": ticket.get("nome")},
+            before={"status": "open"},
+            after={"status": "closed"},
+            extra={
+                "channel_id": record.get("channel_id"),
+                "categoria_id": record.get("categoriaID"),
+                "motivo": reason,
+                "auto": auto,
+            },
+        )
 
         await self._send_close_dm(user=user, ticket=ticket, values=values, url=url)
         await self._send_close_log(guild=guild, ticket=ticket, categoria=categoria, values=values, url=url, auto=auto, channel=channel)

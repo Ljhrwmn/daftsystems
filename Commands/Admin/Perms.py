@@ -36,6 +36,15 @@ PERM_GROUPS = [
         ],
     },
     {
+        "id": "auditoria",
+        "label": "Auditoria",
+        "desc": "Logs e configuracoes de auditoria.",
+        "scopes": [
+            {"key": "auditoria.view", "label": "/auditoria", "desc": "Ver registros de auditoria."},
+            {"key": "auditoria.manage", "label": "Gerenciar auditoria", "desc": "Configurar auditoria."},
+        ],
+    },
+    {
         "id": "vendas",
         "label": "Vendas",
         "desc": "Gerenciamento completo do sistema de vendas.",

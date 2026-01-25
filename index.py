@@ -76,6 +76,7 @@ def _register_events(bot):
 
 
 def _load_extensions(bot):
+    bot.load_extension("Commands.Admin.Auditoria")
     bot.load_extension("Commands.Admin.Perms")
     bot.load_extension("Commands.Admin.Painel")
 

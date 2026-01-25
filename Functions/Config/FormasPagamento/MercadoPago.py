@@ -10,6 +10,7 @@ from typing import Any, List, Optional
 
 from Functions.CarregarEmojis import *
 from Functions.Config.FormasPagamentos import *
+from Functions.Auditoria import log_audit_event
 
 def _thumb_url(inter_or_guild: Any) -> str:
     if isinstance(inter_or_guild, disnake.Guild):
@@ -85,9 +86,20 @@ class ConfigurarMercadoPagoModal(disnake.ui.Modal):
         status = verificarMercadoPago(accessKey)
 
         if status == True:
+            before = ObterFormasPagamento().get("mercadopago", {})
             salvarMP(access_key=accessKey)
             await GerenciarMercadoPago(inter)
             await inter.followup.send(f"{positivo} Chave salva com sucesso.", ephemeral=True, delete_after=2)
+            after = ObterFormasPagamento().get("mercadopago", {})
+            await log_audit_event(
+                inter=inter,
+                action="pagamento.mercadopago.configurar",
+                category="pagamentos",
+                label="Configurar Mercado Pago",
+                target={"type": "pagamento", "name": "Mercado Pago"},
+                before=before,
+                after=after,
+            )
         else:
             await GerenciarMercadoPago(inter)
             msg = f"""
@@ -180,10 +192,21 @@ class MPPagamentosPlugin(commands.Cog):
                 db = json.load(f)
 
             if db["mercadopago"]["configurado"] == True:
+                before_enabled = bool(db["mercadopago"].get("habilitado"))
                 db["mercadopago"]["habilitado"] = not db["mercadopago"]["habilitado"]
                 
                 with open("Database/Vendas/pagamentos.json", "w") as f:
                     json.dump(db, f, indent=4)
+
+                await log_audit_event(
+                    inter=inter,
+                    action="pagamento.mercadopago.toggle",
+                    category="pagamentos",
+                    label="Alterar Mercado Pago",
+                    target={"type": "pagamento", "name": "Mercado Pago"},
+                    before={"habilitado": before_enabled},
+                    after={"habilitado": bool(db["mercadopago"].get("habilitado"))},
+                )
 
                 if db["mercadopago"]["habilitado"]:
                     await GerenciarMercadoPago(inter)

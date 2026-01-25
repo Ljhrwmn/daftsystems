@@ -16,6 +16,7 @@ from disnake.ext import commands, tasks
 
 from Functions.CarregarEmojis import *  # noqa: F403
 from Functions.VerificarPerms import *  # noqa: F403
+from Functions.Auditoria import log_audit_event
 
 
 _DB_GIVEAWAYS = os.path.join("Database", "Giveaways", "giveaways.json")
@@ -1812,6 +1813,24 @@ class GiveawaysCommand(commands.Cog):
             pass
         _save_drafts(drafts)
 
+        await log_audit_event(
+            inter=inter,
+            action="giveaway.criar",
+            category="giveaways",
+            label="Criar giveaway",
+            target={"type": "giveaway", "id": giveaway_id, "name": giveaway.get("title")},
+            after={
+                "title": giveaway.get("title"),
+                "prize": giveaway.get("prize"),
+                "channel_id": giveaway.get("channel_id"),
+                "winners": giveaway.get("winners"),
+                "entries_per_user": giveaway.get("entries_per_user"),
+                "max_entries_per_user": giveaway.get("max_entries_per_user"),
+                "end_at": giveaway.get("end_at"),
+                "reserve_stock": giveaway.get("reserve", {}).get("enabled"),
+            },
+        )
+
         await inter.edit_original_message(components=ObterPainelDetalhe(inter, giveaway_id))
 
     @tasks.loop(seconds=15)
@@ -2135,10 +2154,25 @@ class GiveawaysCommand(commands.Cog):
         if cid.startswith("GW_CANCEL_CONFIRM_"):
             giveaway_id = cid.replace("GW_CANCEL_CONFIRM_", "")
             giveaways = _load_giveaways()
-            if not isinstance(giveaways.get(giveaway_id), dict):
+            giveaway = giveaways.get(giveaway_id)
+            if not isinstance(giveaway, dict):
                 return await self._flash_error(inter, "Sorteio nao encontrado.", lambda: ObterPainelLista(inter))
             await inter.response.edit_message(components=_loading_components(inter, "Cancelando sorteio..."))
             await self._cancel_giveaway(giveaway_id)
+            after = _load_giveaways().get(giveaway_id, {})
+            await log_audit_event(
+                inter=inter,
+                action="giveaway.cancelar",
+                category="giveaways",
+                label="Cancelar giveaway",
+                target={"type": "giveaway", "id": giveaway_id, "name": giveaway.get("title")},
+                before={
+                    "status": giveaway.get("status"),
+                    "channel_id": giveaway.get("channel_id"),
+                    "end_at": giveaway.get("end_at"),
+                },
+                after={"status": after.get("status"), "cancelled_at": after.get("cancelled_at")},
+            )
             return await inter.edit_original_message(components=ObterPainelDetalhe(inter, giveaway_id))
 
         if cid.startswith("GW_REROLL_"):

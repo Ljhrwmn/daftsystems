@@ -13,6 +13,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PrivateFormat
 from cryptography.hazmat.primitives.serialization.pkcs12 import load_key_and_certificates
 from Functions.CarregarEmojis import *
 from Functions.Config.FormasPagamentos import *
+from Functions.Auditoria import log_audit_event
 
 def _thumb_url(inter_or_guild: Any) -> str:
     if isinstance(inter_or_guild, disnake.Guild):
@@ -242,8 +243,20 @@ class ConfigurarEfiBankModal(disnake.ui.Modal):
 
                     if converter_p12_para_pem(caminho_p12, caminho_pem):
                         os.remove(caminho_p12)
-                        salvarEfi(client_id=clientID, client_secret=clientSecret)
+                        before = ObterFormasPagamento().get("efi", {})
+                        ok = salvarEfi(client_id=clientID, client_secret=clientSecret)
                         await GerenciarEfi(inter)
+                        if ok:
+                            after = ObterFormasPagamento().get("efi", {})
+                            await log_audit_event(
+                                inter=inter,
+                                action="pagamento.efi.configurar",
+                                category="pagamentos",
+                                label="Configurar EFI Bank",
+                                target={"type": "pagamento", "name": "EFI Bank"},
+                                before=before,
+                                after=after,
+                            )
 
                     else:
                         await _v2_edit_original(
@@ -288,9 +301,19 @@ class EfiPagamentosPlugin(commands.Cog):
             with open("Database/Vendas/pagamentos.json") as f:
                 db = json.load(f)
             if db["efi"]["configurado"] == True:
+                before_enabled = bool(db["efi"].get("habilitado"))
                 db["efi"]["habilitado"] = not db["efi"]["habilitado"]
                 with open("Database/Vendas/pagamentos.json", "w") as f:
                     json.dump(db, f, indent=4)
+                await log_audit_event(
+                    inter=inter,
+                    action="pagamento.efi.toggle",
+                    category="pagamentos",
+                    label="Alterar EFI Bank",
+                    target={"type": "pagamento", "name": "EFI Bank"},
+                    before={"habilitado": before_enabled},
+                    after={"habilitado": bool(db["efi"].get("habilitado"))},
+                )
                 if db["efi"]["habilitado"]:
                     await GerenciarEfi(inter)
                     await inter.followup.send(f"{positivo} O sistema de pagamento EFI foi habilitado.", ephemeral=True, delete_after=5)

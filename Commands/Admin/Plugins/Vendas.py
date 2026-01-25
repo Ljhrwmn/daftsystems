@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from Functions.CarregarEmojis import *  # noqa: F403
 from Functions.VerificarPerms import *  # noqa: F403
+from Functions.Auditoria import log_audit_event
 
 
 # =============================================================================
@@ -22,6 +23,26 @@ from Functions.VerificarPerms import *  # noqa: F403
 
 _DB_PRODUTOS = os.path.join("Database", "Vendas", "produtos.json")
 _DB_VENDAS = os.path.join("Database", "Vendas", "vendas.json")
+
+
+def _audit_produto_snapshot(produto: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    if not isinstance(produto, dict):
+        return {}
+    assets = produto.get("assets", {}) if isinstance(produto.get("assets", {}), dict) else {}
+    campos = produto.get("campos", {}) if isinstance(produto.get("campos", {}), dict) else {}
+    cupons = produto.get("cupons", {}) if isinstance(produto.get("cupons", {}), dict) else {}
+    return {
+        "nome": produto.get("nome"),
+        "desc": produto.get("desc"),
+        "entrega": produto.get("entrega"),
+        "assets": {
+            "icon": assets.get("icon"),
+            "banner": assets.get("banner"),
+            "hex": assets.get("hex"),
+        },
+        "campos": len(campos),
+        "cupons": len(cupons),
+    }
 
 
 def _load_json(path: str, default: Any) -> Any:
@@ -1292,6 +1313,15 @@ class Produto:
                 "ids": [],
             }
             _save_json(_DB_PRODUTOS, db)
+            await log_audit_event(
+                inter=inter,
+                action="produto.criar",
+                category="produtos",
+                label="Criar produto",
+                target={"type": "produto", "id": produtoID, "name": nome},
+                after=_audit_produto_snapshot(db.get(produtoID)),
+                extra={"produto_id": produtoID},
+            )
 
             await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarProduto(inter, produtoID))
             await inter.followup.send(
@@ -1368,6 +1398,8 @@ class Produto:
                 )
                 return
 
+            before_snapshot = _audit_produto_snapshot(produto)
+
             nome = (inter.text_values.get("name") or "").strip()
             descricao = (inter.text_values.get("desc") or "").strip()
             icone = (inter.text_values.get("icon") or "").strip()
@@ -1411,6 +1443,16 @@ class Produto:
                 components=_success_components(inter, f"Produto **{nome}** editado com sucesso."),
                 ephemeral=True,
                 delete_after=3,
+            )
+            await log_audit_event(
+                inter=inter,
+                action="produto.editar",
+                category="produtos",
+                label="Editar produto",
+                target={"type": "produto", "id": self.produtoID, "name": nome},
+                before=before_snapshot,
+                after=_audit_produto_snapshot(produto),
+                extra={"produto_id": self.produtoID},
             )
             await SincronizarMensagens(inter, self.produtoID)
 
@@ -2619,10 +2661,22 @@ class VendasCommand(commands.Cog):
 
         elif cid.startswith("ConfirmarApagarProduto_"):
             produtoID = cid.replace("ConfirmarApagarProduto_", "")
+            produto = ObterProduto(produtoID)
+            before_snapshot = _audit_produto_snapshot(produto)
+            produto_nome = str(produto.get("nome", "Produto")) if isinstance(produto, dict) else "Produto"
             Produto.Apagar(produtoID)
             await inter.response.edit_message(content="", embed=None, components=_loading_components(inter, "Atualizando lista..."))
             await inter.edit_original_message(content="", embed=None, components=ObterPainelGerenciarProdutos(inter))
             await SincronizarMensagens(inter, produtoID)
+            await log_audit_event(
+                inter=inter,
+                action="produto.remover",
+                category="produtos",
+                label="Remover produto",
+                target={"type": "produto", "id": produtoID, "name": produto_nome},
+                before=before_snapshot,
+                extra={"produto_id": produtoID},
+            )
 
         elif cid.startswith("GerenciarCupons_"):
             produtoID = cid.replace("GerenciarCupons_", "")
