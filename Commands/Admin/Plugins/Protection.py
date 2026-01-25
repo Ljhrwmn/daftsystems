@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional
 
 from Functions.CarregarEmojis import *  # noqa: F403
 from Functions.VerificarPerms import avaliar_permissao
+from Functions.Auditoria import audit_context
 from Functions.ProtectionConfig import load_protection_db, save_protection_db
 
 
@@ -381,13 +382,14 @@ class Modals:
             super().__init__(title="Whitelist de bots", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            await _v2_edit_response(inter, _loading_components(inter, "Salvando configuracoes..."))
-            raw = inter.text_values.get("ids", "")
-            ids = _extract_ids(raw)
-            db = load_protection_db()
-            db["modules"]["bots"]["whitelist"] = ids
-            save_protection_db(db)
-            await _v2_edit_original(inter, Panels.ObterPainelModulo(inter, "bots"))
+            with audit_context(inter=inter, source="panel.protecao", extra={"modal": "WhitelistBots"}):
+                await _v2_edit_response(inter, _loading_components(inter, "Salvando configuracoes..."))
+                raw = inter.text_values.get("ids", "")
+                ids = _extract_ids(raw)
+                db = load_protection_db()
+                db["modules"]["bots"]["whitelist"] = ids
+                save_protection_db(db)
+                await _v2_edit_original(inter, Panels.ObterPainelModulo(inter, "bots"))
 
     class WhitelistWebhooksModal(disnake.ui.Modal):
         def __init__(self):
@@ -405,13 +407,14 @@ class Modals:
             super().__init__(title="Whitelist de webhooks", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            await _v2_edit_response(inter, _loading_components(inter, "Salvando configuracoes..."))
-            raw = inter.text_values.get("ids", "")
-            ids = _extract_ids(raw)
-            db = load_protection_db()
-            db["modules"]["webhooks"]["whitelist"] = ids
-            save_protection_db(db)
-            await _v2_edit_original(inter, Panels.ObterPainelModulo(inter, "webhooks"))
+            with audit_context(inter=inter, source="panel.protecao", extra={"modal": "WhitelistWebhooks"}):
+                await _v2_edit_response(inter, _loading_components(inter, "Salvando configuracoes..."))
+                raw = inter.text_values.get("ids", "")
+                ids = _extract_ids(raw)
+                db = load_protection_db()
+                db["modules"]["webhooks"]["whitelist"] = ids
+                save_protection_db(db)
+                await _v2_edit_original(inter, Panels.ObterPainelModulo(inter, "webhooks"))
 
 
 def _extract_ids(raw: str) -> List[int]:
@@ -436,127 +439,128 @@ class ProtectionCommand(commands.Cog):
     @commands.Cog.listener("on_button_click")
     async def ProtectionButtonListener(self, inter: disnake.MessageInteraction):
         cid = inter.component.custom_id
-        scope = _protecao_scope(cid)
-        if scope:
-            ok, reason = avaliar_permissao(inter.user.id, scope)
-            if not ok:
-                return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)  # noqa: F403
+        with audit_context(inter=inter, source="panel.protecao", extra={"custom_id": cid}):
+            scope = _protecao_scope(cid)
+            if scope:
+                ok, reason = avaliar_permissao(inter.user.id, scope)
+                if not ok:
+                    return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)  # noqa: F403
 
-        if cid == "GerenciarProtecaoServidor":
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando protecao..."))
-            await _v2_edit_original(inter, Panels.ObterPainelInicial(inter))
-            return
+            if cid == "GerenciarProtecaoServidor":
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando protecao..."))
+                await _v2_edit_original(inter, Panels.ObterPainelInicial(inter))
+                return
 
-        if cid == "ProtecaoPainelImunidade":
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando imunidade..."))
-            await _v2_edit_original(inter, Panels.ObterPainelImunidade(inter))
-            return
+            if cid == "ProtecaoPainelImunidade":
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando imunidade..."))
+                await _v2_edit_original(inter, Panels.ObterPainelImunidade(inter))
+                return
 
-        if cid == "ProtecaoPainelPunicoes":
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando punicoes..."))
-            await _v2_edit_original(inter, Panels.ObterPainelPunicoes(inter))
-            return
+            if cid == "ProtecaoPainelPunicoes":
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando punicoes..."))
+                await _v2_edit_original(inter, Panels.ObterPainelPunicoes(inter))
+                return
 
-        if cid == "ProtecaoToggleGlobal":
-            await _v2_edit_response(inter, _loading_components(inter, "Atualizando..."))
-            db = load_protection_db()
-            db["enabled"] = not bool(db.get("enabled", True))
-            save_protection_db(db)
-            await _v2_edit_original(inter, Panels.ObterPainelInicial(inter))
-            return
-
-        if cid.startswith("ProtecaoModulo_"):
-            module_key = cid.replace("ProtecaoModulo_", "")
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando modulo..."))
-            await _v2_edit_original(inter, Panels.ObterPainelModulo(inter, module_key))
-            return
-
-        if cid.startswith("ProtecaoToggle_"):
-            module_key = cid.replace("ProtecaoToggle_", "")
-            await _v2_edit_response(inter, _loading_components(inter, "Atualizando modulo..."))
-            db = load_protection_db()
-            if module_key in db.get("modules", {}):
-                db["modules"][module_key]["enabled"] = not bool(db["modules"][module_key].get("enabled"))
+            if cid == "ProtecaoToggleGlobal":
+                await _v2_edit_response(inter, _loading_components(inter, "Atualizando..."))
+                db = load_protection_db()
+                db["enabled"] = not bool(db.get("enabled", True))
                 save_protection_db(db)
-            await _v2_edit_original(inter, Panels.ObterPainelModulo(inter, module_key))
-            return
+                await _v2_edit_original(inter, Panels.ObterPainelInicial(inter))
+                return
 
-        if cid.startswith("ProtecaoClearLog_"):
-            module_key = cid.replace("ProtecaoClearLog_", "")
-            await _v2_edit_response(inter, _loading_components(inter, "Limpando log..."))
-            db = load_protection_db()
-            if "logs" in db and module_key in db["logs"]:
-                db["logs"][module_key] = ""
+            if cid.startswith("ProtecaoModulo_"):
+                module_key = cid.replace("ProtecaoModulo_", "")
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando modulo..."))
+                await _v2_edit_original(inter, Panels.ObterPainelModulo(inter, module_key))
+                return
+
+            if cid.startswith("ProtecaoToggle_"):
+                module_key = cid.replace("ProtecaoToggle_", "")
+                await _v2_edit_response(inter, _loading_components(inter, "Atualizando modulo..."))
+                db = load_protection_db()
+                if module_key in db.get("modules", {}):
+                    db["modules"][module_key]["enabled"] = not bool(db["modules"][module_key].get("enabled"))
+                    save_protection_db(db)
+                await _v2_edit_original(inter, Panels.ObterPainelModulo(inter, module_key))
+                return
+
+            if cid.startswith("ProtecaoClearLog_"):
+                module_key = cid.replace("ProtecaoClearLog_", "")
+                await _v2_edit_response(inter, _loading_components(inter, "Limpando log..."))
+                db = load_protection_db()
+                if "logs" in db and module_key in db["logs"]:
+                    db["logs"][module_key] = ""
+                    save_protection_db(db)
+                await _v2_edit_original(inter, Panels.ObterPainelModulo(inter, module_key))
+                return
+
+            if cid == "ProtecaoWhitelistBots":
+                await inter.response.send_modal(Modals.WhitelistBotsModal())
+                return
+
+            if cid == "ProtecaoWhitelistWebhooks":
+                await inter.response.send_modal(Modals.WhitelistWebhooksModal())
+                return
+
+            if cid == "ProtecaoClearImunidade":
+                await _v2_edit_response(inter, _loading_components(inter, "Limpando imunidade..."))
+                db = load_protection_db()
+                db["immunity_roles"] = []
                 save_protection_db(db)
-            await _v2_edit_original(inter, Panels.ObterPainelModulo(inter, module_key))
-            return
+                await _v2_edit_original(inter, Panels.ObterPainelImunidade(inter))
+                return
 
-        if cid == "ProtecaoWhitelistBots":
-            await inter.response.send_modal(Modals.WhitelistBotsModal())
-            return
-
-        if cid == "ProtecaoWhitelistWebhooks":
-            await inter.response.send_modal(Modals.WhitelistWebhooksModal())
-            return
-
-        if cid == "ProtecaoClearImunidade":
-            await _v2_edit_response(inter, _loading_components(inter, "Limpando imunidade..."))
-            db = load_protection_db()
-            db["immunity_roles"] = []
-            save_protection_db(db)
-            await _v2_edit_original(inter, Panels.ObterPainelImunidade(inter))
-            return
-
-        if cid == "ProtecaoClearAllowedRoles":
-            await _v2_edit_response(inter, _loading_components(inter, "Limpando roles..."))
-            db = load_protection_db()
-            db["modules"]["member_roles"]["allowed_roles"] = []
-            save_protection_db(db)
-            await _v2_edit_original(inter, Panels.ObterPainelModulo(inter, "member_roles"))
-            return
+            if cid == "ProtecaoClearAllowedRoles":
+                await _v2_edit_response(inter, _loading_components(inter, "Limpando roles..."))
+                db = load_protection_db()
+                db["modules"]["member_roles"]["allowed_roles"] = []
+                save_protection_db(db)
+                await _v2_edit_original(inter, Panels.ObterPainelModulo(inter, "member_roles"))
+                return
 
     @commands.Cog.listener("on_dropdown")
     async def ProtectionDropdownListener(self, inter: disnake.MessageInteraction):
         cid = inter.component.custom_id
-
-        if cid.startswith("ProtecaoLog_"):
-            module_key = cid.replace("ProtecaoLog_", "")
-            if not inter.values:
+        with audit_context(inter=inter, source="panel.protecao", extra={"custom_id": cid}):
+            if cid.startswith("ProtecaoLog_"):
+                module_key = cid.replace("ProtecaoLog_", "")
+                if not inter.values:
+                    return
+                await _v2_edit_response(inter, _loading_components(inter, "Salvando log..."))
+                db = load_protection_db()
+                db.setdefault("logs", {})[module_key] = str(inter.values[0])
+                save_protection_db(db)
+                await _v2_edit_original(inter, Panels.ObterPainelModulo(inter, module_key))
                 return
-            await _v2_edit_response(inter, _loading_components(inter, "Salvando log..."))
-            db = load_protection_db()
-            db.setdefault("logs", {})[module_key] = str(inter.values[0])
-            save_protection_db(db)
-            await _v2_edit_original(inter, Panels.ObterPainelModulo(inter, module_key))
-            return
 
-        if cid == "ProtecaoImunidadeRoles":
-            await _v2_edit_response(inter, _loading_components(inter, "Salvando imunidade..."))
-            role_ids = [int(value) for value in inter.values] if inter.values else []
-            db = load_protection_db()
-            db["immunity_roles"] = role_ids
-            save_protection_db(db)
-            await _v2_edit_original(inter, Panels.ObterPainelImunidade(inter))
-            return
-
-        if cid == "ProtecaoAllowedRoles":
-            await _v2_edit_response(inter, _loading_components(inter, "Salvando roles..."))
-            role_ids = [int(value) for value in inter.values] if inter.values else []
-            db = load_protection_db()
-            db["modules"]["member_roles"]["allowed_roles"] = role_ids
-            save_protection_db(db)
-            await _v2_edit_original(inter, Panels.ObterPainelModulo(inter, "member_roles"))
-            return
-
-        if cid == "ProtecaoPunishmentDefault":
-            if not inter.values:
+            if cid == "ProtecaoImunidadeRoles":
+                await _v2_edit_response(inter, _loading_components(inter, "Salvando imunidade..."))
+                role_ids = [int(value) for value in inter.values] if inter.values else []
+                db = load_protection_db()
+                db["immunity_roles"] = role_ids
+                save_protection_db(db)
+                await _v2_edit_original(inter, Panels.ObterPainelImunidade(inter))
                 return
-            await _v2_edit_response(inter, _loading_components(inter, "Salvando punicao..."))
-            db = load_protection_db()
-            db["punishment_default"] = inter.values[0]
-            save_protection_db(db)
-            await _v2_edit_original(inter, Panels.ObterPainelPunicoes(inter))
-            return
+
+            if cid == "ProtecaoAllowedRoles":
+                await _v2_edit_response(inter, _loading_components(inter, "Salvando roles..."))
+                role_ids = [int(value) for value in inter.values] if inter.values else []
+                db = load_protection_db()
+                db["modules"]["member_roles"]["allowed_roles"] = role_ids
+                save_protection_db(db)
+                await _v2_edit_original(inter, Panels.ObterPainelModulo(inter, "member_roles"))
+                return
+
+            if cid == "ProtecaoPunishmentDefault":
+                if not inter.values:
+                    return
+                await _v2_edit_response(inter, _loading_components(inter, "Salvando punicao..."))
+                db = load_protection_db()
+                db["punishment_default"] = inter.values[0]
+                save_protection_db(db)
+                await _v2_edit_original(inter, Panels.ObterPainelPunicoes(inter))
+                return
 
 
 def setup(bot: commands.Bot):

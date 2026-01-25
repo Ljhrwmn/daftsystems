@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from Functions.CarregarEmojis import *  # noqa: F403
 from Functions.VerificarPerms import *  # noqa: F403
-from Functions.Auditoria import log_audit_event
+from Functions.Auditoria import log_audit_event, audit_write_json, audit_context
 
 
 # =============================================================================
@@ -64,9 +64,12 @@ def _load_json(path: str, default: Any) -> Any:
 
 
 def _save_json(path: str, data: Any) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=4, ensure_ascii=False)
+    def _writer(dest: str, payload: Any) -> None:
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        with open(dest, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=4, ensure_ascii=False)
+
+    audit_write_json(path, data, writer=_writer)
 
 
 def ObterDatabase() -> Dict[str, Any]:
@@ -1172,11 +1175,12 @@ class AlterarInstrucoesModal(disnake.ui.Modal):
         super().__init__(title="Configurar Instruções", components=components)
 
     async def callback(self, inter: disnake.ModalInteraction):
-        instructions = inter.text_values.get("instructions", "")
-        cfg = _get_vendas_config()
-        cfg["instrucoes"] = instructions
-        _save_json(_DB_VENDAS, cfg)
-        await inter.response.send_message(components=_success_components(inter, "Alterações salvas com sucesso."), ephemeral=True)
+        with audit_context(inter=inter, source="panel.vendas", extra={"modal": "AlterarInstrucoes"}):
+            instructions = inter.text_values.get("instructions", "")
+            cfg = _get_vendas_config()
+            cfg["instrucoes"] = instructions
+            _save_json(_DB_VENDAS, cfg)
+            await inter.response.send_message(components=_success_components(inter, "Alterações salvas com sucesso."), ephemeral=True)
 
 
 class AlterarMarcaModal(disnake.ui.Modal):
@@ -1214,32 +1218,33 @@ class AlterarMarcaModal(disnake.ui.Modal):
         super().__init__(title="Configurar Marca", components=components)
 
     async def callback(self, inter: disnake.ModalInteraction):
-        url = (inter.text_values.get("url") or "").strip()
-        cor_primaria = (inter.text_values.get("pri") or "").strip()
-        cor_secundaria = (inter.text_values.get("sec") or "").strip()
+        with audit_context(inter=inter, source="panel.vendas", extra={"modal": "AlterarMarca"}):
+            url = (inter.text_values.get("url") or "").strip()
+            cor_primaria = (inter.text_values.get("pri") or "").strip()
+            cor_secundaria = (inter.text_values.get("sec") or "").strip()
 
-        if cor_primaria and not _is_hex_color(cor_primaria):
-            return await inter.response.send_message(
-                components=_error_components(inter, "Cor primária inválida. Use HEX (ex: FFFFFF, sem #)."),
-                ephemeral=True,
-            )
-        if cor_secundaria and not _is_hex_color(cor_secundaria):
-            return await inter.response.send_message(
-                components=_error_components(inter, "Cor secundária inválida. Use HEX (ex: 0A0F1A, sem #)."),
-                ephemeral=True,
-            )
+            if cor_primaria and not _is_hex_color(cor_primaria):
+                return await inter.response.send_message(
+                    components=_error_components(inter, "Cor primária inválida. Use HEX (ex: FFFFFF, sem #)."),
+                    ephemeral=True,
+                )
+            if cor_secundaria and not _is_hex_color(cor_secundaria):
+                return await inter.response.send_message(
+                    components=_error_components(inter, "Cor secundária inválida. Use HEX (ex: 0A0F1A, sem #)."),
+                    ephemeral=True,
+                )
 
-        cfg = _get_vendas_config()
-        cfg.setdefault("marca", {})
-        cfg["marca"]["url"] = url
-        cfg["marca"].setdefault("cores", {})
-        if cor_primaria:
-            cfg["marca"]["cores"]["principal"] = cor_primaria
-        if cor_secundaria:
-            cfg["marca"]["cores"]["sec"] = cor_secundaria
-        _save_json(_DB_VENDAS, cfg)
+            cfg = _get_vendas_config()
+            cfg.setdefault("marca", {})
+            cfg["marca"]["url"] = url
+            cfg["marca"].setdefault("cores", {})
+            if cor_primaria:
+                cfg["marca"]["cores"]["principal"] = cor_primaria
+            if cor_secundaria:
+                cfg["marca"]["cores"]["sec"] = cor_secundaria
+            _save_json(_DB_VENDAS, cfg)
 
-        await inter.response.send_message(components=_success_components(inter, "Configurações atualizadas com sucesso!"), ephemeral=True)
+            await inter.response.send_message(components=_success_components(inter, "Configurações atualizadas com sucesso!"), ephemeral=True)
 
 
 # =============================================================================

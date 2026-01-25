@@ -4,6 +4,8 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import disnake
 
+from Functions.Auditoria import audit_write_json
+
 PERMS_VERSION = 2
 PERMS_PATH = "Database/perms.json"
 
@@ -141,7 +143,7 @@ def load_perms_db() -> Dict[str, Any]:
 
 def save_perms_db(payload: Any) -> Dict[str, Any]:
     normalized = _normalize_perms_db(payload)
-    _atomic_write_json(PERMS_PATH, normalized)
+    audit_write_json(PERMS_PATH, normalized, writer=_atomic_write_json)
     return normalized
 
 

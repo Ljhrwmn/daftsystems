@@ -16,7 +16,7 @@ from disnake.ext import commands, tasks
 
 from Functions.CarregarEmojis import *  # noqa: F403
 from Functions.VerificarPerms import *  # noqa: F403
-from Functions.Auditoria import log_audit_event
+from Functions.Auditoria import log_audit_event, audit_write_json, audit_context
 
 
 _DB_GIVEAWAYS = os.path.join("Database", "Giveaways", "giveaways.json")
@@ -37,9 +37,12 @@ def _ensure_dir(path: str) -> None:
 
 
 def _save_json(path: str, data: Any) -> None:
-    _ensure_dir(path)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=4, ensure_ascii=False)
+    def _writer(dest: str, payload: Any) -> None:
+        _ensure_dir(dest)
+        with open(dest, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=4, ensure_ascii=False)
+
+    audit_write_json(path, data, writer=_writer)
 
 
 def _load_json(path: str, default: Any) -> Any:

@@ -9,6 +9,7 @@ from Functions.CarregarEmojis import *  # noqa: F403
 from Functions.VerificarPerms import *  # noqa: F403
 from Functions.GerenciarCargosCanais import *  # noqa: F403
 from Functions.Config.FormasPagamentos import *  # noqa: F403
+from Functions.Auditoria import audit_write_json, audit_context
 
 _CANAL_LABELS = {
     "logs": "Logs gerais",
@@ -183,24 +184,24 @@ class AlterarAntiFakeModal(disnake.ui.Modal):
         super().__init__(title="Configurar Anti Fake", components=components)
 
     async def callback(self, inter: disnake.ModalInteraction):
-        quantidademinima = inter.text_values["quantidademinima"]
-        nomesbloqueados = inter.text_values["nomesbloqueados"].splitlines()
+        with audit_context(inter=inter, source="panel.definicoes", extra={"modal": "AlterarAntiFake"}):
+            quantidademinima = inter.text_values["quantidademinima"]
+            nomesbloqueados = inter.text_values["nomesbloqueados"].splitlines()
 
-        if quantidademinima:
-            try:
-                quantidademinima = int(quantidademinima)
-            except:
-                return await inter.response.send_message(f"{negativo} Você informou um número errado. Tente novamente!", ephemeral=True)
+            if quantidademinima:
+                try:
+                    quantidademinima = int(quantidademinima)
+                except:
+                    return await inter.response.send_message(f"{negativo} Você informou um número errado. Tente novamente!", ephemeral=True)
 
-        antifake = {
-            "quantidadeMinima": quantidademinima,
-            "nomesBloqueados": nomesbloqueados
-        }
+            antifake = {
+                "quantidadeMinima": quantidademinima,
+                "nomesBloqueados": nomesbloqueados
+            }
 
-        with open("Database/Server/antifake.json", "w", encoding="utf-8") as f:
-            json.dump(antifake, f, indent=4, ensure_ascii=False)
+            audit_write_json("Database/Server/antifake.json", antifake)
 
-        await inter.response.send_message(f"{positivo} As configurações foram salvas com sucesso.", ephemeral=True, delete_after=3)
+            await inter.response.send_message(f"{positivo} As configurações foram salvas com sucesso.", ephemeral=True, delete_after=3)
 
 ############################ CANAIS ############################
 class Canais():
@@ -493,8 +494,7 @@ class BloquearBancos():
 
         vendasdb["bancosbloqueados"] = list(bancos_bloqueados)
         
-        with open("Database/Vendas/bancosbloqueados.json", "w", encoding="utf-8") as vendasfile:
-            json.dump(vendasdb, vendasfile, indent=4)
+        audit_write_json("Database/Vendas/bancosbloqueados.json", vendasdb)
 
 
 
@@ -530,105 +530,107 @@ class DefiniçõesCommand(commands.Cog):
     
     @commands.Cog.listener("on_button_click")
     async def ConfigurarButtonListener(self, inter: disnake.MessageInteraction):
-        scope = _definicoes_scope(inter.component.custom_id)
-        if scope:
-            ok, reason = avaliar_permissao(inter.user.id, scope)
-            if not ok:
-                return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)  # noqa: F403
-        if inter.component.custom_id == "GerenciarPainelConfigurar":
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            components = ObterComponentsPainelInicial(inter)
-            await _v2_edit_original(inter, components)
-        
-        elif inter.component.custom_id.startswith("PainelConfigurar_"):
-            tipo = inter.component.custom_id.replace("PainelConfigurar_", "")
-
-            if tipo == "AntiFake":
-                await inter.response.send_modal(AlterarAntiFakeModal())
-                return
-
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-
-            if tipo == "Canais":
-                components = Canais.ObterMensagemCanais(inter)
-            elif tipo == "Cargos":
-                components = Cargos.ObterMensagemCargos(inter)
-            elif tipo == "FormasPagamento":
-                components = Pagamentos.ObterPainelFormasPagamento(inter)
-            else:
+        cid = inter.component.custom_id
+        with audit_context(inter=inter, source="panel.definicoes", extra={"custom_id": cid}):
+            scope = _definicoes_scope(cid)
+            if scope:
+                ok, reason = avaliar_permissao(inter.user.id, scope)
+                if not ok:
+                    return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)  # noqa: F403
+            if cid == "GerenciarPainelConfigurar":
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
                 components = ObterComponentsPainelInicial(inter)
-
-            await _v2_edit_original(inter, components)
-
-        elif inter.component.custom_id.startswith("RemoverCanal_"):
-            canal = inter.component.custom_id.replace("RemoverCanal_", "")
-            await removerCanal(canal)
-            components = Canais.ObterMensagemCanais(inter)
-            await _v2_edit_response(inter, components)
-
-        elif inter.component.custom_id.startswith("CriarCanal_"):
-            canal = inter.component.custom_id.replace("CriarCanal_", "")
-            novo_canal = await inter.guild.create_text_channel(name=canal.lower(), overwrites={
-                inter.guild.default_role: disnake.PermissionOverwrite(view_channel=False)
-            })
-
-            await novo_canal.send(f"||{inter.user.mention}|| `First! ;)`")
-            
-            canais = ObterCanais()
-            canais[canal] = novo_canal.id
-            salvarCanaisDatabase(canais)
-
-            components = Canais.ObterMensagemCanais(inter)
-            await _v2_edit_response(inter, components)
+                await _v2_edit_original(inter, components)
         
-        elif inter.component.custom_id.startswith("RemoverCargo_"):
-            cargo = inter.component.custom_id.replace("RemoverCargo_", "")
-            await removerCargo(cargo)
-            components = Cargos.ObterMensagemCargos(inter)
-            await _v2_edit_response(inter, components)
+            elif cid.startswith("PainelConfigurar_"):
+                tipo = cid.replace("PainelConfigurar_", "")
 
-        elif inter.component.custom_id.startswith("CriarCargo_"):
-            cargo = inter.component.custom_id.replace("CriarCargo_", "")
-            
-            if cargo == "administrador": 
-                cargoNome = "Administrador"
-                cargoColor = disnake.Colour(0x010101)
+                if tipo == "AntiFake":
+                    await inter.response.send_modal(AlterarAntiFakeModal())
+                    return
 
-            elif cargo == "suporte": 
-                cargoNome = "Suporte"
-                cargoColor = disnake.Colour(0x00FFFF)
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
 
-            elif cargo == "cliente": 
-                cargoNome = "Cliente"
-                cargoColor = disnake.Colour(0xFFFF00)
+                if tipo == "Canais":
+                    components = Canais.ObterMensagemCanais(inter)
+                elif tipo == "Cargos":
+                    components = Cargos.ObterMensagemCargos(inter)
+                elif tipo == "FormasPagamento":
+                    components = Pagamentos.ObterPainelFormasPagamento(inter)
+                else:
+                    components = ObterComponentsPainelInicial(inter)
 
-            elif cargo == "membro": 
-                cargoNome = "Membro"
-                cargoColor = disnake.Colour(0x00FF00)
+                await _v2_edit_original(inter, components)
 
-            elif cargo == "verificado": 
-                cargoNome = "Verificado"
-                cargoColor = disnake.Colour(0x006400)
+            elif cid.startswith("RemoverCanal_"):
+                canal = cid.replace("RemoverCanal_", "")
+                await removerCanal(canal)
+                components = Canais.ObterMensagemCanais(inter)
+                await _v2_edit_response(inter, components)
 
-            novo_cargo = await inter.guild.create_role(
-                reason=f"[DaftShore] Configurar o cargo: {cargoNome}", 
-                name=cargoNome, 
-                hoist=True, 
-                colour=cargoColor
-            )
+            elif cid.startswith("CriarCanal_"):
+                canal = cid.replace("CriarCanal_", "")
+                novo_canal = await inter.guild.create_text_channel(name=canal.lower(), overwrites={
+                    inter.guild.default_role: disnake.PermissionOverwrite(view_channel=False)
+                })
 
-            await novo_cargo.edit(colour=cargoColor)
+                await novo_canal.send(f"||{inter.user.mention}|| `First! ;)`")
+                
+                canais = ObterCanais()
+                canais[canal] = novo_canal.id
+                salvarCanaisDatabase(canais)
 
-            cargos = ObterCargos()
-            cargos[cargo] = novo_cargo.id
-            salvarCargosDatabase(cargos)
+                components = Canais.ObterMensagemCanais(inter)
+                await _v2_edit_response(inter, components)
+        
+            elif cid.startswith("RemoverCargo_"):
+                cargo = cid.replace("RemoverCargo_", "")
+                await removerCargo(cargo)
+                components = Cargos.ObterMensagemCargos(inter)
+                await _v2_edit_response(inter, components)
 
-            components = Cargos.ObterMensagemCargos(inter)
-            await _v2_edit_response(inter, components)
+            elif cid.startswith("CriarCargo_"):
+                cargo = cid.replace("CriarCargo_", "")
+                
+                if cargo == "administrador": 
+                    cargoNome = "Administrador"
+                    cargoColor = disnake.Colour(0x010101)
 
-        elif inter.component.custom_id == "VerDocumentacaoFormasPagamento":
-            await inter.response.defer(ephemeral=True, with_message=True)
-            mensagem = """
+                elif cargo == "suporte": 
+                    cargoNome = "Suporte"
+                    cargoColor = disnake.Colour(0x00FFFF)
+
+                elif cargo == "cliente": 
+                    cargoNome = "Cliente"
+                    cargoColor = disnake.Colour(0xFFFF00)
+
+                elif cargo == "membro": 
+                    cargoNome = "Membro"
+                    cargoColor = disnake.Colour(0x00FF00)
+
+                elif cargo == "verificado": 
+                    cargoNome = "Verificado"
+                    cargoColor = disnake.Colour(0x006400)
+
+                novo_cargo = await inter.guild.create_role(
+                    reason=f"[DaftShore] Configurar o cargo: {cargoNome}", 
+                    name=cargoNome, 
+                    hoist=True, 
+                    colour=cargoColor
+                )
+
+                await novo_cargo.edit(colour=cargoColor)
+
+                cargos = ObterCargos()
+                cargos[cargo] = novo_cargo.id
+                salvarCargosDatabase(cargos)
+
+                components = Cargos.ObterMensagemCargos(inter)
+                await _v2_edit_response(inter, components)
+
+            elif cid == "VerDocumentacaoFormasPagamento":
+                await inter.response.defer(ephemeral=True, with_message=True)
+                mensagem = """
 # Documentação | Formas de Pagamento
 Esta documentação fornece uma visão geral das formas de pagamento que o bot pode utilizar. Cada forma de pagamento possui uma configuração independente, e a ordem de prioridade será seguida da seguinte maneira:
 ## Ordem de Prioridade:
@@ -639,55 +641,57 @@ Esta documentação fornece uma visão geral das formas de pagamento que o bot p
 3. **Semi Auto**  
    Se nenhuma das opções anteriores estiver disponível, o Semi Auto será a última forma a ser utilizada.
     """
-            await inter.followup.send(content=mensagem)
+                await inter.followup.send(content=mensagem)
 
-        elif inter.component.custom_id == "GerenciarPainelBancosBloqueados":
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            components = BloquearBancos.ObterPainelBloquearBancos(inter)
-            await _v2_edit_original(inter, components)
+            elif cid == "GerenciarPainelBancosBloqueados":
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                components = BloquearBancos.ObterPainelBloquearBancos(inter)
+                await _v2_edit_original(inter, components)
 
     @commands.Cog.listener("on_dropdown")
     async def ConfigurarDropdownListener(self, inter: disnake.MessageInteraction):
-        scope = _definicoes_scope(inter.component.custom_id)
-        if scope:
-            ok, reason = avaliar_permissao(inter.user.id, scope)
-            if not ok:
-                return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)  # noqa: F403
-        if inter.component.custom_id == "ConfigurarDropdown_Canais":
-            canal_selecionado = inter.values[0]
-            await Canais.GerenciarCanal(inter, canal_selecionado)
+        cid = inter.component.custom_id
+        with audit_context(inter=inter, source="panel.definicoes", extra={"custom_id": cid}):
+            scope = _definicoes_scope(cid)
+            if scope:
+                ok, reason = avaliar_permissao(inter.user.id, scope)
+                if not ok:
+                    return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)  # noqa: F403
+            if cid == "ConfigurarDropdown_Canais":
+                canal_selecionado = inter.values[0]
+                await Canais.GerenciarCanal(inter, canal_selecionado)
 
-        elif inter.component.custom_id.startswith("AlterarCanal_"):
-            canal_selecionado = inter.component.custom_id.replace("AlterarCanal_", "")
-            novo_canal_id = inter.values[0]
+            elif cid.startswith("AlterarCanal_"):
+                canal_selecionado = cid.replace("AlterarCanal_", "")
+                novo_canal_id = inter.values[0]
 
-            canais = ObterCanais()
-            canais[canal_selecionado] = novo_canal_id
-            salvarCanaisDatabase(canais)
+                canais = ObterCanais()
+                canais[canal_selecionado] = novo_canal_id
+                salvarCanaisDatabase(canais)
 
-            components = Canais.ObterMensagemCanais(inter)
-            await _v2_edit_response(inter, components)
+                components = Canais.ObterMensagemCanais(inter)
+                await _v2_edit_response(inter, components)
 
-        elif inter.component.custom_id == "ConfigurarDropdown_Cargos":
-            cargo_selecionado = inter.values[0]
-            await Cargos.GerenciarCargo(inter, cargo_selecionado)
+            elif cid == "ConfigurarDropdown_Cargos":
+                cargo_selecionado = inter.values[0]
+                await Cargos.GerenciarCargo(inter, cargo_selecionado)
 
-        elif inter.component.custom_id.startswith("AlterarCargo_"):
-            cargo_selecionado = inter.component.custom_id.replace("AlterarCargo_", "")
-            novo_cargo_id = inter.values[0]
+            elif cid.startswith("AlterarCargo_"):
+                cargo_selecionado = cid.replace("AlterarCargo_", "")
+                novo_cargo_id = inter.values[0]
 
-            cargos = ObterCargos()
-            cargos[cargo_selecionado] = novo_cargo_id
-            salvarCargosDatabase(cargos)
+                cargos = ObterCargos()
+                cargos[cargo_selecionado] = novo_cargo_id
+                salvarCargosDatabase(cargos)
 
-            components = Cargos.ObterMensagemCargos(inter)
-            await _v2_edit_response(inter, components)
+                components = Cargos.ObterMensagemCargos(inter)
+                await _v2_edit_response(inter, components)
 
-        elif inter.component.custom_id == "select_bancos_bloqueados":
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            BloquearBancos.registrar_remover_bancos(inter)
-            components = BloquearBancos.ObterPainelBloquearBancos(inter)
-            await _v2_edit_original(inter, components)
+            elif cid == "select_bancos_bloqueados":
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                BloquearBancos.registrar_remover_bancos(inter)
+                components = BloquearBancos.ObterPainelBloquearBancos(inter)
+                await _v2_edit_original(inter, components)
 
 def setup(bot: commands.Bot):
     bot.add_cog(DefiniçõesCommand(bot))

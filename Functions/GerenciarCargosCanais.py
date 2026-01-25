@@ -2,6 +2,8 @@ from disnake import *
 import json
 from datetime import *
 
+from Functions.Auditoria import audit_write_json
+
 ####################################################################################
 
 def ObterCanais():
@@ -16,9 +18,13 @@ def ObterCargos():
 
 ####################################################################################
 
+def _write_json(path: str, payload):
+    with open(path, "w", encoding="utf-8") as arquivo:
+        json.dump(payload, arquivo, indent=4, ensure_ascii=False)
+
+
 def salvarCanaisDatabase(canais):
-    with open("Database/Server/canais.json", "w", encoding="utf-8") as arquivo:
-        json.dump(canais, arquivo, indent=4, ensure_ascii=False)
+    audit_write_json("Database/Server/canais.json", canais, writer=_write_json)
 
 async def removerCanal(canal: str):
     canais = ObterCanais()
@@ -32,8 +38,7 @@ async def removerCanal(canal: str):
 ####################################################################################
 
 def salvarCargosDatabase(cargos):
-    with open("Database/Server/cargos.json", "w", encoding="utf-8") as arquivo:
-        json.dump(cargos, arquivo, indent=4, ensure_ascii=False)
+    audit_write_json("Database/Server/cargos.json", cargos, writer=_write_json)
 
 async def removerCargo(cargo: str):
     cargos = ObterCargos()

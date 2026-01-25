@@ -9,6 +9,7 @@ from datetime import *
 from Functions.CarregarEmojis import *
 from Functions.VerificarPerms import *
 from Functions.GerenciarCargosCanais import ObterCargos, salvarCargosDatabase
+from Functions.Auditoria import audit_write_json, audit_context, set_audit_context, reset_audit_context
 import asyncio
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -139,8 +140,7 @@ def _load_main_config() -> Dict[str, Any]:
 
 def _save_main_config(payload: Dict[str, Any]) -> None:
     try:
-        with open("config.json", "w", encoding="utf-8") as config_file:
-            json.dump(payload, config_file, indent=4)
+        audit_write_json("config.json", payload)
     except Exception:
         pass
 
@@ -156,8 +156,7 @@ def _load_oauth_db() -> Dict[str, Any]:
 
 def _save_oauth_db(payload: Dict[str, Any]) -> None:
     try:
-        with open("Database/Auth/oauth.json", "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, indent=4)
+        audit_write_json("Database/Auth/oauth.json", payload)
     except Exception:
         pass
 
@@ -917,38 +916,38 @@ class Personalizar():
             super().__init__(title="Personalizar OAuth2", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            db = ObterDatabase()
-            hex = inter.text_values["color"] or None
-            title = inter.text_values["title"] or None
-            desc = inter.text_values["desc"] or None
-            image = inter.text_values["image"] or None
-            banner = inter.text_values["banner"] or None
+            with audit_context(inter=inter, source="panel.ecloud", extra={"modal": "PersonalizarOAuth2Embed"}):
+                db = ObterDatabase()
+                hex = inter.text_values["color"] or None
+                title = inter.text_values["title"] or None
+                desc = inter.text_values["desc"] or None
+                image = inter.text_values["image"] or None
+                banner = inter.text_values["banner"] or None
 
-            def verificar_hex(cor: str) -> str | None:
-                if not re.fullmatch(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$", cor):
-                    return None
-                return "#" + cor[1:].upper()
+                def verificar_hex(cor: str) -> str | None:
+                    if not re.fullmatch(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$", cor):
+                        return None
+                    return "#" + cor[1:].upper()
 
-            if hex:
-                hex_formatado = verificar_hex(hex)
-                if not hex_formatado:
-                    await inter.response.send_message(
-                        f"{negativo} O código hexadecimal fornecido é inválido. Use um formato como `#RRGGBB` ou `#RGB`.",
-                        ephemeral=True
-                    )
-                    return
-                hex = hex_formatado
-            
-            db["mensagem"]["embed"]["title"] = title
-            db["mensagem"]["embed"]["color"] = hex
-            db["mensagem"]["embed"]["desc"] = desc
-            db["mensagem"]["embed"]["image"] = image
-            db["mensagem"]["embed"]["banner"] = banner
+                if hex:
+                    hex_formatado = verificar_hex(hex)
+                    if not hex_formatado:
+                        await inter.response.send_message(
+                            f"{negativo} O código hexadecimal fornecido é inválido. Use um formato como `#RRGGBB` ou `#RGB`.",
+                            ephemeral=True
+                        )
+                        return
+                    hex = hex_formatado
+                
+                db["mensagem"]["embed"]["title"] = title
+                db["mensagem"]["embed"]["color"] = hex
+                db["mensagem"]["embed"]["desc"] = desc
+                db["mensagem"]["embed"]["image"] = image
+                db["mensagem"]["embed"]["banner"] = banner
 
-            with open("Database/Auth/oauth.json", "w") as f:
-                json.dump(db, f, indent=4)
+                audit_write_json("Database/Auth/oauth.json", db)
 
-            await _v2_edit_response(inter, _success_components(inter, "Informacoes alteradas com sucesso!"))
+                await _v2_edit_response(inter, _success_components(inter, "Informacoes alteradas com sucesso!"))
     
     class PersonalizarMensagem(disnake.ui.Modal):
         def __init__(self):
@@ -963,13 +962,13 @@ class Personalizar():
             super().__init__(title="Personalizar OAuth2", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            db = ObterDatabase()
-            db["mensagem"]["content"] = inter.text_values["name"]
+            with audit_context(inter=inter, source="panel.ecloud", extra={"modal": "PersonalizarOAuth2Mensagem"}):
+                db = ObterDatabase()
+                db["mensagem"]["content"] = inter.text_values["name"]
 
-            with open("Database/Auth/oauth.json", "w") as f:
-                json.dump(db, f, indent=4)
-            
-            await _v2_edit_response(inter, _success_components(inter, "Informacoes alteradas com sucesso!"))
+                audit_write_json("Database/Auth/oauth.json", db)
+                
+                await _v2_edit_response(inter, _success_components(inter, "Informacoes alteradas com sucesso!"))
 
     def ObterComponentsPersonalizar(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
         header = "**Personalizar OAuth2**\n-# Ajuste o conteudo e o embed da mensagem."
@@ -1325,7 +1324,8 @@ class Configurar():
             if admin_key:
                 changed |= _update_config_field(config, "ecloud_admin_key", admin_key)
             if changed:
-                _save_main_config(config)
+                with audit_context(inter=inter, source="panel.ecloud", extra={"modal": "ConfigurarOAuth2"}):
+                    _save_main_config(config)
 
             token = str(config.get("token") or "").strip()
             if not token:
@@ -1365,7 +1365,8 @@ class Configurar():
                 oauth_db["adminKey"] = admin_key
             if master_key:
                 oauth_db["masterKey"] = master_key
-            _save_oauth_db(oauth_db)
+            with audit_context(inter=inter, source="panel.ecloud", extra={"modal": "ConfigurarOAuth2"}):
+                _save_oauth_db(oauth_db)
 
             headers: Dict[str, str] = {}
             if admin_key:
@@ -1425,7 +1426,8 @@ class Configurar():
             oauth_db["masterKey"] = master_key
             oauth_db["accessToken"] = access_token
             oauth_db["authorization"] = access_token
-            _save_oauth_db(oauth_db)
+            with audit_context(inter=inter, source="panel.ecloud", extra={"modal": "ConfigurarOAuth2"}):
+                _save_oauth_db(oauth_db)
 
             Configurar.RegistrarCallback(url, token)
 
@@ -1446,169 +1448,171 @@ class ECloudCommand(commands.Cog):
     @commands.Cog.listener("on_button_click")
     async def ECloudButtonListener(self, inter: disnake.MessageInteraction):
         cid = inter.component.custom_id
-        is_public = cid == "VerificarOAuth2"
-        if _is_ecloud_custom_id(cid) and not is_public:
-            ok, reason = verificar_acesso_sistema(inter.user.id, "ecloud")
-            if not ok:
-                return await inter.response.send_message(components=_error_components(inter, reason), ephemeral=True)
-        scope = _ecloud_scope_for_custom_id(cid)
-        if scope:
-            ok, reason = avaliar_permissao(inter.user.id, scope)
-            if not ok:
-                return await inter.response.send_message(components=_error_components(inter, reason), ephemeral=True)
-        if inter.component.custom_id == "GerenciarPainelECloud":
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            components = ObterPainelPrincipal(inter)
-            await _v2_edit_original(inter, components)
-
-        elif inter.component.custom_id == "ConfigurarSistemaOAuth2":
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            components = ObterPainelPermissoes(inter)
-            await _v2_edit_original(inter, components)
-
-        elif inter.component.custom_id == "ECloudApiInfo":
-            await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
-            components = ObterPainelApiInfo(inter)
-            await _v2_edit_original(inter, components)
-
-        elif inter.component.custom_id == "CustomizarMensagemOAuth2":
-            await inter.response.send_message(components=Personalizar.ObterComponentsPersonalizar(inter), ephemeral=True)
-
-        elif inter.component.custom_id == "ConfigurarOAuth2":
-            await inter.response.send_modal(Configurar.ConfigurarAuthModal())
-        
-        elif inter.component.custom_id == "PersonalizarOAuth2_Mensagem":
-            await inter.response.send_modal(Personalizar.PersonalizarMensagem())
-        
-        elif inter.component.custom_id == "PersonalizarOAuth2_Embed":
-            await inter.response.send_modal(Personalizar.PersonalizarEmbed())
-
-        elif inter.component.custom_id == "VerificarOAuth2":
-            await inter.response.send_message(components=_loading_components(inter, "Carregando informacoes..."), ephemeral=True)
-            config = _load_main_config()
-            db = ObterDatabase(inter)
-            url_base = _normalize_url(db.get("url"))
-            app_id = _get_ecloud_app_id(config, db, fallback=str(getattr(inter.bot.user, "id", "default")))
-            if not url_base:
-                return await _v2_edit_original(inter, _error_components(inter, "URL da API nao configurada."))
-            try:
-                response = requests.get(
-                    url=f"{url_base}login",
-                    params=_append_app_id({}, app_id),
-                    timeout=6,
-                )
-                auth_url = response.json().get("authUrl") if response.status_code == 200 else None
-                if not auth_url:
-                    return await _v2_edit_original(inter, _error_components(inter, "O site nao esta configurado corretamente."))
-                components = [
-                    ui.Container(
-                        _section_with_thumb("**Verificacao OAuth2**\n-# Clique no botao para concluir a verificacao.", inter),
-                        ui.Separator(),
-                        ui.ActionRow(ui.Button(label="Verificar", url=auth_url)),
-                    )
-                ]
+        with audit_context(inter=inter, source="panel.ecloud", extra={"custom_id": cid}):
+            is_public = cid == "VerificarOAuth2"
+            if _is_ecloud_custom_id(cid) and not is_public:
+                ok, reason = verificar_acesso_sistema(inter.user.id, "ecloud")
+                if not ok:
+                    return await inter.response.send_message(components=_error_components(inter, reason), ephemeral=True)
+            scope = _ecloud_scope_for_custom_id(cid)
+            if scope:
+                ok, reason = avaliar_permissao(inter.user.id, scope)
+                if not ok:
+                    return await inter.response.send_message(components=_error_components(inter, reason), ephemeral=True)
+            if inter.component.custom_id == "GerenciarPainelECloud":
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                components = ObterPainelPrincipal(inter)
                 await _v2_edit_original(inter, components)
-            except Exception:
-                return await _v2_edit_original(inter, _error_components(inter, "O site nao esta configurado corretamente."))
 
-        elif inter.component.custom_id == "EnviarMensagemOAuth2":
-            components = ObterPainelEnviarMensagem(inter)
-            await inter.response.send_message(components=components, ephemeral=True)
+            elif inter.component.custom_id == "ConfigurarSistemaOAuth2":
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                components = ObterPainelPermissoes(inter)
+                await _v2_edit_original(inter, components)
 
-        elif inter.component.custom_id == "RecuperarMembrosOAuth2":
-            await inter.response.send_modal(Configurar.PuxarMembrosModal())
+            elif inter.component.custom_id == "ECloudApiInfo":
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando informacoes..."))
+                components = ObterPainelApiInfo(inter)
+                await _v2_edit_original(inter, components)
 
-        elif inter.component.custom_id == "ECloudRemoverCargoVerificado":
-            cargos = ObterCargos()
-            if isinstance(cargos, dict):
-                cargos["verificado"] = None
-                salvarCargosDatabase(cargos)
-            await _v2_edit_response(inter, ObterPainelPermissoes(inter))
+            elif inter.component.custom_id == "CustomizarMensagemOAuth2":
+                await inter.response.send_message(components=Personalizar.ObterComponentsPersonalizar(inter), ephemeral=True)
 
-        elif inter.component.custom_id == "ECloudCriarCargoVerificado":
-            if not inter.guild:
-                return await _v2_edit_response(inter, _error_components(inter, "Servidor invalido."))
-            try:
-                novo_cargo = await inter.guild.create_role(
-                    reason="[DaftShore] Criar cargo de verificado para OAuth2",
-                    name="Verificado",
-                    hoist=True,
-                    colour=disnake.Colour(0x006400),
-                )
-            except Exception as exc:
-                return await _v2_edit_response(
-                    inter,
-                    _error_components(inter, f"Erro ao criar cargo: {exc}"),
-                )
+            elif inter.component.custom_id == "ConfigurarOAuth2":
+                await inter.response.send_modal(Configurar.ConfigurarAuthModal())
+            
+            elif inter.component.custom_id == "PersonalizarOAuth2_Mensagem":
+                await inter.response.send_modal(Personalizar.PersonalizarMensagem())
+            
+            elif inter.component.custom_id == "PersonalizarOAuth2_Embed":
+                await inter.response.send_modal(Personalizar.PersonalizarEmbed())
 
-            cargos = ObterCargos()
-            if isinstance(cargos, dict):
-                cargos["verificado"] = novo_cargo.id
-                salvarCargosDatabase(cargos)
-            await _v2_edit_response(inter, ObterPainelPermissoes(inter))
+            elif inter.component.custom_id == "VerificarOAuth2":
+                await inter.response.send_message(components=_loading_components(inter, "Carregando informacoes..."), ephemeral=True)
+                config = _load_main_config()
+                db = ObterDatabase(inter)
+                url_base = _normalize_url(db.get("url"))
+                app_id = _get_ecloud_app_id(config, db, fallback=str(getattr(inter.bot.user, "id", "default")))
+                if not url_base:
+                    return await _v2_edit_original(inter, _error_components(inter, "URL da API nao configurada."))
+                try:
+                    response = requests.get(
+                        url=f"{url_base}login",
+                        params=_append_app_id({}, app_id),
+                        timeout=6,
+                    )
+                    auth_url = response.json().get("authUrl") if response.status_code == 200 else None
+                    if not auth_url:
+                        return await _v2_edit_original(inter, _error_components(inter, "O site nao esta configurado corretamente."))
+                    components = [
+                        ui.Container(
+                            _section_with_thumb("**Verificacao OAuth2**\n-# Clique no botao para concluir a verificacao.", inter),
+                            ui.Separator(),
+                            ui.ActionRow(ui.Button(label="Verificar", url=auth_url)),
+                        )
+                    ]
+                    await _v2_edit_original(inter, components)
+                except Exception:
+                    return await _v2_edit_original(inter, _error_components(inter, "O site nao esta configurado corretamente."))
+
+            elif inter.component.custom_id == "EnviarMensagemOAuth2":
+                components = ObterPainelEnviarMensagem(inter)
+                await inter.response.send_message(components=components, ephemeral=True)
+
+            elif inter.component.custom_id == "RecuperarMembrosOAuth2":
+                await inter.response.send_modal(Configurar.PuxarMembrosModal())
+
+            elif inter.component.custom_id == "ECloudRemoverCargoVerificado":
+                cargos = ObterCargos()
+                if isinstance(cargos, dict):
+                    cargos["verificado"] = None
+                    salvarCargosDatabase(cargos)
+                await _v2_edit_response(inter, ObterPainelPermissoes(inter))
+
+            elif inter.component.custom_id == "ECloudCriarCargoVerificado":
+                if not inter.guild:
+                    return await _v2_edit_response(inter, _error_components(inter, "Servidor invalido."))
+                try:
+                    novo_cargo = await inter.guild.create_role(
+                        reason="[DaftShore] Criar cargo de verificado para OAuth2",
+                        name="Verificado",
+                        hoist=True,
+                        colour=disnake.Colour(0x006400),
+                    )
+                except Exception as exc:
+                    return await _v2_edit_response(
+                        inter,
+                        _error_components(inter, f"Erro ao criar cargo: {exc}"),
+                    )
+
+                cargos = ObterCargos()
+                if isinstance(cargos, dict):
+                    cargos["verificado"] = novo_cargo.id
+                    salvarCargosDatabase(cargos)
+                await _v2_edit_response(inter, ObterPainelPermissoes(inter))
 
     @commands.Cog.listener("on_dropdown")
     async def ECloudDropdownListener(self, inter: disnake.MessageInteraction):
         cid = inter.component.custom_id
-        is_public = cid == "VerificarOAuth2"
-        if _is_ecloud_custom_id(cid) and not is_public:
-            ok, reason = verificar_acesso_sistema(inter.user.id, "ecloud")
-            if not ok:
-                return await inter.response.send_message(components=_error_components(inter, reason), ephemeral=True)
-        scope = _ecloud_scope_for_custom_id(cid)
-        if scope:
-            ok, reason = avaliar_permissao(inter.user.id, scope)
-            if not ok:
-                return await inter.response.send_message(components=_error_components(inter, reason), ephemeral=True)
-        if inter.component.custom_id == "EnviarDropdownMensagemOAuth2":
-            await _v2_edit_response(inter, _loading_components(inter, "Aguarde um momento..."))
-            db = ObterDatabase()
-            try:
-                with open("Database/Server/cargos.json") as f:
-                    cargos = json.load(f)
-            except Exception:
-                cargos = {}
-            if db.get("clientSecret") == "" or db.get("url") == "" or db.get("authorization") == "" or not cargos.get("verificado"):
-                return await _v2_edit_original(inter, _error_components(inter, "Voce precisa configurar seu eAuth primeiro."))
+        with audit_context(inter=inter, source="panel.ecloud", extra={"custom_id": cid}):
+            is_public = cid == "VerificarOAuth2"
+            if _is_ecloud_custom_id(cid) and not is_public:
+                ok, reason = verificar_acesso_sistema(inter.user.id, "ecloud")
+                if not ok:
+                    return await inter.response.send_message(components=_error_components(inter, reason), ephemeral=True)
+            scope = _ecloud_scope_for_custom_id(cid)
+            if scope:
+                ok, reason = avaliar_permissao(inter.user.id, scope)
+                if not ok:
+                    return await inter.response.send_message(components=_error_components(inter, reason), ephemeral=True)
+            if inter.component.custom_id == "EnviarDropdownMensagemOAuth2":
+                await _v2_edit_response(inter, _loading_components(inter, "Aguarde um momento..."))
+                db = ObterDatabase()
+                try:
+                    with open("Database/Server/cargos.json") as f:
+                        cargos = json.load(f)
+                except Exception:
+                    cargos = {}
+                if db.get("clientSecret") == "" or db.get("url") == "" or db.get("authorization") == "" or not cargos.get("verificado"):
+                    return await _v2_edit_original(inter, _error_components(inter, "Voce precisa configurar seu eAuth primeiro."))
 
-            try:
-                channel = inter.guild.get_channel(int(inter.values[0])) if inter.guild else None
-                if not channel:
-                    return await _v2_edit_original(inter, _error_components(inter, "Canal invalido."))
-                resultado = ObterMensagemOAuth(inter)
-                if not resultado:
-                    return await _v2_edit_original(inter, _error_components(inter, "Configuracoes invalidas para gerar a mensagem OAuth."))
+                try:
+                    channel = inter.guild.get_channel(int(inter.values[0])) if inter.guild else None
+                    if not channel:
+                        return await _v2_edit_original(inter, _error_components(inter, "Canal invalido."))
+                    resultado = ObterMensagemOAuth(inter)
+                    if not resultado:
+                        return await _v2_edit_original(inter, _error_components(inter, "Configuracoes invalidas para gerar a mensagem OAuth."))
 
-                content, embed = resultado
-                components = [
-                    ui.ActionRow(
-                        ui.Button(
-                            label="Verificar",
-                            emoji="<:check:1362202428174368938>",
-                            custom_id="VerificarOAuth2",
-                            style=disnake.ButtonStyle.primary,
+                    content, embed = resultado
+                    components = [
+                        ui.ActionRow(
+                            ui.Button(
+                                label="Verificar",
+                                emoji="<:check:1362202428174368938>",
+                                custom_id="VerificarOAuth2",
+                                style=disnake.ButtonStyle.primary,
+                            )
                         )
-                    )
-                ]
+                    ]
 
-                msg = await channel.send(content=content, embed=embed, components=components)
-                await _v2_edit_original(inter, _success_components(inter, f"Mensagem enviada: {msg.jump_url}"))
-            except Exception as e:
-                return await _v2_edit_original(inter, _error_components(inter, f"Erro ao enviar: {e}"))
+                    msg = await channel.send(content=content, embed=embed, components=components)
+                    await _v2_edit_original(inter, _success_components(inter, f"Mensagem enviada: {msg.jump_url}"))
+                except Exception as e:
+                    return await _v2_edit_original(inter, _error_components(inter, f"Erro ao enviar: {e}"))
 
-        elif inter.component.custom_id == "ECloudRoleSelect_Verificado":
-            cargos = ObterCargos()
-            role_id = inter.values[0] if inter.values else None
-            try:
-                role_id = int(role_id) if role_id else None
-            except Exception:
-                role_id = None
+            elif inter.component.custom_id == "ECloudRoleSelect_Verificado":
+                cargos = ObterCargos()
+                role_id = inter.values[0] if inter.values else None
+                try:
+                    role_id = int(role_id) if role_id else None
+                except Exception:
+                    role_id = None
 
-            if isinstance(cargos, dict):
-                cargos["verificado"] = role_id
-                salvarCargosDatabase(cargos)
+                if isinstance(cargos, dict):
+                    cargos["verificado"] = role_id
+                    salvarCargosDatabase(cargos)
 
-            await _v2_edit_response(inter, ObterPainelPermissoes(inter))
+                await _v2_edit_response(inter, ObterPainelPermissoes(inter))
 
 def setup(bot: commands.Bot):
     bot.add_cog(ECloudCommand(bot))

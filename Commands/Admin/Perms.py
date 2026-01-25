@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from Functions.CarregarEmojis import *  # noqa: F403
 from Functions.VerificarPerms import load_perms_db, save_perms_db, verificar_acesso_sistema, verificar_permissao
+from Functions.Auditoria import audit_context
 
 
 PERM_GROUPS = [
@@ -537,23 +538,28 @@ class PermsAdvancedModal(disnake.ui.Modal):
         super().__init__(title="Editar permissoes", components=components)
 
     async def callback(self, inter: disnake.ModalInteraction):
-        if not _can_manage_perms(inter.user.id):
-            return await inter.response.send_message(f"{negativo} Sem permissao.", ephemeral=True)  # noqa: F403
+        with audit_context(
+            inter=inter,
+            source="panel.perms",
+            extra={"modal": "PermsAdvancedModal", "target_user": str(self.user_id)},
+        ):
+            if not _can_manage_perms(inter.user.id):
+                return await inter.response.send_message(f"{negativo} Sem permissao.", ephemeral=True)  # noqa: F403
 
-        allow = _parse_scopes(inter.text_values.get("allow", ""))
-        deny = _parse_scopes(inter.text_values.get("deny", ""))
+            allow = _parse_scopes(inter.text_values.get("allow", ""))
+            deny = _parse_scopes(inter.text_values.get("deny", ""))
 
-        perms = load_perms_db()
-        users = perms.get("users", {}) if isinstance(perms.get("users", {}), dict) else {}
-        entry = users.get(str(self.user_id), {"allow": [], "deny": []})
-        entry["allow"] = allow
-        entry["deny"] = deny
-        users[str(self.user_id)] = entry
-        perms["users"] = users
-        save_perms_db(perms)
+            perms = load_perms_db()
+            users = perms.get("users", {}) if isinstance(perms.get("users", {}), dict) else {}
+            entry = users.get(str(self.user_id), {"allow": [], "deny": []})
+            entry["allow"] = allow
+            entry["deny"] = deny
+            users[str(self.user_id)] = entry
+            perms["users"] = users
+            save_perms_db(perms)
 
-        embed, components = _render_user_panel(inter.user.id, self.user_id)
-        await inter.response.edit_message(embed=embed, components=components)
+            embed, components = _render_user_panel(inter.user.id, self.user_id)
+            await inter.response.edit_message(embed=embed, components=components)
 
 
 class PermsCommand(commands.Cog):
@@ -573,160 +579,160 @@ class PermsCommand(commands.Cog):
 
     @commands.Cog.listener("on_button_click")
     async def perms_buttons(self, inter: disnake.MessageInteraction):
-        if not _can_manage_perms(inter.user.id):
-            return
-
         cid = inter.component.custom_id
+        with audit_context(inter=inter, source="panel.perms", extra={"custom_id": cid}):
+            if not _can_manage_perms(inter.user.id):
+                return
 
-        if cid == "PermsMain":
-            embed, components = _render_main_panel()
-            return await inter.response.edit_message(embed=embed, components=components)
+            if cid == "PermsMain":
+                embed, components = _render_main_panel()
+                return await inter.response.edit_message(embed=embed, components=components)
 
-        if cid == "PermsMainAdd":
-            select = disnake.ui.UserSelect(
-                custom_id="PermsSelectAdd",
-                placeholder="Selecionar usuario",
-                min_values=1,
-                max_values=1,
-            )
-            return await inter.response.edit_message(components=select)
+            if cid == "PermsMainAdd":
+                select = disnake.ui.UserSelect(
+                    custom_id="PermsSelectAdd",
+                    placeholder="Selecionar usuario",
+                    min_values=1,
+                    max_values=1,
+                )
+                return await inter.response.edit_message(components=select)
 
-        if cid == "PermsMainEdit":
-            select = disnake.ui.UserSelect(
-                custom_id="PermsSelectEdit",
-                placeholder="Selecionar usuario",
-                min_values=1,
-                max_values=1,
-            )
-            return await inter.response.edit_message(components=select)
+            if cid == "PermsMainEdit":
+                select = disnake.ui.UserSelect(
+                    custom_id="PermsSelectEdit",
+                    placeholder="Selecionar usuario",
+                    min_values=1,
+                    max_values=1,
+                )
+                return await inter.response.edit_message(components=select)
 
-        if cid == "PermsMainRemove":
-            select = disnake.ui.UserSelect(
-                custom_id="PermsSelectRemove",
-                placeholder="Selecionar usuario",
-                min_values=1,
-                max_values=1,
-            )
-            return await inter.response.edit_message(components=select)
+            if cid == "PermsMainRemove":
+                select = disnake.ui.UserSelect(
+                    custom_id="PermsSelectRemove",
+                    placeholder="Selecionar usuario",
+                    min_values=1,
+                    max_values=1,
+                )
+                return await inter.response.edit_message(components=select)
 
-        if cid.startswith("PermsUserAll:"):
-            user_id = cid.split(":", 1)[1]
-            perms = load_perms_db()
-            users = perms.get("users", {}) if isinstance(perms.get("users", {}), dict) else {}
-            entry = users.get(str(user_id), {"allow": [], "deny": []})
-            entry["allow"] = ["*"]
-            entry["deny"] = []
-            users[str(user_id)] = entry
-            perms["users"] = users
-            save_perms_db(perms)
-            embed, components = _render_user_panel(inter.user.id, user_id)
-            return await inter.response.edit_message(embed=embed, components=components)
+            if cid.startswith("PermsUserAll:"):
+                user_id = cid.split(":", 1)[1]
+                perms = load_perms_db()
+                users = perms.get("users", {}) if isinstance(perms.get("users", {}), dict) else {}
+                entry = users.get(str(user_id), {"allow": [], "deny": []})
+                entry["allow"] = ["*"]
+                entry["deny"] = []
+                users[str(user_id)] = entry
+                perms["users"] = users
+                save_perms_db(perms)
+                embed, components = _render_user_panel(inter.user.id, user_id)
+                return await inter.response.edit_message(embed=embed, components=components)
 
-        if cid.startswith("PermsUserClear:"):
-            user_id = cid.split(":", 1)[1]
-            perms = load_perms_db()
-            users = perms.get("users", {}) if isinstance(perms.get("users", {}), dict) else {}
-            entry = users.get(str(user_id), {"allow": [], "deny": []})
-            entry["allow"] = []
-            entry["deny"] = []
-            users[str(user_id)] = entry
-            perms["users"] = users
-            save_perms_db(perms)
-            embed, components = _render_user_panel(inter.user.id, user_id)
-            return await inter.response.edit_message(embed=embed, components=components)
+            if cid.startswith("PermsUserClear:"):
+                user_id = cid.split(":", 1)[1]
+                perms = load_perms_db()
+                users = perms.get("users", {}) if isinstance(perms.get("users", {}), dict) else {}
+                entry = users.get(str(user_id), {"allow": [], "deny": []})
+                entry["allow"] = []
+                entry["deny"] = []
+                users[str(user_id)] = entry
+                perms["users"] = users
+                save_perms_db(perms)
+                embed, components = _render_user_panel(inter.user.id, user_id)
+                return await inter.response.edit_message(embed=embed, components=components)
 
-        if cid.startswith("PermsUserAdvanced:"):
-            user_id = cid.split(":", 1)[1]
-            return await inter.response.send_modal(PermsAdvancedModal(user_id))
+            if cid.startswith("PermsUserAdvanced:"):
+                user_id = cid.split(":", 1)[1]
+                return await inter.response.send_modal(PermsAdvancedModal(user_id))
 
-        if cid.startswith("PermsUserRemove:"):
-            user_id = cid.split(":", 1)[1]
-            perms = load_perms_db()
-            users = perms.get("users", {}) if isinstance(perms.get("users", {}), dict) else {}
-            users.pop(str(user_id), None)
-            perms["users"] = users
-            save_perms_db(perms)
-            embed, components = _render_main_panel()
-            return await inter.response.edit_message(embed=embed, components=components)
+            if cid.startswith("PermsUserRemove:"):
+                user_id = cid.split(":", 1)[1]
+                perms = load_perms_db()
+                users = perms.get("users", {}) if isinstance(perms.get("users", {}), dict) else {}
+                users.pop(str(user_id), None)
+                perms["users"] = users
+                save_perms_db(perms)
+                embed, components = _render_main_panel()
+                return await inter.response.edit_message(embed=embed, components=components)
 
-        if cid.startswith("PermsUserBack:"):
-            user_id = cid.split(":", 1)[1]
-            embed, components = _render_user_panel(inter.user.id, user_id)
-            return await inter.response.edit_message(embed=embed, components=components)
+            if cid.startswith("PermsUserBack:"):
+                user_id = cid.split(":", 1)[1]
+                embed, components = _render_user_panel(inter.user.id, user_id)
+                return await inter.response.edit_message(embed=embed, components=components)
 
     @commands.Cog.listener("on_dropdown")
     async def perms_dropdown(self, inter: disnake.MessageInteraction):
-        if not _can_manage_perms(inter.user.id):
-            return
-
         cid = inter.component.custom_id
+        with audit_context(inter=inter, source="panel.perms", extra={"custom_id": cid}):
+            if not _can_manage_perms(inter.user.id):
+                return
 
-        if cid == "PermsSelectAdd":
-            user_id = inter.values[0]
-            perms = load_perms_db()
-            users = perms.get("users", {}) if isinstance(perms.get("users", {}), dict) else {}
-            if str(user_id) not in users:
-                users[str(user_id)] = {"allow": ["*"], "deny": []}
+            if cid == "PermsSelectAdd":
+                user_id = inter.values[0]
+                perms = load_perms_db()
+                users = perms.get("users", {}) if isinstance(perms.get("users", {}), dict) else {}
+                if str(user_id) not in users:
+                    users[str(user_id)] = {"allow": ["*"], "deny": []}
+                    perms["users"] = users
+                    save_perms_db(perms)
+                embed, components = _render_user_panel(inter.user.id, str(user_id))
+                return await inter.response.edit_message(embed=embed, components=components)
+
+            if cid == "PermsSelectEdit":
+                user_id = inter.values[0]
+                embed, components = _render_user_panel(inter.user.id, str(user_id))
+                return await inter.response.edit_message(embed=embed, components=components)
+
+            if cid == "PermsSelectRemove":
+                user_id = inter.values[0]
+                perms = load_perms_db()
+                users = perms.get("users", {}) if isinstance(perms.get("users", {}), dict) else {}
+                users.pop(str(user_id), None)
                 perms["users"] = users
                 save_perms_db(perms)
-            embed, components = _render_user_panel(inter.user.id, str(user_id))
-            return await inter.response.edit_message(embed=embed, components=components)
+                embed, components = _render_main_panel()
+                return await inter.response.edit_message(embed=embed, components=components)
 
-        if cid == "PermsSelectEdit":
-            user_id = inter.values[0]
-            embed, components = _render_user_panel(inter.user.id, str(user_id))
-            return await inter.response.edit_message(embed=embed, components=components)
-
-        if cid == "PermsSelectRemove":
-            user_id = inter.values[0]
-            perms = load_perms_db()
-            users = perms.get("users", {}) if isinstance(perms.get("users", {}), dict) else {}
-            users.pop(str(user_id), None)
-            perms["users"] = users
-            save_perms_db(perms)
-            embed, components = _render_main_panel()
-            return await inter.response.edit_message(embed=embed, components=components)
-
-        if cid.startswith("PermsGroupSelect:"):
-            user_id = cid.split(":", 1)[1]
-            group_id = inter.values[0]
-            if group_id == "__none__":
-                return
-            embed, components = _render_group_panel(inter.user.id, user_id, group_id)
-            return await inter.response.edit_message(embed=embed, components=components)
-
-        if cid.startswith("PermsAllow:") or cid.startswith("PermsDeny:"):
-            parts = cid.split(":")
-            if len(parts) < 3:
-                return
-            action = parts[0]
-            user_id = parts[1]
-            group_id = parts[2]
-
-            group = _group_by_id(group_id)
-            if not group:
-                return
-
-            scopes_raw = group.get("scopes", []) if isinstance(group.get("scopes", []), list) else []
-            scopes, _ = _filter_scopes(inter.user.id, scopes_raw, _blocked_systems(inter.user.id))
-            scope_keys = [item["key"] for item in scopes]
-            if not scope_keys:
+            if cid.startswith("PermsGroupSelect:"):
+                user_id = cid.split(":", 1)[1]
+                group_id = inter.values[0]
+                if group_id == "__none__":
+                    return
                 embed, components = _render_group_panel(inter.user.id, user_id, group_id)
                 return await inter.response.edit_message(embed=embed, components=components)
-            selected = [item for item in inter.values if item in scope_keys]
 
-            perms = load_perms_db()
-            users = perms.get("users", {}) if isinstance(perms.get("users", {}), dict) else {}
-            entry = users.get(str(user_id), {"allow": [], "deny": []})
+            if cid.startswith("PermsAllow:") or cid.startswith("PermsDeny:"):
+                parts = cid.split(":")
+                if len(parts) < 3:
+                    return
+                action = parts[0]
+                user_id = parts[1]
+                group_id = parts[2]
 
-            _set_group_scopes(entry, scope_keys, selected, "allow" if action == "PermsAllow" else "deny")
+                group = _group_by_id(group_id)
+                if not group:
+                    return
 
-            users[str(user_id)] = entry
-            perms["users"] = users
-            save_perms_db(perms)
+                scopes_raw = group.get("scopes", []) if isinstance(group.get("scopes", []), list) else []
+                scopes, _ = _filter_scopes(inter.user.id, scopes_raw, _blocked_systems(inter.user.id))
+                scope_keys = [item["key"] for item in scopes]
+                if not scope_keys:
+                    embed, components = _render_group_panel(inter.user.id, user_id, group_id)
+                    return await inter.response.edit_message(embed=embed, components=components)
+                selected = [item for item in inter.values if item in scope_keys]
 
-            embed, components = _render_group_panel(inter.user.id, user_id, group_id)
-            return await inter.response.edit_message(embed=embed, components=components)
+                perms = load_perms_db()
+                users = perms.get("users", {}) if isinstance(perms.get("users", {}), dict) else {}
+                entry = users.get(str(user_id), {"allow": [], "deny": []})
+
+                _set_group_scopes(entry, scope_keys, selected, "allow" if action == "PermsAllow" else "deny")
+
+                users[str(user_id)] = entry
+                perms["users"] = users
+                save_perms_db(perms)
+
+                embed, components = _render_group_panel(inter.user.id, user_id, group_id)
+                return await inter.response.edit_message(embed=embed, components=components)
 
 
 def setup(bot: commands.Bot):

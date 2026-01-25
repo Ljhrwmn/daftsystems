@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 from typing import Any, Dict
 
+from Functions.Auditoria import audit_write_json
 PROTECTION_DB_PATH = Path("Database/Server/protection.json")
 
 
@@ -58,6 +59,9 @@ def load_protection_db() -> Dict[str, Any]:
 
 
 def save_protection_db(db: Dict[str, Any]) -> None:
-    PROTECTION_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with PROTECTION_DB_PATH.open("w") as file:
-        json.dump(db, file, indent=4)
+    def _writer(path: str, payload: Dict[str, Any]) -> None:
+        PROTECTION_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with PROTECTION_DB_PATH.open("w") as file:
+            json.dump(payload, file, indent=4)
+
+    audit_write_json(str(PROTECTION_DB_PATH), db, writer=_writer)

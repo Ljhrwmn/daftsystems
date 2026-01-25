@@ -8,6 +8,7 @@ from disnake.ext import commands
 
 from Functions.CarregarEmojis import *  # noqa: F403
 from Functions.VerificarPerms import avaliar_permissao
+from Functions.Auditoria import audit_write_json, audit_context
 
 _DB_BOASVINDAS = "Database/Server/boasvindas.json"
 _DB_CANAIS = "Database/Server/canais.json"
@@ -23,8 +24,11 @@ def _load_json(path: str, default: Any) -> Any:
 
 
 def _save_json(path: str, payload: Any) -> None:
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(payload, f, indent=4, ensure_ascii=False)
+    def _writer(dest: str, data: Any) -> None:
+        with open(dest, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=4, ensure_ascii=False)
+
+    audit_write_json(path, payload, writer=_writer)
 
 
 def _load_boasvindas() -> Dict[str, Any]:
@@ -362,36 +366,37 @@ class BoasVindas:
             super().__init__(title="Editar mensagem de boas-vindas", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            content = inter.text_values["content"]
-            tempo = inter.text_values["tempo"].strip()
+            with audit_context(inter=inter, source="panel.boasvindas", extra={"modal": "EditarMensagem"}):
+                content = inter.text_values["content"]
+                tempo = inter.text_values["tempo"].strip()
 
-            if tempo:
-                try:
-                    tempo = int(tempo)
-                    if tempo < 0:
-                        raise ValueError("tempo negativo")
-                except ValueError:
-                    await inter.response.send_message(
-                        content=f"{negativo} O tempo deve ser um numero inteiro positivo.",  # noqa: F403
-                        ephemeral=True,
-                    )
-                    return
-            else:
-                tempo = ""
+                if tempo:
+                    try:
+                        tempo = int(tempo)
+                        if tempo < 0:
+                            raise ValueError("tempo negativo")
+                    except ValueError:
+                        await inter.response.send_message(
+                            content=f"{negativo} O tempo deve ser um numero inteiro positivo.",  # noqa: F403
+                            ephemeral=True,
+                        )
+                        return
+                else:
+                    tempo = ""
 
-            db = _load_boasvindas()
-            db["mensagens"]["boas-vindas"]["estiloMensagem"]["content"] = content
-            db["mensagens"]["boas-vindas"]["tempoApagar"] = tempo
-            _save_json(_DB_BOASVINDAS, db)
+                db = _load_boasvindas()
+                db["mensagens"]["boas-vindas"]["estiloMensagem"]["content"] = content
+                db["mensagens"]["boas-vindas"]["tempoApagar"] = tempo
+                _save_json(_DB_BOASVINDAS, db)
 
-            components = BoasVindas.obterPainelMensagemBoasVindas(inter)
-            await _v2_edit_response(inter, components)
+                components = BoasVindas.obterPainelMensagemBoasVindas(inter)
+                await _v2_edit_response(inter, components)
 
-            await inter.followup.send(
-                content=f"{positivo} Mensagem configurada com sucesso!",  # noqa: F403
-                delete_after=3,
-                ephemeral=True,
-            )
+                await inter.followup.send(
+                    content=f"{positivo} Mensagem configurada com sucesso!",  # noqa: F403
+                    delete_after=3,
+                    ephemeral=True,
+                )
 
     async def PreviewMensagemBoasVindas(inter: disnake.MessageInteraction):
         db = _load_boasvindas()
@@ -450,45 +455,47 @@ class BoasVindasCommand(commands.Cog):
 
     @commands.Cog.listener("on_button_click")
     async def BoasVindasButtunListener(self, inter: disnake.MessageInteraction):
-        scope = _boasvindas_scope(inter.component.custom_id)
-        if scope:
-            ok, reason = avaliar_permissao(inter.user.id, scope)
-            if not ok:
-                return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)  # noqa: F403
-        if inter.component.custom_id == "GerenciarPainelBoasVindas":
-            await inter.response.edit_message(embeds=[], components=BoasVindas.obterPainelPrincipal(inter))
+        cid = inter.component.custom_id
+        with audit_context(inter=inter, source="panel.boasvindas", extra={"custom_id": cid}):
+            scope = _boasvindas_scope(cid)
+            if scope:
+                ok, reason = avaliar_permissao(inter.user.id, scope)
+                if not ok:
+                    return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)  # noqa: F403
+            if cid == "GerenciarPainelBoasVindas":
+                await inter.response.edit_message(embeds=[], components=BoasVindas.obterPainelPrincipal(inter))
 
-        elif inter.component.custom_id == "GerenciarMensagemBoasVindas":
-            await inter.response.edit_message(embeds=[], components=BoasVindas.obterPainelMensagemBoasVindas(inter))
+            elif cid == "GerenciarMensagemBoasVindas":
+                await inter.response.edit_message(embeds=[], components=BoasVindas.obterPainelMensagemBoasVindas(inter))
 
-        elif inter.component.custom_id == "AtivarDesativarMensagemBoasVindas":
-            db = _load_boasvindas()
-            atual = bool(db.get("mensagens", {}).get("boas-vindas", {}).get("mensagem"))
-            db["mensagens"]["boas-vindas"]["mensagem"] = not atual
-            _save_json(_DB_BOASVINDAS, db)
+            elif cid == "AtivarDesativarMensagemBoasVindas":
+                db = _load_boasvindas()
+                atual = bool(db.get("mensagens", {}).get("boas-vindas", {}).get("mensagem"))
+                db["mensagens"]["boas-vindas"]["mensagem"] = not atual
+                _save_json(_DB_BOASVINDAS, db)
 
-            await inter.response.edit_message(embeds=[], components=BoasVindas.obterPainelMensagemBoasVindas(inter))
-            msg = "Mensagem de boas-vindas habilitada." if not atual else "Mensagem de boas-vindas desabilitada."
-            await inter.followup.send(f"{positivo} {msg}", ephemeral=True, delete_after=5)  # noqa: F403
+                await inter.response.edit_message(embeds=[], components=BoasVindas.obterPainelMensagemBoasVindas(inter))
+                msg = "Mensagem de boas-vindas habilitada." if not atual else "Mensagem de boas-vindas desabilitada."
+                await inter.followup.send(f"{positivo} {msg}", ephemeral=True, delete_after=5)  # noqa: F403
 
-        elif inter.component.custom_id == "EditarMensagemBoasVindas":
-            await inter.response.send_modal(BoasVindas.ConfigurarMensagemBoasVindasModal())
+            elif cid == "EditarMensagemBoasVindas":
+                await inter.response.send_modal(BoasVindas.ConfigurarMensagemBoasVindasModal())
 
-        elif inter.component.custom_id == "PreviewMensagemBoasVindas":
-            await BoasVindas.PreviewMensagemBoasVindas(inter)
+            elif cid == "PreviewMensagemBoasVindas":
+                await BoasVindas.PreviewMensagemBoasVindas(inter)
 
-        elif inter.component.custom_id == "GerenciarAutoRoleBoasVindas":
-            await inter.response.edit_message(embeds=[], components=BoasVindas.obterPainelAutoRole(inter))
+            elif cid == "GerenciarAutoRoleBoasVindas":
+                await inter.response.edit_message(embeds=[], components=BoasVindas.obterPainelAutoRole(inter))
 
-        elif inter.component.custom_id == "AtivarDesativarAutoRole":
-            db = _load_boasvindas()
-            atual = bool(db.get("funcoes", {}).get("autoRole", {}).get("membro"))
-            db["funcoes"]["autoRole"]["membro"] = not atual
-            _save_json(_DB_BOASVINDAS, db)
+            elif cid == "AtivarDesativarAutoRole":
+                db = _load_boasvindas()
+                atual = bool(db.get("funcoes", {}).get("autoRole", {}).get("membro"))
+                db["funcoes"]["autoRole"]["membro"] = not atual
+                _save_json(_DB_BOASVINDAS, db)
 
-            await inter.response.edit_message(embeds=[], components=BoasVindas.obterPainelAutoRole(inter))
-            msg = "Auto role habilitado." if not atual else "Auto role desabilitado."
-            await inter.followup.send(f"{positivo} {msg}", ephemeral=True, delete_after=5)  # noqa: F403
+                await inter.response.edit_message(embeds=[], components=BoasVindas.obterPainelAutoRole(inter))
+                msg = "Auto role habilitado." if not atual else "Auto role desabilitado."
+                await inter.followup.send(f"{positivo} {msg}", ephemeral=True, delete_after=5)  # noqa: F403
 
 
 def setup(bot: commands.Bot):

@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional
 from Functions.CarregarEmojis import *
 from Functions.VerificarPerms import *
 from Events.OnBotStart import *
+from Functions.Auditoria import audit_write_json, audit_context
 
 def _thumb_url(inter_or_guild: Any) -> str:
     if isinstance(inter_or_guild, disnake.Guild):
@@ -202,15 +203,15 @@ class Status():
             super().__init__(title="Alterar Status do Bot", components=components)
 
         async def callback(self, inter: disnake.ModalInteraction):
-            novo_status = inter.text_values.get("novo_status")
+            with audit_context(inter=inter, source="panel.personalizacao", extra={"modal": "AlterarStatus"}):
+                novo_status = inter.text_values.get("novo_status")
 
-            with open("config.json", "r") as f:
-                config = json.load(f)
+                with open("config.json", "r") as f:
+                    config = json.load(f)
 
-            config["status"]["name"] = novo_status
+                config["status"]["name"] = novo_status
 
-            with open("config.json", "w") as f:
-                json.dump(config, f, indent=4)
+                audit_write_json("config.json", config)
 
             type, activity = obter_status()
             await self.bot.change_presence(
@@ -317,12 +318,12 @@ class PersonalizaçãoCommand(commands.Cog):
             if not ok:
                 return await inter.response.send_message(f"{negativo} {reason}", ephemeral=True)  # noqa: F403
         if inter.component.custom_id == "EditarStatusBotDropdown":
-            await _v2_edit_response(inter, _loading_components(inter, "Salvando..."))
-            with open("config.json") as f:
-                config = json.load(f)
-            config["status"]["type"] = inter.values[0]
-            with open("config.json", "w") as f:
-                json.dump(config, f, indent=4)
+            with audit_context(inter=inter, source="panel.personalizacao", extra={"custom_id": "EditarStatusBotDropdown"}):
+                await _v2_edit_response(inter, _loading_components(inter, "Salvando..."))
+                with open("config.json") as f:
+                    config = json.load(f)
+                config["status"]["type"] = inter.values[0]
+                audit_write_json("config.json", config)
             type, activity = obter_status()
             await self.bot.change_presence(
                 status=type,

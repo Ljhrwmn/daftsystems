@@ -1,4 +1,6 @@
 import asyncio
+import contextlib
+import contextvars
 import json
 import os
 import random
@@ -8,6 +10,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import disnake
+from disnake import ui
 
 
 _CONFIG_PATH = "Database/Server/auditoria.json"
@@ -52,6 +55,185 @@ _DEFAULT_CONFIG: Dict[str, Any] = {
 }
 
 _LOCK = asyncio.Lock()
+_AUDIT_CONTEXT: contextvars.ContextVar[Optional[Dict[str, Any]]] = contextvars.ContextVar("audit_context", default=None)
+
+_AUDIT_PATH_MAP = {
+    "config.json": ("config.update", "sistema", "Configuracao principal"),
+    "database/auth/oauth.json": ("oauth.update", "ecloud", "OAuth2"),
+    "database/server/canais.json": ("definicoes.canais.update", "definicoes", "Definicoes - Canais"),
+    "database/server/cargos.json": ("definicoes.cargos.update", "definicoes", "Definicoes - Cargos"),
+    "database/server/antifake.json": ("definicoes.antifake.update", "definicoes", "Definicoes - Anti Fake"),
+    "database/server/boasvindas.json": ("boasvindas.update", "boasvindas", "Boas-vindas"),
+    "database/server/protection.json": ("protecao.update", "protecao", "Protecao"),
+    "database/server/acoesauto.json": ("acoes_auto.update", "acoes_auto", "Acoes automaticas"),
+    "database/server/ai.json": ("ticket.ai.update", "ticket", "Ticket - IA"),
+    "database/server/auditoria.json": ("auditoria.update", "auditoria", "Auditoria"),
+    "database/vendas/pagamentos.json": ("pagamentos.update", "vendas", "Pagamentos"),
+    "database/vendas/bancosbloqueados.json": ("vendas.bancos.update", "vendas", "Bancos bloqueados"),
+    "database/vendas/vendas.json": ("vendas.config.update", "vendas", "Vendas - Configuracoes"),
+    "database/giveaways/config.json": ("giveaways.config.update", "giveaways", "Giveaways - Configuracoes"),
+    "database/tickets/compras_config.json": ("ticket.compras.update", "ticket", "Ticket - Compras"),
+    "database/tickets/ticket.json": ("ticket.config.update", "ticket", "Ticket - Configuracoes"),
+    "database/saldo/config.json": ("saldo.config.update", "vendas", "Saldo - Configuracoes"),
+    "database/perms.json": ("perms.update", "sistema", "Permissoes"),
+}
+
+
+def _normalize_path(path: str) -> str:
+    return str(path or "").replace("\\", "/").lower().strip()
+
+
+def _audit_defaults_for_path(path: str) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+    key = _normalize_path(path)
+    for mapped, meta in _AUDIT_PATH_MAP.items():
+        if key.endswith(mapped):
+            return meta
+    return (None, None, None)
+
+
+def _changes_summary(before: Any, after: Any, limit: int = 12) -> List[str]:
+    if before == after:
+        return []
+    if isinstance(before, dict) and isinstance(after, dict):
+        keys = set(before.keys()) | set(after.keys())
+        changed: List[str] = []
+        for key in sorted(keys, key=lambda k: str(k))[:limit]:
+            if before.get(key) != after.get(key):
+                changed.append(str(key))
+        if len(keys) > limit:
+            changed.append(f"... +{len(keys) - limit} chaves")
+        return changed
+    return ["value"]
+
+
+def set_audit_context(
+    *,
+    inter: Optional[disnake.Interaction] = None,
+    action: Optional[str] = None,
+    category: Optional[str] = None,
+    label: Optional[str] = None,
+    target: Optional[Dict[str, Any]] = None,
+    extra: Optional[Dict[str, Any]] = None,
+    source: Optional[str] = None,
+) -> contextvars.Token:
+    payload: Dict[str, Any] = {
+        "inter": inter,
+        "action": action,
+        "category": category,
+        "label": label,
+        "target": target,
+        "extra": extra,
+        "source": source,
+    }
+    return _AUDIT_CONTEXT.set(payload)
+
+
+def reset_audit_context(token: contextvars.Token) -> None:
+    _AUDIT_CONTEXT.reset(token)
+
+
+@contextlib.contextmanager
+def audit_context(
+    *,
+    inter: Optional[disnake.Interaction] = None,
+    action: Optional[str] = None,
+    category: Optional[str] = None,
+    label: Optional[str] = None,
+    target: Optional[Dict[str, Any]] = None,
+    extra: Optional[Dict[str, Any]] = None,
+    source: Optional[str] = None,
+):
+    token = set_audit_context(
+        inter=inter,
+        action=action,
+        category=category,
+        label=label,
+        target=target,
+        extra=extra,
+        source=source,
+    )
+    try:
+        yield
+    finally:
+        reset_audit_context(token)
+
+
+def _current_audit_context() -> Optional[Dict[str, Any]]:
+    ctx = _AUDIT_CONTEXT.get()
+    return ctx if isinstance(ctx, dict) else None
+
+
+def _schedule_audit_task(coro: "asyncio.Future") -> None:
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    loop.create_task(coro)
+
+
+def audit_write_json(
+    path: str,
+    payload: Any,
+    *,
+    writer: Optional[Any] = None,
+    inter: Optional[disnake.Interaction] = None,
+    action: Optional[str] = None,
+    category: Optional[str] = None,
+    label: Optional[str] = None,
+    target: Optional[Dict[str, Any]] = None,
+    extra: Optional[Dict[str, Any]] = None,
+    source: Optional[str] = None,
+) -> None:
+    before = _read_json(path, None)
+    if writer:
+        writer(path, payload)
+    else:
+        _write_json(path, payload)
+    after = _read_json(path, None)
+
+    ctx = _current_audit_context()
+    ctx_inter = ctx.get("inter") if ctx else None
+    resolved_inter = inter or ctx_inter
+
+    default_action, default_category, default_label = _audit_defaults_for_path(path)
+    final_action = action or (ctx.get("action") if ctx else None) or default_action
+    final_category = category or (ctx.get("category") if ctx else None) or default_category or "sistema"
+    final_label = label or (ctx.get("label") if ctx else None) or default_label or "Atualizacao de configuracao"
+
+    if not final_action:
+        return
+
+    if before == after:
+        return
+
+    final_target = target or (ctx.get("target") if ctx else None)
+    if not final_target:
+        final_target = {"type": "config", "path": path}
+
+    final_extra: Dict[str, Any] = {}
+    if isinstance(ctx.get("extra"), dict) if ctx else False:
+        final_extra.update(ctx.get("extra", {}))
+    if isinstance(extra, dict):
+        final_extra.update(extra)
+    changes = _changes_summary(before, after)
+    final_extra.setdefault("path", path)
+    if changes:
+        final_extra.setdefault("changed", changes)
+    final_source = source or (ctx.get("source") if ctx else None)
+
+    _schedule_audit_task(
+        log_audit_event(
+            inter=resolved_inter,
+            action=final_action,
+            category=final_category,
+            label=final_label,
+            target=final_target,
+            before=before,
+            after=after,
+            extra=final_extra or None,
+            source=final_source,
+        )
+    )
 
 
 def _ensure_dir(path: str) -> None:
@@ -291,6 +473,185 @@ def _format_target(target: Optional[Dict[str, Any]]) -> str:
     return _stringify(target)
 
 
+def _severity_label(value: Any) -> str:
+    raw = str(value or "info").lower()
+    if raw in {"warn", "warning", "aviso"}:
+        return "Aviso"
+    if raw in {"error", "erro", "critical", "critico"}:
+        return "Critico"
+    if raw in {"success", "sucesso"}:
+        return "Sucesso"
+    return "Info"
+
+
+def _severity_colour(value: Any, fallback: int) -> disnake.Colour:
+    raw = str(value or "info").lower()
+    if raw in {"warn", "warning", "aviso"}:
+        return disnake.Colour(0xF2C94C)
+    if raw in {"error", "erro", "critical", "critico"}:
+        return disnake.Colour(0xEB5757)
+    if raw in {"success", "sucesso"}:
+        return disnake.Colour(0x27AE60)
+    return disnake.Colour(fallback)
+
+
+def _accent_colour(config: Dict[str, Any], severity: Any) -> disnake.Colour:
+    embed_cfg = config.get("embed", {}) if isinstance(config.get("embed", {}), dict) else {}
+    color_hex = str(embed_cfg.get("color") or "F0B429").lstrip("#")
+    try:
+        base = int(color_hex, 16)
+    except Exception:
+        base = 0xF0B429
+    return _severity_colour(severity, base)
+
+
+def _resolve_user_label(entry: Dict[str, Any], guild: Optional[disnake.Guild]) -> str:
+    user_id = entry.get("user_id")
+    user_tag = entry.get("user_tag") or "Sistema"
+    if user_id and guild:
+        try:
+            member = guild.get_member(int(user_id))
+        except Exception:
+            member = None
+        if member:
+            return f"{member.display_name} (`{user_id}`)"
+    if user_id:
+        return f"{user_tag} (`{user_id}`)"
+    return str(user_tag)
+
+
+def _resolve_thumb_url(entry: Dict[str, Any], *, guild: Optional[disnake.Guild], bot: Optional[disnake.Client]) -> str:
+    user_id = entry.get("user_id")
+    if user_id and guild:
+        try:
+            member = guild.get_member(int(user_id))
+        except Exception:
+            member = None
+        if member and getattr(member, "display_avatar", None):
+            return member.display_avatar.url
+    if guild and getattr(guild, "icon", None):
+        return guild.icon.url
+    if bot and getattr(bot, "user", None):
+        return bot.user.display_avatar.url
+    return "https://cdn.discordapp.com/embed/avatars/0.png"
+
+
+def _resolve_channel_label(channel_id: Optional[int], guild: Optional[disnake.Guild]) -> str:
+    if not channel_id:
+        return ""
+    if guild:
+        try:
+            channel = guild.get_channel(int(channel_id))
+        except Exception:
+            channel = None
+        if channel:
+            return f"#{channel.name}"
+    return f"#{channel_id}"
+
+
+def _format_changes_block(changes: List[Dict[str, Any]], *, limit: int) -> str:
+    if not changes:
+        return ""
+    lines = []
+    for item in changes[:limit]:
+        path = _truncate(item.get("path") or "campo", 28)
+        before = _truncate(item.get("before", "<unset>"), 40)
+        after = _truncate(item.get("after", "<unset>"), 40)
+        lines.append(f"{path}: {before} -> {after}")
+    if len(changes) > limit:
+        lines.append(f"... +{len(changes) - limit} mudancas")
+    return "```\n" + "\n".join(lines) + "\n```"
+
+
+def _format_extra_block(extra: Any, *, limit: int) -> str:
+    if not extra:
+        return ""
+    if not isinstance(extra, dict):
+        return "```\n" + _truncate(_stringify(extra, limit=200), 200) + "\n```"
+    lines = []
+    for key in list(extra.keys())[:limit]:
+        value = extra.get(key)
+        lines.append(f"{key}: {_truncate(_stringify(value, limit=80), 80)}")
+    if len(extra) > limit:
+        lines.append(f"... +{len(extra) - limit} itens")
+    return "```\n" + "\n".join(lines) + "\n```"
+
+
+def _build_components(
+    entry: Dict[str, Any],
+    config: Dict[str, Any],
+    *,
+    guild: Optional[disnake.Guild],
+    bot: Optional[disnake.Client],
+) -> List[ui.UIComponent]:
+    embed_cfg = config.get("embed", {}) if isinstance(config.get("embed", {}), dict) else {}
+    title_base = embed_cfg.get("title") or "Registro de auditoria"
+    label = entry.get("label") or entry.get("action") or "Evento"
+    action = entry.get("action") or "-"
+    category = entry.get("category") or "sistema"
+    severity = _severity_label(entry.get("severity"))
+    ts = int(entry.get("timestamp") or time.time())
+    when_full = f"<t:{ts}:F>"
+    when_rel = f"<t:{ts}:R>"
+    user_text = _resolve_user_label(entry, guild)
+    target_text = _format_target(entry.get("target"))
+    context = entry.get("context") or {}
+    channel_id = context.get("channel_id") if isinstance(context, dict) else None
+    channel_text = _resolve_channel_label(channel_id, guild)
+    source = context.get("source") if isinstance(context, dict) else None
+
+    header = f"**{title_base}**\n-# {label} • {category} • {severity}"
+    details = [
+        f"**Quando:** {when_full} ({when_rel})",
+        f"**Acao:** `{_truncate(action, 120)}`",
+        f"**Usuario:** {user_text}",
+    ]
+    if target_text:
+        details.append(f"**Alvo:** `{_truncate(target_text, 120)}`")
+    if channel_text:
+        details.append(f"**Canal:** {channel_text}")
+    if source:
+        details.append(f"**Origem:** `{_truncate(source, 80)}`")
+
+    compact = bool(config.get("compact", True))
+    changes = entry.get("changes") or []
+    extra = entry.get("extra") or {}
+    include_changes = bool(config.get("include_changes", True)) and bool(changes)
+    include_extra = bool(config.get("include_extra", True)) and bool(extra)
+    changes_limit = 3 if compact else 6
+    extra_limit = 3 if compact else 6
+
+    components: List[ui.UIComponent] = [
+        ui.Container(
+            ui.Section(
+                ui.TextDisplay(header),
+                accessory=ui.Thumbnail(_resolve_thumb_url(entry, guild=guild, bot=bot)),
+            ),
+            ui.Separator(),
+            ui.TextDisplay("\n".join(details)),
+            accent_colour=_accent_colour(config, entry.get("severity")),
+        )
+    ]
+
+    if include_changes:
+        components.append(
+            ui.Container(
+                ui.TextDisplay("**Mudancas**\n" + _format_changes_block(changes, limit=changes_limit)),
+            )
+        )
+
+    if include_extra:
+        components.append(
+            ui.Container(
+                ui.TextDisplay("**Detalhes**\n" + _format_extra_block(extra, limit=extra_limit)),
+            )
+        )
+
+    entry_id = entry.get("id") or "-"
+    components.append(ui.Container(ui.TextDisplay(f"-# ID: {entry_id}")))
+    return components
+
+
 def _build_embed(entry: Dict[str, Any], config: Dict[str, Any]) -> disnake.Embed:
     embed_cfg = config.get("embed", {}) if isinstance(config.get("embed", {}), dict) else {}
     title_base = embed_cfg.get("title") or "Registro de auditoria"
@@ -456,10 +817,14 @@ async def log_audit_event(
                     channel = None
             if channel:
                 try:
-                    embed = _build_embed(entry, config)
-                    await channel.send(embed=embed)
+                    components = _build_components(entry, config, guild=guild, bot=bot)
+                    await channel.send(components=components)
                 except Exception:
-                    pass
+                    try:
+                        embed = _build_embed(entry, config)
+                        await channel.send(embed=embed)
+                    except Exception:
+                        pass
 
     return entry
 
