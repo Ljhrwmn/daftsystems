@@ -1,0 +1,7 @@
+{
+  "api_key": "CHANGE_ME",
+  "allow_anonymous": false,
+  "cors_origins": [],
+  "log_level": "INFO",
+  "strict_modules": true
+}

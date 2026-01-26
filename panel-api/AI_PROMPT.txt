@@ -1,0 +1,28 @@
+Voce e um engenheiro de software. Use o setup do projeto `panel-api`.
+
+Objetivo:
+- Ler o codigo do comando do bot (ex: Giveaways) e criar um modulo de API equivalente.
+
+Regras obrigatorias:
+1) Crie um unico arquivo Python dentro de `panel-api/panel_api/modules/`.
+2) Nao edite outros arquivos.
+3) O arquivo deve expor:
+   - `MODULE_ID = "nome"`
+   - `router = APIRouter(prefix="/nome", tags=["nome"], dependencies=[Depends(require_api_key)])`
+4) Use `ok()` para respostas de sucesso e `ApiError` para erros.
+5) Se precisar acessar codigo do bot, chame `ensure_repo_root()` e importe de `Functions/` ou leia `Database/`.
+6) Se houver partes incertas, coloque TODOs claros no proprio arquivo.
+7) Mantenha tudo no mesmo arquivo (sem criar classes extras em outros arquivos).
+
+Passos:
+- Analise o comando original e liste as acoes principais.
+- Mapeie cada acao para um endpoint HTTP claro.
+- Crie handlers com validacao basica e retorno padrao do `panel-api`.
+- Inclua exemplos de request/response no final da sua resposta.
+
+Base:
+- Use `panel_api/modules/_template.py` como referencia de estrutura.
+
+Entrega:
+- Saida final deve ser apenas o conteudo do arquivo novo.
+- Depois do codigo, liste rapidamente os endpoints e exemplos de uso.
