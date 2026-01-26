@@ -61,7 +61,11 @@ _SALDO_CUSTOM_ID_PREFIXES = (
 _SALDO_CUSTOM_ID_EXACT = {
     "GerenciarSistemaDeSaldo",
     "SaldoAdminList",
+    "SaldoAdminSettings",
     "SaldoToggle",
+    "SaldoWalletAdd",
+    "SaldoWalletBack",
+    "SaldoWalletRefresh",
 }
 
 _SALDO_ADMIN_PREFIXES = (
@@ -70,6 +74,7 @@ _SALDO_ADMIN_PREFIXES = (
 _SALDO_ADMIN_EXACT = {
     "GerenciarSistemaDeSaldo",
     "SaldoAdminList",
+    "SaldoAdminSettings",
     "SaldoToggle",
 }
 
@@ -527,7 +532,8 @@ def _render_admin_dashboard(inter: disnake.MessageInteraction) -> List[ui.UIComp
         f"{efibankE} **Efi Bank:** {_gateway_status(efi_on)}\n"  # noqa: F403
         f"{recibo} **Semi Auto:** {_gateway_status(semi_on)}\n"  # noqa: F403
         f"{config2} **Limites:** Max `{_format_currency(_max_balance())}` | "  # noqa: F403
-        f"{clock} **Timeout:** `{int(_payment_timeout()/60)}min`"
+        f"{clock} **Timeout:** `{int(_payment_timeout()/60)}min`\n"  # noqa: F403
+        f"{clock} **Live:** `{_admin_live_interval()}s` | `{int(_admin_live_duration()/60)}min`"  # noqa: F403
     )
 
     toggle_label = "Desativar sistema" if enabled else "Ativar sistema"
@@ -572,6 +578,12 @@ def _render_admin_dashboard(inter: disnake.MessageInteraction) -> List[ui.UIComp
                     emoji=toggle_emoji,  # noqa: F403
                     custom_id="SaldoToggle",
                     style=toggle_style,
+                ),
+                ui.Button(
+                    label="Configurar",
+                    emoji=config2,  # noqa: F403
+                    custom_id="SaldoAdminSettings",
+                    style=disnake.ButtonStyle.secondary,
                 ),
                 ui.Button(
                     label="Atualizar",
@@ -952,6 +964,97 @@ def _render_admin_detail(
 # =========================
 
 
+def _render_user_wallet(inter: disnake.MessageInteraction) -> List[ui.UIComponent]:
+    guild_id = str(inter.guild.id) if inter.guild else "0"
+    user_id = str(inter.user.id) if getattr(inter, "user", None) else "0"
+
+    cfg = _load_config()
+    enabled = bool(cfg.get("enabled", True))
+
+    saldos = _load_saldos()
+    entry = saldos.get(guild_id, {}).get(user_id, {}) if isinstance(saldos.get(guild_id, {}), dict) else {}
+    balance = _safe_float(entry.get("saldo", 0.0), 0.0)
+    updated_at = entry.get("updated_at")
+
+    max_bal = _max_balance()
+    allowed = max(0.0, round(max_bal - balance, 2))
+
+    topups = _load_topups()
+    items: List[Tuple[str, Dict[str, Any]]] = []
+    for topup_id, value in topups.items():
+        if not isinstance(value, dict):
+            continue
+        if value.get("guild_id") != guild_id:
+            continue
+        if str(value.get("user_id")) != user_id:
+            continue
+        clone = dict(value)
+        clone["id"] = topup_id
+        items.append((topup_id, clone))
+    items.sort(key=lambda it: _parse_dt(it[1].get("created_at")), reverse=True)
+
+    pending = sum(1 for _, entry in items if str(entry.get("status")) in {"draft", "pending"})
+    total = len(items)
+
+    if not items:
+        recent_block = "```\nNenhuma recarga encontrada.\n```"
+    else:
+        lines = []
+        header = f"{'Data':<11} {'Status':<9} {'Valor':<12} {'Metodo':<11}"
+        lines.append(header)
+        lines.append("-" * len(header))
+        for _, entry in items[:3]:
+            created = _fmt_short_dt(entry.get("created_at"))
+            status = str(entry.get("status", "pending")).upper()[:9]
+            amount = _format_currency(_safe_float(entry.get("amount", 0.0), 0.0))
+            method = _method_label(entry.get("method"))
+            lines.append(f"{created:<11} {status:<9} {amount:<12} {method:<11}")
+        recent_block = "```\n" + "\n".join(lines) + "\n```"
+
+    details_lines = [
+        f"{carteira} **Saldo atual:** `{_format_currency(balance)}`",  # noqa: F403
+        f"{dollar} **Disponivel para recarga:** `{_format_currency(allowed)}`",  # noqa: F403
+        f"{config2} **Limite:** `{_format_currency(max_bal)}`",  # noqa: F403
+        f"{clock} **Atualizado:** `{_fmt_long_dt(updated_at)}`",  # noqa: F403
+        f"{clock} **Pendentes:** `{pending}` | {db} **Recargas:** `{total}`",  # noqa: F403
+        f"{carteira} **Sistema:** {_gateway_status(enabled)}",  # noqa: F403
+    ]
+    if not enabled:
+        details_lines.append(f"{negativo} Sistema de saldo desativado no momento.")  # noqa: F403
+
+    return [
+        ui.Container(
+            _ui_header(inter, f"{carteira} Carteira | Meu saldo", "Resumo do saldo e recargas."),  # noqa: F403
+            ui.Separator(),
+            ui.TextDisplay("\n".join(details_lines)),
+            ui.Separator(),
+            ui.TextDisplay(f"{db} **Ultimas recargas**\n{recent_block}"),  # noqa: F403
+            ui.Separator(),
+            ui.ActionRow(
+                ui.Button(
+                    label="Adicionar saldo",
+                    emoji=mais2,  # noqa: F403
+                    custom_id="SaldoWalletAdd",
+                    style=disnake.ButtonStyle.primary,
+                    disabled=not enabled,
+                ),
+                ui.Button(
+                    label="Minhas recargas",
+                    emoji=db,  # noqa: F403
+                    custom_id="SaldoUserHistory_wallet",
+                    style=disnake.ButtonStyle.secondary,
+                ),
+                ui.Button(
+                    label="Atualizar",
+                    emoji=atualizado,  # noqa: F403
+                    custom_id="SaldoWalletRefresh",
+                    style=disnake.ButtonStyle.secondary,
+                ),
+            ),
+        )
+    ]
+
+
 def _render_user_method_select(
     inter: disnake.MessageInteraction,
     topup: Dict[str, Any],
@@ -1263,6 +1366,8 @@ def _render_user_history(
         disabled=not bool(options),
     )
 
+    back_custom_id = "SaldoWalletBack" if back_topup_id == "wallet" else f"SaldoUserBack_{back_topup_id}"
+
     return [
         ui.Container(
             _ui_header(inter, f"{carteira} Carteira | Minhas recargas", "Historico resumido das suas recargas."),
@@ -1274,12 +1379,159 @@ def _render_user_history(
                 ui.Button(
                     label="Voltar",
                     emoji=voltar,  # noqa: F403
-                    custom_id=f"SaldoUserBack_{back_topup_id}",
+                    custom_id=back_custom_id,
                     style=disnake.ButtonStyle.secondary,
                 )
             ),
         )
     ]
+
+
+# =========================
+# Modal: Configuracoes e recarga rapida
+# =========================
+
+
+class SaldoSettingsModal(disnake.ui.Modal):
+    def __init__(self):
+        cfg = _load_config()
+        components = [
+            disnake.ui.TextInput(
+                label="Saldo maximo (R$)",
+                custom_id="max_balance",
+                style=disnake.TextInputStyle.short,
+                required=False,
+                value=str(cfg.get("max_balance", "")),
+            ),
+            disnake.ui.TextInput(
+                label="Timeout do PIX (min)",
+                custom_id="payment_timeout",
+                style=disnake.TextInputStyle.short,
+                required=False,
+                value=str(int((cfg.get("payment_timeout", _DEFAULT_PAYMENT_TIMEOUT) or 0) / 60)),
+            ),
+            disnake.ui.TextInput(
+                label="LIVE intervalo (seg)",
+                custom_id="admin_live_interval",
+                style=disnake.TextInputStyle.short,
+                required=False,
+                value=str(cfg.get("admin_live_interval", _DEFAULT_ADMIN_LIVE_INTERVAL)),
+            ),
+            disnake.ui.TextInput(
+                label="LIVE duracao (min)",
+                custom_id="admin_live_duration",
+                style=disnake.TextInputStyle.short,
+                required=False,
+                value=str(int((cfg.get("admin_live_duration", _DEFAULT_ADMIN_LIVE_DURATION) or 0) / 60)),
+            ),
+        ]
+        super().__init__(title="Configurar saldo", components=components)
+
+    async def callback(self, inter: disnake.ModalInteraction):
+        raw_max = (inter.text_values.get("max_balance") or "").strip()
+        raw_timeout = (inter.text_values.get("payment_timeout") or "").strip()
+        raw_interval = (inter.text_values.get("admin_live_interval") or "").strip()
+        raw_duration = (inter.text_values.get("admin_live_duration") or "").strip()
+
+        cfg = _load_config()
+
+        if raw_max:
+            try:
+                max_balance = float(raw_max.replace(",", "."))
+            except Exception:
+                return await inter.response.send_message(
+                    f"{negativo} Informe um valor valido para saldo maximo.",  # noqa: F403
+                    ephemeral=True,
+                )
+            if max_balance < 0:
+                return await inter.response.send_message(
+                    f"{negativo} O saldo maximo nao pode ser negativo.",  # noqa: F403
+                    ephemeral=True,
+                )
+            cfg["max_balance"] = round(max_balance, 2)
+
+        if raw_timeout:
+            try:
+                minutes = int(float(raw_timeout.replace(",", ".")))
+            except Exception:
+                return await inter.response.send_message(
+                    f"{negativo} Informe um timeout valido em minutos.",  # noqa: F403
+                    ephemeral=True,
+                )
+            if minutes < 1:
+                return await inter.response.send_message(
+                    f"{negativo} Timeout minimo: 1 minuto.",  # noqa: F403
+                    ephemeral=True,
+                )
+            cfg["payment_timeout"] = int(minutes * 60)
+
+        if raw_interval:
+            try:
+                interval = int(float(raw_interval.replace(",", ".")))
+            except Exception:
+                return await inter.response.send_message(
+                    f"{negativo} Informe um intervalo valido em segundos.",  # noqa: F403
+                    ephemeral=True,
+                )
+            if interval < 3:
+                return await inter.response.send_message(
+                    f"{negativo} Intervalo minimo: 3 segundos.",  # noqa: F403
+                    ephemeral=True,
+                )
+            cfg["admin_live_interval"] = interval
+
+        if raw_duration:
+            try:
+                duration = int(float(raw_duration.replace(",", ".")))
+            except Exception:
+                return await inter.response.send_message(
+                    f"{negativo} Informe uma duracao valida em minutos.",  # noqa: F403
+                    ephemeral=True,
+                )
+            if duration < 1:
+                return await inter.response.send_message(
+                    f"{negativo} Duracao minima: 1 minuto.",  # noqa: F403
+                    ephemeral=True,
+                )
+            cfg["admin_live_duration"] = int(duration * 60)
+
+        await _v2_edit_response(inter, _loading_components(inter, "Salvando configuracoes..."))
+        with audit_context(inter=inter, source="panel.saldo", extra={"modal": "SaldoSettings"}):
+            _save_config(cfg)
+        await _v2_edit_original(inter, _render_admin_dashboard(inter))
+        await _toast(inter, f"{positivo} Configuracoes atualizadas.")  # noqa: F403
+
+
+class SaldoAmountModal(disnake.ui.Modal):
+    def __init__(self, system: "SaldoCommand"):
+        self.system = system
+        components = [
+            disnake.ui.TextInput(
+                label="Valor da recarga (ex: 19.90)",
+                custom_id="amount",
+                style=disnake.TextInputStyle.short,
+                required=True,
+            )
+        ]
+        super().__init__(title="Adicionar saldo", components=components)
+
+    async def callback(self, inter: disnake.ModalInteraction):
+        raw_amount = (inter.text_values.get("amount") or "").strip()
+        try:
+            amount = float(raw_amount.replace(",", "."))
+        except Exception:
+            return await inter.response.send_message(
+                f"{negativo} Informe um valor valido.",  # noqa: F403
+                ephemeral=True,
+            )
+        if amount <= 0:
+            return await inter.response.send_message(
+                f"{negativo} O valor deve ser maior que zero.",  # noqa: F403
+                ephemeral=True,
+            )
+
+        with audit_context(inter=inter, source="panel.saldo", extra={"modal": "SaldoAmount"}):
+            await self.system._handle_wallet_amount(inter, amount)
 
 
 # =========================
@@ -1421,6 +1673,128 @@ class SaldoCommand(commands.Cog):
             return None
         matches.sort(key=lambda item: _parse_dt(item.get("created_at")), reverse=True)
         return matches[0]
+
+    async def _build_topup_components(
+        self,
+        inter: disnake.Interaction,
+        amount: float,
+    ) -> Tuple[Optional[str], Optional[List[ui.UIComponent]], Optional[str]]:
+        try:
+            amount = round(float(amount), 2)
+        except Exception:
+            return None, None, "Valor invalido."
+
+        if amount <= 0:
+            return None, None, "O valor deve ser maior que zero."
+
+        if not getattr(inter, "guild", None):
+            return None, None, "Use este comando apenas em servidores."
+
+        cfg = _load_config()
+        if not bool(cfg.get("enabled", True)):
+            topups = _load_topups()
+            existing = self._find_user_pending_topup(topups, str(inter.guild.id), str(inter.user.id))
+            if existing and existing.get("status") == "pending":
+                comps = _render_user_payment(inter, existing)
+                if existing.get("method") in ("mercadopago", "efi"):
+                    self._track_task(existing["id"])
+                return None, comps, None
+            return None, None, "O sistema de saldo está desativado."
+
+        guild_id = str(inter.guild.id)
+        user_id = str(inter.user.id)
+
+        saldos = _load_saldos()
+        current_balance = _get_balance(saldos, guild_id, user_id)
+
+        max_bal = _max_balance()
+        allowed = round(max_bal - current_balance, 2)
+
+        if allowed <= 0:
+            return None, None, f"Seu saldo ja atingiu o limite de `{_format_currency(max_bal)}`."
+
+        if amount > allowed:
+            return None, None, f"Limite atingido. Valor maximo disponivel: `{_format_currency(allowed)}`."
+
+        topups = _load_topups()
+        existing = self._find_user_pending_topup(topups, guild_id, user_id)
+
+        notice: Optional[str] = None
+
+        if existing:
+            existing_amount = _safe_float(existing.get("amount", 0.0), amount)
+            if round(amount, 2) != round(existing_amount, 2):
+                if existing.get("status") == "draft":
+                    existing = self._update_topup(
+                        existing["id"],
+                        {"amount": round(amount, 2), "payment": {}, "method": None, "status": "draft"},
+                        actor=f"user:{user_id}",
+                    ) or existing
+                else:
+                    await self._cancel_topup(
+                        existing["id"],
+                        existing,
+                        "novo_valor",
+                        notify_user=False,
+                        notify_text="",
+                        actor=f"user:{user_id}",
+                    )
+                    existing = None
+                    notice = f"{negativo} Pagamento anterior cancelado para gerar o novo PIX."  # noqa: F403
+
+        methods = _available_methods()
+        if not methods:
+            return None, None, "Nenhuma forma de pagamento está habilitada."
+
+        if existing:
+            if existing.get("status") == "draft":
+                comps = _render_user_method_select(inter, existing, methods, current_balance)
+            else:
+                comps = _render_user_payment(inter, existing)
+                if existing.get("method") in ("mercadopago", "efi"):
+                    self._track_task(existing["id"])
+            return notice, comps, None
+
+        topup = self._create_topup(guild_id, user_id, amount)
+
+        if len(methods) == 1:
+            method = methods[0]
+            qr_code, qr_url, meta = self._generate_payment(topup, method)
+            if not qr_code:
+                self._update_topup(topup["id"], {"status": "error"}, actor="system")
+                return None, _error_components(inter, "Falha ao gerar pagamento."), None
+
+            updated = self._update_topup(
+                topup["id"],
+                {
+                    "status": "pending",
+                    "method": method,
+                    "payment": {"copiacola": qr_code, "qr_url": qr_url, **meta},
+                },
+                actor="system",
+            )
+
+            if updated and method in ("mercadopago", "efi"):
+                self._track_task(updated["id"])
+
+            comps = _render_user_payment(inter, updated or topup)
+            return notice, comps, None
+
+        comps = _render_user_method_select(inter, topup, methods, current_balance)
+        return notice, comps, None
+
+    async def _handle_wallet_amount(self, inter: disnake.ModalInteraction, amount: float) -> None:
+        await _v2_edit_response(inter, _loading_components(inter, "Gerando recarga..."))
+        notice, comps, error = await self._build_topup_components(inter, amount)
+        if error:
+            await _v2_edit_original(inter, _error_components(inter, error))
+            return
+        if not comps:
+            await _v2_edit_original(inter, _error_components(inter, "Nao foi possivel iniciar a recarga."))
+            return
+        await _v2_edit_original(inter, comps)
+        if notice:
+            await _toast(inter, notice)
 
     def _create_topup(self, guild_id: str, user_id: str, amount: float) -> Dict[str, Any]:
         topups = _load_topups()
@@ -1809,117 +2183,29 @@ class SaldoCommand(commands.Cog):
 
         await inter.response.defer(ephemeral=True, with_message=False)
 
-        try:
-            amount = round(float(valor), 2)
-        except Exception:
-            return await inter.followup.send(f"{negativo} Valor inválido.", ephemeral=True)  # noqa: F403
+        with audit_context(inter=inter, source="command.saldo", extra={"command": "saldo"}):
+            notice, comps, error = await self._build_topup_components(inter, valor)
 
-        if amount <= 0:
-            return await inter.followup.send(f"{negativo} O valor deve ser maior que zero.", ephemeral=True)  # noqa: F403
+        if error:
+            return await inter.followup.send(f"{negativo} {error}", ephemeral=True)  # noqa: F403
 
-        cfg = _load_config()
-        if not bool(cfg.get("enabled", True)):
-            topups = _load_topups()
-            existing = self._find_user_pending_topup(topups, str(inter.guild.id), str(inter.user.id))
-            if existing and existing.get("status") == "pending":
-                comps = _render_user_payment(inter, existing)
-                if existing.get("method") in ("mercadopago", "efi"):
-                    self._track_task(existing["id"])
-                return await inter.followup.send(components=comps, ephemeral=True)
-
-            return await inter.followup.send(f"{negativo} O sistema de saldo está desativado.", ephemeral=True)  # noqa: F403
-
-        guild_id = str(inter.guild.id)
-        user_id = str(inter.user.id)
-
-        saldos = _load_saldos()
-        current_balance = _get_balance(saldos, guild_id, user_id)
-
-        max_bal = _max_balance()
-        allowed = round(max_bal - current_balance, 2)
-
-        if allowed <= 0:
+        if not comps:
             return await inter.followup.send(
-                f"{negativo} Seu saldo já atingiu o limite de `{_format_currency(max_bal)}`.",  # noqa: F403
+                f"{negativo} Não foi possível iniciar a recarga.",  # noqa: F403
                 ephemeral=True,
             )
 
-        if amount > allowed:
-            return await inter.followup.send(
-                f"{negativo} Limite atingido. Valor máximo disponível: `{_format_currency(allowed)}`.",  # noqa: F403
-                ephemeral=True,
-            )
-
-        topups = _load_topups()
-        existing = self._find_user_pending_topup(topups, guild_id, user_id)
-
-        notice: Optional[str] = None
-
-        if existing:
-            existing_amount = _safe_float(existing.get("amount", 0.0), amount)
-            if round(amount, 2) != round(existing_amount, 2):
-                if existing.get("status") == "draft":
-                    existing = self._update_topup(
-                        existing["id"],
-                        {"amount": round(amount, 2), "payment": {}, "method": None, "status": "draft"},
-                        actor=f"user:{user_id}",
-                    ) or existing
-                else:
-                    await self._cancel_topup(
-                        existing["id"],
-                        existing,
-                        "novo_valor",
-                        notify_user=False,
-                        notify_text="",
-                        actor=f"user:{user_id}",
-                    )
-                    existing = None
-                    notice = f"{negativo} Pagamento anterior cancelado para gerar o novo PIX."  # noqa: F403
-
-        methods = _available_methods()
-        if not methods:
-            return await inter.followup.send(f"{negativo} Nenhuma forma de pagamento está habilitada.", ephemeral=True)  # noqa: F403
-
-        if existing:
-            if existing.get("status") == "draft":
-                comps = _render_user_method_select(inter, existing, methods, current_balance)
-            else:
-                comps = _render_user_payment(inter, existing)
-                if existing.get("method") in ("mercadopago", "efi"):
-                    self._track_task(existing["id"])
-            return await inter.followup.send(content=notice, components=comps, ephemeral=True)
-
-        topup = self._create_topup(guild_id, user_id, amount)
-
-        if len(methods) == 1:
-            method = methods[0]
-            qr_code, qr_url, meta = self._generate_payment(topup, method)
-            if not qr_code:
-                self._update_topup(topup["id"], {"status": "error"}, actor="system")
-                return await inter.followup.send(
-                    components=_error_components(inter, "Falha ao gerar pagamento."),
-                    ephemeral=True,
-                )
-
-            updated = self._update_topup(
-                topup["id"],
-                {
-                    "status": "pending",
-                    "method": method,
-                    "payment": {"copiacola": qr_code, "qr_url": qr_url, **meta},
-                },
-                actor="system",
-            )
-
-            if updated and method in ("mercadopago", "efi"):
-                self._track_task(updated["id"])
-
-            comps = _render_user_payment(inter, updated or topup)
-            await inter.followup.send(content=notice, components=comps, ephemeral=True)
-            return
-
-        comps = _render_user_method_select(inter, topup, methods, current_balance)
         await inter.followup.send(content=notice, components=comps, ephemeral=True)
+
+    @commands.slash_command(name="carteira", description="Ver saldo e recargas")
+    async def carteira(self, inter: disnake.ApplicationCommandInteraction):
+        if not VerificarDM(inter):
+            return await inter.response.send_message(
+                f"{negativo} Use este comando apenas em servidores.", ephemeral=True  # noqa: F403
+            )
+
+        await inter.response.defer(ephemeral=True, with_message=False)
+        await inter.followup.send(components=_render_user_wallet(inter), ephemeral=True)
 
     # -----------------
     # Admin live loop
@@ -2049,6 +2335,13 @@ class SaldoCommand(commands.Cog):
                 await _toast(inter, f"{positivo} Configuração atualizada.")  # noqa: F403
                 return
 
+            if cid == "SaldoAdminSettings":
+                if not verificar_permissao(inter.user.id, "vendas.saldo"):
+                    return await inter.response.send_message(f"{negativo} Faltam permissões.", ephemeral=True)  # noqa: F403
+                self._stop_admin_live(inter.message.id)
+                await inter.response.send_modal(SaldoSettingsModal())
+                return
+
             # =================
             # ADMIN: Lista
             # =================
@@ -2077,6 +2370,23 @@ class SaldoCommand(commands.Cog):
 
                 await _v2_edit_response(inter, _loading_components(inter, "Carregando recargas..."))
                 await _v2_edit_original(inter, _render_admin_list(inter, filter_key=filter_key, page=page, live=False))
+                return
+
+            # =================
+            # USER: Carteira
+            # =================
+            if cid == "SaldoWalletRefresh":
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando carteira..."))
+                await _v2_edit_original(inter, _render_user_wallet(inter))
+                return
+
+            if cid == "SaldoWalletBack":
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando carteira..."))
+                await _v2_edit_original(inter, _render_user_wallet(inter))
+                return
+
+            if cid == "SaldoWalletAdd":
+                await inter.response.send_modal(SaldoAmountModal(self))
                 return
 
         if cid.startswith("SaldoAdminRefresh_"):
@@ -2418,16 +2728,20 @@ class SaldoCommand(commands.Cog):
         # =================
         if cid.startswith("SaldoUserHistory_"):
             back_topup_id = cid.replace("SaldoUserHistory_", "")
-            topups = _load_topups()
-            topup = topups.get(back_topup_id)
-            if not isinstance(topup, dict) or str(topup.get("user_id")) != str(inter.user.id):
-                return await inter.response.send_message(f"{negativo} Recarga não encontrada.", ephemeral=True)  # noqa: F403
+            if back_topup_id != "wallet":
+                topups = _load_topups()
+                topup = topups.get(back_topup_id)
+                if not isinstance(topup, dict) or str(topup.get("user_id")) != str(inter.user.id):
+                    return await inter.response.send_message(f"{negativo} Recarga não encontrada.", ephemeral=True)  # noqa: F403
 
             await _v2_edit_response(inter, _render_user_history(inter, str(inter.user.id), back_topup_id))
             return
 
         if cid.startswith("SaldoUserBack_"):
             back_topup_id = cid.replace("SaldoUserBack_", "")
+            if back_topup_id == "wallet":
+                await _v2_edit_response(inter, _render_user_wallet(inter))
+                return
             topup = _load_topups().get(back_topup_id)
             if not isinstance(topup, dict) or str(topup.get("user_id")) != str(inter.user.id):
                 return await inter.response.send_message(f"{negativo} Recarga não encontrada.", ephemeral=True)  # noqa: F403

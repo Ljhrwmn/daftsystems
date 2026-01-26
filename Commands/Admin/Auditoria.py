@@ -6,7 +6,14 @@ import disnake
 from disnake import ui
 from disnake.ext import commands
 
-from Functions.Auditoria import audit_context, clear_audit_logs, list_audit_logs, load_audit_config, save_audit_config
+from Functions.Auditoria import (
+    audit_context,
+    clear_audit_logs,
+    list_audit_logs,
+    load_audit_config,
+    save_audit_config,
+    log_audit_event,
+)
 from Functions.CarregarEmojis import *  # noqa: F403
 from Functions.VerificarPerms import VerificarDM, avaliar_permissao
 
@@ -78,6 +85,13 @@ async def _v2_edit_response(inter: Any, components: List[ui.UIComponent]) -> Non
 
 async def _v2_edit_original(inter: Any, components: List[ui.UIComponent]) -> None:
     await inter.edit_original_message(embeds=[], components=components)
+
+
+async def _toast(inter: Any, content: str) -> None:
+    try:
+        await inter.followup.send(content=content, ephemeral=True)
+    except Exception:
+        pass
 
 
 def _resolve_default_channel(cfg: Dict[str, Any]) -> Optional[int]:
@@ -168,6 +182,17 @@ def _short_value(value: Any) -> str:
     return _truncate(value, 80)
 
 
+def _severity_label(value: Any) -> str:
+    raw = str(value or "info").lower()
+    if raw in {"warn", "warning", "aviso"}:
+        return "Aviso"
+    if raw in {"error", "erro", "critical", "critico"}:
+        return "Critico"
+    if raw in {"success", "sucesso"}:
+        return "Sucesso"
+    return "Info"
+
+
 def _summarize_changes(changes: List[Dict[str, Any]]) -> str:
     if not changes:
         return ""
@@ -245,6 +270,7 @@ def _format_log_card(
     when = f"<t:{ts}:R>" if ts else "`-`"
     label = entry.get("label") or entry.get("action") or "Evento"
     category = entry.get("category") or "sistema"
+    severity = _severity_label(entry.get("severity"))
     action = entry.get("action") or "-"
     user_id = entry.get("user_id")
     user_tag = entry.get("user_tag") or "Sistema"
@@ -259,7 +285,7 @@ def _format_log_card(
     channel_text = f"<#{channel_id}>" if channel_id else ""
 
     header = f"{mensagem} **{_truncate(label, 72)}**"  # noqa: F403
-    meta = f"-# {clock} {when} • {config2} {category} • {user} {user_text}"  # noqa: F403
+    meta = f"-# {clock} {when} • {config2} {category} • {severity} • {user} {user_text}"  # noqa: F403
     lines = [meta, f"{config3} **Acao:** `{_truncate(action, 120)}`"]  # noqa: F403
 
     if target_text:
@@ -300,6 +326,7 @@ def _format_log_compact_block(entries: List[Dict[str, Any]]) -> str:
         when = f"<t:{ts}:R>" if ts else "`-`"
         label = entry.get("label") or entry.get("action") or "Evento"
         category = entry.get("category") or "sistema"
+        severity = _severity_label(entry.get("severity"))
         action = entry.get("action") or "-"
         user_id = entry.get("user_id")
         user_tag = entry.get("user_tag") or "Sistema"
@@ -314,7 +341,7 @@ def _format_log_compact_block(entries: List[Dict[str, Any]]) -> str:
 
         lines = [
             f"{mensagem} **{_truncate(label, 72)}**",  # noqa: F403
-            f"-# {clock} {when} • {config2} {category} • {user} {user_text}",  # noqa: F403
+            f"-# {clock} {when} • {config2} {category} • {severity} • {user} {user_text}",  # noqa: F403
             f"{config3} **Acao:** `{_truncate(action, 120)}`",  # noqa: F403
         ]
         if changes_summary:
@@ -362,6 +389,8 @@ def _auditoria_scope(cid: str) -> Optional[str]:
         "AuditoriaViewLogs",
         "AuditoriaExportLogs",
         "AuditoriaLogsLimit",
+        "AuditoriaRefresh",
+        "AuditoriaLogsRefresh",
     }:
         return "auditoria.view"
     if cid in {
@@ -370,11 +399,13 @@ def _auditoria_scope(cid: str) -> Optional[str]:
         "AuditoriaToggleFileLogs",
         "AuditoriaToggleChanges",
         "AuditoriaToggleExtra",
+        "AuditoriaToggleCompact",
         "AuditoriaRetention",
         "AuditoriaChannelClear",
         "AuditoriaChannelSelect",
         "AuditoriaCategoriesSelect",
         "AuditoriaClearLogs",
+        "AuditoriaTestLog",
     }:
         return "auditoria.manage"
     return None
@@ -394,19 +425,31 @@ class Panels:
         max_entries = int(cfg.get("max_entries") or 0)
         include_changes = bool(cfg.get("include_changes", True))
         include_extra = bool(cfg.get("include_extra", True))
+        compact_mode = bool(cfg.get("compact", True))
 
         manage_ok, _ = avaliar_permissao(inter.user.id, "auditoria.manage")
 
         header = "**Auditoria**\n-# Configuracoes e mudancas registradas do servidor."
-        summary = (
-            f"{safety} **Sistema:** {_bool_label(enabled, on='Ativo', off='Desativado')}\n"  # noqa: F403
-            f"{canal} **Canal:** {_channel_label(inter, channel_id)}\n"  # noqa: F403
+        retention_label = f"{retention_days}d" if retention_days else "Sem limite"
+        max_label = str(max_entries) if max_entries else "Sem limite"
+        summary_lines = [
+            f"{safety} **Sistema:** {_bool_label(enabled, on='Ativo', off='Desativado')}",  # noqa: F403
+            f"{canal} **Canal:** {_channel_label(inter, channel_id)}",  # noqa: F403
             f"{db} **Destino:** {_bool_label(log_channel, on='Canal', off='Canal off')} / "  # noqa: F403
-            f"{_bool_label(log_file, on='Arquivo', off='Arquivo off')}\n"
-            f"{clock} **Retencao:** `{retention_days}d` | max `{max_entries}`\n"  # noqa: F403
+            f"{_bool_label(log_file, on='Arquivo', off='Arquivo off')}",
+            f"{clock} **Retencao:** `{retention_label}` | max `{max_label}`",  # noqa: F403
             f"{config3} **Mudancas:** {_bool_label(include_changes, on='Diff', off='Diff off')} / "  # noqa: F403
-            f"{_bool_label(include_extra, on='Extra', off='Extra off')}"
-        )
+            f"{_bool_label(include_extra, on='Extra', off='Extra off')}",
+            f"{preview} **Modo:** `{'Compacto' if compact_mode else 'Detalhado'}`",  # noqa: F403
+        ]
+        channel_ok = False
+        if channel_id and inter.guild:
+            channel_ok = bool(inter.guild.get_channel(int(channel_id)))
+        if log_channel and not channel_id:
+            summary_lines.append(f"{negativo} Defina um canal para enviar os logs.")  # noqa: F403
+        if log_channel and channel_id and inter.guild and not channel_ok:
+            summary_lines.append(f"{negativo} Canal configurado nao encontrado.")  # noqa: F403
+        summary = "\n".join(summary_lines)
 
         categories_text = "**Categorias**\n" + _format_category_status(cfg.get("categories", {}))
         logs_text = _logs_summary(logs)
@@ -431,6 +474,13 @@ class Panels:
             style=disnake.ButtonStyle.success if include_extra else disnake.ButtonStyle.secondary,
             emoji=preview,  # noqa: F403
             custom_id="AuditoriaToggleExtra",
+            disabled=not manage_ok,
+        )
+        toggle_compact = ui.Button(
+            label="Compacto",
+            style=disnake.ButtonStyle.success if compact_mode else disnake.ButtonStyle.secondary,
+            emoji=preview,  # noqa: F403
+            custom_id="AuditoriaToggleCompact",
             disabled=not manage_ok,
         )
         toggle_channel = ui.Button(
@@ -461,6 +511,19 @@ class Panels:
             emoji=apagar,  # noqa: F403
             custom_id="AuditoriaChannelClear",
             disabled=not manage_ok or not channel_id,
+        )
+        test_log_btn = ui.Button(
+            label="Teste",
+            style=disnake.ButtonStyle.secondary,
+            emoji=mensagem,  # noqa: F403
+            custom_id="AuditoriaTestLog",
+            disabled=not manage_ok,
+        )
+        refresh_btn = ui.Button(
+            label="Atualizar",
+            style=disnake.ButtonStyle.secondary,
+            emoji=atualizado,  # noqa: F403
+            custom_id="AuditoriaRefresh",
         )
         view_logs_btn = ui.Button(
             label="Ver logs",
@@ -523,8 +586,9 @@ class Panels:
                 ui.Separator(),
                 ui.TextDisplay(history_text),
                 ui.Separator(),
-                ui.ActionRow(toggle_enabled, toggle_changes, toggle_extra, toggle_channel, toggle_file),
-                ui.ActionRow(retention_btn, clear_channel_btn, view_logs_btn, export_btn, clear_logs_btn),
+                ui.ActionRow(toggle_enabled, toggle_channel, toggle_file, toggle_changes, toggle_extra),
+                ui.ActionRow(toggle_compact, retention_btn, clear_channel_btn, test_log_btn, refresh_btn),
+                ui.ActionRow(view_logs_btn, export_btn, clear_logs_btn),
                 ui.ActionRow(channel_select),
                 ui.ActionRow(categories_select),
             )
@@ -597,6 +661,12 @@ class Panels:
                         style=disnake.ButtonStyle.secondary,
                         emoji=voltar,  # noqa: F403
                         custom_id="AuditoriaPainel",
+                    ),
+                    ui.Button(
+                        label="Atualizar",
+                        style=disnake.ButtonStyle.secondary,
+                        emoji=atualizado,  # noqa: F403
+                        custom_id="AuditoriaLogsRefresh",
                     ),
                     ui.Button(
                         label="Exportar",
@@ -718,6 +788,11 @@ class AuditoriaCommand(commands.Cog):
                 await _v2_edit_original(inter, Panels.ObterPainelLogs(inter))
                 return
 
+            if cid == "AuditoriaRefresh":
+                await _v2_edit_response(inter, _loading_components(inter, "Atualizando auditoria..."))
+                await _v2_edit_original(inter, Panels.ObterPainelInicial(inter))
+                return
+
             if cid == "AuditoriaToggleEnabled":
                 await _v2_edit_response(inter, _loading_components(inter, "Atualizando..."))
                 cfg = load_audit_config()
@@ -758,6 +833,14 @@ class AuditoriaCommand(commands.Cog):
                 await _v2_edit_original(inter, Panels.ObterPainelInicial(inter))
                 return
 
+            if cid == "AuditoriaToggleCompact":
+                await _v2_edit_response(inter, _loading_components(inter, "Atualizando..."))
+                cfg = load_audit_config()
+                cfg["compact"] = not bool(cfg.get("compact", True))
+                save_audit_config(cfg)
+                await _v2_edit_original(inter, Panels.ObterPainelInicial(inter))
+                return
+
             if cid == "AuditoriaRetention":
                 await inter.response.send_modal(Modals.RetencaoModal())
                 return
@@ -768,6 +851,33 @@ class AuditoriaCommand(commands.Cog):
                 cfg["channel_id"] = None
                 save_audit_config(cfg)
                 await _v2_edit_original(inter, Panels.ObterPainelInicial(inter))
+                return
+
+            if cid == "AuditoriaTestLog":
+                await _v2_edit_response(inter, _loading_components(inter, "Enviando teste..."))
+                cfg = load_audit_config()
+                if not cfg.get("enabled", True):
+                    await _v2_edit_original(inter, Panels.ObterPainelInicial(inter))
+                    await _toast(inter, f"{negativo} Sistema de auditoria desativado.")  # noqa: F403
+                    return
+                channel_id = _resolve_default_channel(cfg)
+                entry = await log_audit_event(
+                    inter=inter,
+                    action="auditoria.test",
+                    category="auditoria",
+                    label="Teste de auditoria",
+                    target={"type": "sistema", "id": "auditoria"},
+                    extra={"mensagem": "Evento de teste enviado pelo painel."},
+                    severity="success",
+                    source="panel.auditoria",
+                )
+                await _v2_edit_original(inter, Panels.ObterPainelInicial(inter))
+                if cfg.get("log_to_channel", True) and not channel_id:
+                    await _toast(inter, f"{negativo} Canal de auditoria nao definido.")  # noqa: F403
+                if not entry:
+                    await _toast(inter, f"{negativo} Log de teste ignorado. Verifique as categorias.")  # noqa: F403
+                else:
+                    await _toast(inter, f"{positivo} Log de teste enviado.")  # noqa: F403
                 return
 
             if cid == "AuditoriaClearLogs":
@@ -783,6 +893,11 @@ class AuditoriaCommand(commands.Cog):
                 data.seek(0)
                 file = disnake.File(fp=data, filename="auditoria_logs.json")
                 await inter.response.send_message(content="Arquivo gerado.", file=file, ephemeral=True)
+                return
+
+            if cid == "AuditoriaLogsRefresh":
+                await _v2_edit_response(inter, _loading_components(inter, "Carregando logs..."))
+                await _v2_edit_original(inter, Panels.ObterPainelLogs(inter))
                 return
 
     @commands.Cog.listener("on_dropdown")
